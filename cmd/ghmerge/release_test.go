@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,12 +101,12 @@ func TestHighestOfIsPerModuleAndSemverNotListOrder(t *testing.T) {
 		want   relver.Version
 		found  bool
 	}{
-		"root":              {"", 0, relver.Version{0, 10, 0}, true},
-		"sub":               {"sub/", 0, relver.Version{2, 1, 0}, true},
-		"sub major 2 only":  {"sub/", 2, relver.Version{2, 1, 0}, true},
-		"sub major 1 never": {"sub/", 1, relver.Version{}, false}, // only a pre-release
-		"deep":              {"sub/deep/", 0, relver.Version{9, 0, 0}, true},
-		"untagged":          {"none/", 0, relver.Version{}, false},
+		"root":             {"", 0, relver.Version{0, 10, 0}, true},
+		"sub":              {"sub/", 0, relver.Version{2, 1, 0}, true},
+		"sub major 2 only": {"sub/", 2, relver.Version{2, 1, 0}, true},
+		"sub major 1 line": {"sub/", 1, relver.Version{0, 12, 0}, true}, // v0 and v1 are one line; the v1 pre-release is no release
+		"deep":             {"sub/deep/", 0, relver.Version{9, 0, 0}, true},
+		"untagged":         {"none/", 0, relver.Version{}, false},
 	} {
 		got, found := highestOf(tags, c.prefix, c.major)
 		if found != c.found || got != c.want {
@@ -345,6 +346,7 @@ type ghGate struct {
 	tree      []string
 	truncated bool
 	treeCode  int
+	gomods    map[string]string // path of a go.mod -> its text ("RAW": not base64, "!..": undecodable)
 	asked     map[string]int
 }
 
@@ -404,6 +406,23 @@ func (g *ghGate) handler(w http.ResponseWriter, r *http.Request) {
 				es = append(es, map[string]any{"path": p})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"truncated": g.truncated, "tree": es})
+		case strings.Contains(r.URL.Path, "/contents/"):
+			g.asked["gomod"]++
+			_, name, _ := strings.Cut(r.URL.Path, "/contents/")
+			src, ok := g.gomods[name]
+			if !ok || r.URL.Query().Get("ref") != "abc" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			enc := "base64"
+			if src == "RAW" {
+				enc, src = "none", ""
+			}
+			body := base64.StdEncoding.EncodeToString([]byte(src))
+			if strings.HasPrefix(src, "!") {
+				body = "!!not base64!!"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"encoding": enc, "content": body})
 		default:
 			t.Errorf("the fake GitHub was asked for %q", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -632,5 +651,143 @@ func TestGateEndToEnd(t *testing.T) {
 	code, _, errb := try(t, "go-numerics/special", "106")
 	if code != 1 || merged || !strings.Contains(errb, "ghrelease go-numerics/special 106 v0.3.1") {
 		t.Errorf("exit %d merged %v:\n%s", code, merged, errb)
+	}
+}
+
+// TestGateNamesTheLineOfTheModuleChanged: a module and its major version
+// subdirectory (or a /vN module path) both released. The gate names the next
+// version of the line of the module the pull request changed, read from the
+// nearest go.mod of the changed files and its module path's major suffix
+// (https://go.dev/ref/mod#major-version-suffixes, #vcs-version).
+func TestGateNamesTheLineOfTheModuleChanged(t *testing.T) {
+	both := []string{"sub/v1.2.0", "sub/v1.3.0", "sub/v2.0.0", "sub/v2.4.1", "v0.5.0"}
+	for name, c := range map[string]struct {
+		tags     []string
+		modules  []string
+		paths    map[string]string
+		triggers []string
+		want     []string // the tags the refusal names
+	}{
+		"v1 module beside its v2 subdirectory": {
+			both, []string{"", "sub", "sub/v2"},
+			map[string]string{"sub": "ex.com/r/sub", "sub/v2": "ex.com/r/sub/v2"},
+			[]string{"sub/a.go"}, []string{"sub/v1.3.1"},
+		},
+		"v2 subdirectory beside its v1 module": {
+			both, []string{"", "sub", "sub/v2"},
+			map[string]string{"sub": "ex.com/r/sub", "sub/v2": "ex.com/r/sub/v2"},
+			[]string{"sub/v2/a.go"}, []string{"sub/v2.4.2"},
+		},
+		"v2 by module path, no subdirectory (branch layout)": {
+			both, []string{"", "sub"},
+			map[string]string{"sub": "ex.com/r/sub/v2"},
+			[]string{"sub/a.go"}, []string{"sub/v2.4.2"},
+		},
+		"v1 line when only v1 module path": {
+			both, []string{"", "sub"},
+			map[string]string{"sub": "ex.com/r/sub"},
+			[]string{"sub/a.go"}, []string{"sub/v1.3.1"},
+		},
+		"root module with v2 path beside root v1 tags": {
+			[]string{"v1.9.0", "v2.1.0"}, []string{""},
+			map[string]string{"": "ex.com/r/v2"},
+			[]string{"a.go"}, []string{"v2.1.1"},
+		},
+		"root module v1 path beside v2 tags": {
+			[]string{"v1.9.0", "v2.1.0"}, []string{""},
+			map[string]string{"": "ex.com/r"},
+			[]string{"a.go"}, []string{"v1.9.1"},
+		},
+		"module path unread: the old behaviour, the highest": {
+			both, []string{"", "sub"}, nil,
+			[]string{"sub/a.go"}, []string{"sub/v2.4.2"},
+		},
+	} {
+		f := releaseFacts{Tags: c.tags, Modules: c.modules, ModPaths: c.paths, Triggers: c.triggers}
+		got := releaseRefusal("o/r", 7, f)
+		for _, w := range c.want {
+			if !strings.Contains(got, "ghrelease o/r 7 "+w) {
+				t.Errorf("%s: want %s named, got:\n%s", name, w, got)
+			}
+		}
+	}
+}
+
+func TestPathMajorLine(t *testing.T) {
+	for p, want := range map[string]uint64{"ex.com/r": 1, "ex.com/r/v2": 2, "ex.com/r/v10": 10, "ex.com/r/v1": 1, "ex.com/v2/r": 1, "gopkg.in/yaml.v3": 1} {
+		if got := pathLineMajor(p); got != want {
+			t.Errorf("pathLineMajor(%q) = %d, want %d", p, got, want)
+		}
+	}
+}
+
+func TestGoModPathAndManyMajors(t *testing.T) {
+	for src, want := range map[string]string{
+		"module ex.com/r/sub/v2\n\ngo 1.22\n": "ex.com/r/sub/v2",
+		"// c\nmodule \"ex.com/r\" // note\n": "ex.com/r",
+		"go 1.22\nmodule\tex.com/x\n":         "ex.com/x",
+		"modulex ex.com/no\n":                 "",
+		"require ex.com/y v1.0.0\n":           "",
+	} {
+		if got, _ := goModPath(src); got != want {
+			t.Errorf("goModPath(%q) = %q, want %q", src, got, want)
+		}
+	}
+	if manyMajors([]string{"sub/v0.1.0", "sub/v1.0.0"}, "sub/") {
+		t.Error("v0 and v1 are one line")
+	}
+	if !manyMajors([]string{"sub/v1.0.0", "sub/v2.0.0"}, "sub/") {
+		t.Error("v1 and v2 are two lines")
+	}
+	if manyMajors([]string{"sub/v1.0.0", "sub/v2.0.0-rc.1"}, "sub/") {
+		t.Error("a pre-release is no line")
+	}
+}
+
+func TestReadFactsReadsTheModulePathWhenAPrefixHoldsSeveralMajors(t *testing.T) {
+	tags := []string{"sub/v1.3.0", "sub/v2.4.1"}
+	tree := []string{"go.mod", "sub/go.mod", "sub/v2/go.mod", "sub/a.go"}
+	g := &ghGate{tags: tags, pages: [][]map[string]any{files("sub/a.go")}, tree: tree,
+		gomods: map[string]string{"sub/go.mod": "module ex.com/r/sub\n"}}
+	g.serve(t)
+	f, err := readReleaseFacts("tok", "o/r", head(), 5)
+	if err != nil || f.ModPaths["sub"] != "ex.com/r/sub" || g.asked["gomod"] != 1 {
+		t.Fatalf("%v %+v %v", err, f, g.asked)
+	}
+	if got := releaseRefusal("o/r", 5, f); !strings.Contains(got, "ghrelease o/r 5 sub/v1.3.1") {
+		t.Errorf("the v1 line is not named:\n%s", got)
+	}
+	// One major line under the prefix: nothing to decide, nothing read.
+	g = &ghGate{tags: []string{"sub/v1.3.0", "sub/v0.9.0"}, pages: [][]map[string]any{files("sub/a.go")}, tree: tree}
+	g.serve(t)
+	if f, err = readReleaseFacts("tok", "o/r", head(), 5); err != nil || g.asked["gomod"] != 0 || len(f.ModPaths) != 0 {
+		t.Errorf("%v %+v %v", err, f, g.asked)
+	}
+}
+
+func TestReadFactsRefusesAGoModItCannotRead(t *testing.T) {
+	tags := []string{"sub/v1.3.0", "sub/v2.4.1"}
+	for name, c := range map[string]struct {
+		mods map[string]string
+		why  string
+	}{
+		"missing":       {nil, "reading sub/go.mod"},
+		"not base64":    {map[string]string{"sub/go.mod": "RAW"}, `encoding "none"`},
+		"undecodable":   {map[string]string{"sub/go.mod": "!x"}, `encoding "base64"`},
+		"no module":     {map[string]string{"sub/go.mod": "go 1.22\n"}, "declares no module path"},
+		"empty content": {map[string]string{"sub/go.mod": ""}, "declares no module path"},
+	} {
+		g := &ghGate{tags: tags, pages: [][]map[string]any{files("sub/a.go")}, tree: []string{"sub/go.mod", "sub/a.go"}, gomods: c.mods}
+		g.serve(t)
+		if _, err := readReleaseFacts("tok", "o/r", head(), 5); err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: %v, want %q", name, err, c.why)
+		}
+	}
+	// A root module is read at go.mod, not /go.mod.
+	g := &ghGate{tags: []string{"v1.0.0", "v2.0.0"}, pages: [][]map[string]any{files("a.go")}, tree: []string{"go.mod", "a.go"},
+		gomods: map[string]string{"go.mod": "module ex.com/r/v2\n"}}
+	g.serve(t)
+	if f, err := readReleaseFacts("tok", "o/r", head(), 5); err != nil || f.ModPaths[""] != "ex.com/r/v2" {
+		t.Errorf("%v %+v", err, f)
 	}
 }
