@@ -767,17 +767,20 @@ func TestReadFactsReadsTheModulePathWhenAPrefixHoldsSeveralMajors(t *testing.T) 
 
 func TestReadFactsRefusesAGoModItCannotRead(t *testing.T) {
 	tags := []string{"sub/v1.3.0", "sub/v2.4.1"}
-	for name, mods := range map[string]map[string]string{
-		"missing":       nil,
-		"not base64":    {"sub/go.mod": "RAW"},
-		"undecodable":   {"sub/go.mod": "!x"},
-		"no module":     {"sub/go.mod": "go 1.22\n"},
-		"empty content": {"sub/go.mod": ""},
+	for name, c := range map[string]struct {
+		mods map[string]string
+		why  string
+	}{
+		"missing":       {nil, "reading sub/go.mod"},
+		"not base64":    {map[string]string{"sub/go.mod": "RAW"}, `encoding "none"`},
+		"undecodable":   {map[string]string{"sub/go.mod": "!x"}, `encoding "base64"`},
+		"no module":     {map[string]string{"sub/go.mod": "go 1.22\n"}, "declares no module path"},
+		"empty content": {map[string]string{"sub/go.mod": ""}, "declares no module path"},
 	} {
-		g := &ghGate{tags: tags, pages: [][]map[string]any{files("sub/a.go")}, tree: []string{"sub/go.mod", "sub/a.go"}, gomods: mods}
+		g := &ghGate{tags: tags, pages: [][]map[string]any{files("sub/a.go")}, tree: []string{"sub/go.mod", "sub/a.go"}, gomods: c.mods}
 		g.serve(t)
-		if _, err := readReleaseFacts("tok", "o/r", head(), 5); err == nil || !strings.Contains(err.Error(), "sub/go.mod") {
-			t.Errorf("%s: %v", name, err)
+		if _, err := readReleaseFacts("tok", "o/r", head(), 5); err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: %v, want %q", name, err, c.why)
 		}
 	}
 	// A root module is read at go.mod, not /go.mod.
