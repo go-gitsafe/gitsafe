@@ -110,7 +110,7 @@ func TestCodeSearchNegativeControls(t *testing.T) {
 		`git log --grep=https://api.github.com/search/code`,
 		`ls https://api.github.com/search/code`,
 	} {
-		if f := Check(cmd); f.Found() {
+		if f := Check(cmd); f.Found() && !f.Read {
 			t.Errorf("Check(%q) refused it: %s / %s", cmd, f.Why(), f.Instead)
 		}
 	}

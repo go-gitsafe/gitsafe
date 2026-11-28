@@ -190,6 +190,40 @@ var rules = []rule{
 		"ghmerge <number>, or ghrelease <number> <tag> to merge and tag it"},
 	{"repo create", "create a repository",
 		"ghnew -public|-private <name>"},
+	// `gh pr create` was the one write gh kept; `ghpr create` does it with the
+	// body from a file and the privacy and bit-parity gates.
+	{"pr create", "open a pull request",
+		"ghpr <owner/repo> create --head <branch> --title <title> --body-file <file> [--base-branch B] [--draft]"},
+}
+
+// readRules are `gh` READS that ghget answers, from the REST endpoint each one
+// calls. A read here is refused, and the refusal prints the call to type.
+//
+// ⛔ ONLY A VERB WHOSE REPLACEMENT IS RELEASED GOES HERE (ghget, fleettools
+// v0.187.0). The reads gh answers from no REST endpoint (pr diff, checkout,
+// clone, downloads, auth, gist, project, search, GraphQL, `pr status`, `issue
+// status`, extension, config, alias, attestation) stay in readVerbs until ghget
+// grows the shape: they are filed as issues, not silently omitted.
+var readRules = []rule{
+	{"issue list", "list issues", "ghget repos/<owner>/<repo>/issues?state=open --paginate [--field a.b]"},
+	{"issue view", "read an issue", "ghget repos/<owner>/<repo>/issues/<number> [--field state]"},
+	{"pr list", "list pull requests", "ghget repos/<owner>/<repo>/pulls?state=open --paginate"},
+	{"pr view", "read a pull request", "ghget repos/<owner>/<repo>/pulls/<number> [--field head.sha]"},
+	{"pr checks", "read a pull request's checks",
+		"ghget repos/<owner>/<repo>/commits/<sha>/check-runs (to WAIT use prwait)"},
+	{"run list", "list workflow runs", "ghget repos/<owner>/<repo>/actions/runs"},
+	{"run view", "read a workflow run", "ghget repos/<owner>/<repo>/actions/runs/<id> (jobs: …/<id>/jobs)"},
+	{"workflow list", "list workflows", "ghget repos/<owner>/<repo>/actions/workflows"},
+	{"workflow view", "read a workflow", "ghget repos/<owner>/<repo>/actions/workflows/<id>"},
+	{"release list", "list releases", "ghget repos/<owner>/<repo>/releases --paginate"},
+	{"release view", "read a release", "ghget repos/<owner>/<repo>/releases/tags/<tag>"},
+	{"repo view", "read a repository", "ghget repos/<owner>/<repo> [--field default_branch]"},
+	{"repo list", "list an owner's repositories", "ghget orgs/<org>/repos --paginate [--field name]"},
+	{"label list", "list labels", "ghget repos/<owner>/<repo>/labels --paginate"},
+	{"org list", "list your organisations", "ghget user/orgs --paginate [--field login]"},
+	{"cache list", "list Actions caches", "ghget repos/<owner>/<repo>/actions/caches"},
+	{"ruleset list", "list rulesets", "ghget repos/<owner>/<repo>/rulesets"},
+	{"ruleset view", "read a ruleset", "ghget repos/<owner>/<repo>/rulesets/<id>"},
 }
 
 // waitRules are READS that are allowed in general and refused in their WAITING
@@ -312,6 +346,11 @@ type Finding struct {
 	// zero is an answer not obtained (see codesearch.go): Instead is then a
 	// replacement for a READ, not a fleet program.
 	CodeSearch bool
+	// Read is true when the refusal is a `gh` READ that `ghget` answers with the
+	// fleet's token file: gh uses its own login, which lacks scopes the token
+	// file has (admin:org), so a 403 from `gh` is not a verdict on the token
+	// (2026-11-28, four organisations). Instead names the ghget call.
+	Read bool
 }
 
 // Found reports whether this finding is a refusal.
@@ -321,6 +360,9 @@ func (f Finding) Found() bool { return f.Instead != "" }
 func (f Finding) Why() string {
 	if f.CodeSearch {
 		return "it would " + f.Act
+	}
+	if f.Read {
+		return "it would " + f.Act + " with gh's own login instead of the fleet's token file, and `ghget` reads it with the right token"
 	}
 	if f.Missing {
 		return "it would " + f.Act + " by hand, and no fleet program does that act yet"
@@ -412,6 +454,11 @@ func checkStatement(st string) Finding {
 				return Finding{Match: short(st), Act: r.act, Instead: r.instead}
 			}
 		}
+		for _, r := range readRules {
+			if r.verb == pair {
+				return Finding{Match: short(st), Act: r.act, Instead: r.instead, Read: true}
+			}
+		}
 		for _, v := range readVerbs[words[1]] {
 			if v == words[2] {
 				return Finding{}
@@ -467,7 +514,21 @@ func checkAPI(st string, words []string) Finding {
 		return Finding{}
 	}
 	if !writesAPI(words) {
-		return Finding{}
+		// ⛔ A READ, refused since 2026-11-28: `gh` answers with its own login,
+		// which lacks admin:org, so `gh api orgs/<o>/actions/permissions/…`
+		// said 403 in four organisations while ~/.github-token could read it.
+		// ghget is GET-only, reads the token file and keeps absent (3) apart
+		// from unread (4).
+		p := apiEndpoint(words)
+		if p == "" {
+			return Finding{} // `gh api` with no endpoint reads nothing
+		}
+		return Finding{
+			Match:   short(st),
+			Act:     "read the GitHub API (`gh api` GET)",
+			Instead: "ghget " + p + " [--paginate] [--field a.b.c]",
+			Read:    true,
+		}
 	}
 	switch {
 	case isCommentsPath(path):

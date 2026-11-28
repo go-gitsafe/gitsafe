@@ -123,8 +123,9 @@ func TestAllowsReadingPrivateVulnerabilityReporting(t *testing.T) {
 		"gh api repos/go-turn/turn/private-vulnerability-reporting",
 		"gh api -X GET repos/o/r/private-vulnerability-reporting",
 	} {
-		if f := Check(cmd); f.Found() {
-			t.Errorf("Check(%q) refused a read: %s", cmd, f)
+		// Not refused as a WRITE: the read is refused for ghget (TestReadsAre…).
+		if f := Check(cmd); f.Found() && !f.Read {
+			t.Errorf("Check(%q) refused a read as a write: %s", cmd, f)
 		}
 	}
 }
@@ -178,46 +179,19 @@ func TestRefusesWhatNoProgramDoes(t *testing.T) {
 // command that was actually used in the session this rule came from.
 func TestAllows(t *testing.T) {
 	for _, cmd := range []string{
-		// Reads.
-		"gh issue list --state open",
-		"gh issue view 282 --json title,body",
-		"gh pr list --state open",
-		"gh pr view 443 --json body",
-		// ⛔ ONE-SHOT, AND STILL A READ. `gh pr checks` prints a table and claims
-		// nothing about the future; only its --watch form is refused. A refusal
-		// wider than the defect is how a guard earns the false positives that get
-		// it deleted.
-		"gh pr checks 443",
-		"gh pr checks 443 --json name,state",
-		"gh run view --job 128727470929 --log-failed",
-		"gh release view v0.72.0 --json assets",
-		"gh api rate_limit --jq .resources.core",
-		"gh api repos/go-zpkg/zbk/commits/424a168/check-runs",
-
-		// A GET of a comment collection is a read: no method, no field.
-		"gh api repos/go-zpkg/zbk/issues/282/comments",
-
-		// How a pull request is opened here — and the form literaltick's own
-		// advice recommends.
-		"gh pr create --title t --body-file b.md",
-
-		// Reads that the old table never had to list, and that the read list
-		// now must: each one is a false refusal if it is missing.
+		// Reads with REST endpoints (issue/pr/run/release/repo/workflow/label
+		// list and view, `gh api` GETs, `gh pr create`) are refused since
+		// 2026-11-28 and live in TestReadsAreRefusedNamingGhget. What stays here
+		// has no REST shape ghget answers yet (issues filed).
 		"gh issue status",
 		"gh pr diff 443",
 		"gh pr status",
 		"gh pr checkout 443",
-		"gh run list --branch main --status failure",
 		"gh run download 42480491136 -n logs",
-		"gh repo view go-fde/fde --json name",
-		"gh repo list go-fde --limit 100 --json name,description",
 		"gh repo clone go-fde/fde ~/Documents/VCS/GIT/localhost/go-fde-fde",
-		"gh release list --repo go-fde/fde",
 		"gh release download v0.1.0 -p '*.tar.gz'",
-		"gh workflow list",
 		"gh search issues veracrypt --owner go-fde",
 		"gh search issues --owner go-fde Detect", // `search code` is refused since codesearch.go: its zero is an answer not obtained
-		"gh label list",
 		"gh secret list",
 		"gh variable get NAME",
 		"gh ruleset check main",
@@ -229,10 +203,8 @@ func TestAllows(t *testing.T) {
 		// record, which guardscan found refused before this shipped. The --watch
 		// spelling of it is now in TestRefuses, so this keeps the -R case on a
 		// form that is still a read.
-		"gh -R go-webengine/engine pr checks 282",
-		"gh --repo go-pkgx/pkgx pr view 89 --json statusCheckRollup",
-		"gh --repo=go-pkgx/pkgx release list",
-		"gh -Rgo-pkgx/pkgx run list",
+		"gh -R go-webengine/engine pr status",
+		"gh --repo go-pkgx/pkgx pr diff 89",
 		"gh -R",
 		"gh -R o/r",
 		// Local configuration, not GitHub state.
@@ -240,11 +212,9 @@ func TestAllows(t *testing.T) {
 		"gh repo set-default go-fde/fde",
 		"gh ssh-key list",
 		"gh gpg-key list",
-		// A GraphQL QUERY is POSTed by gh, and is still a read.
+		// A GraphQL QUERY is POSTed by gh, and is still a read (no ghget shape).
 		`gh api graphql -f query='query { viewer { login } }'`,
 		"gh api graphql -F owner=o -f query=@q.graphql",
-		// Explicit GET with a field: gh sends the fields as a query string.
-		"gh api -X GET search/issues -f q=veracrypt",
 
 		// The words, not the act.
 		`git commit -m "gh issue comment was refused twice"`,
@@ -453,7 +423,6 @@ func TestCheckAPIWithoutAPath(t *testing.T) {
 	for _, cmd := range []string{
 		"gh api",
 		"gh api --jq .x",
-		"gh api rate_limit",
 	} {
 		if f := Check(cmd); f.Found() {
 			t.Errorf("Check(%q) refused it: %s", cmd, f.Instead)
@@ -483,8 +452,50 @@ func TestReadingABranchRefIsAllowed(t *testing.T) {
 		"gh api repos/o/r/git/refs/heads/x",
 		"gh api -X GET repos/o/r/git/refs/heads/x",
 	} {
-		if f := Check(cmd); f.Found() {
-			t.Errorf("Check(%q) refused a read: %s", cmd, f)
+		if f := Check(cmd); f.Found() && !f.Read {
+			t.Errorf("Check(%q) refused a read as a write: %s", cmd, f)
+		}
+	}
+}
+
+// TestReadsAreRefusedNamingGhget: every gh read with a REST shape is refused for
+// ghget (Read=true), and `gh pr create` for ghpr.
+func TestReadsAreRefusedNamingGhget(t *testing.T) {
+	for _, cmd := range []string{
+		"gh api rate_limit",
+		"gh api repos/o/r/issues/1/comments",
+		"gh api -X GET search/issues -f q=x",
+		"gh issue list --state open",
+		"gh issue view 282",
+		"gh pr list",
+		"gh pr view 443 --json body",
+		"gh pr checks 443",
+		"gh run list --branch main",
+		"gh run view 42",
+		"gh workflow list",
+		"gh workflow view ci.yml",
+		"gh release list --repo o/r",
+		"gh release view v1",
+		"gh repo view o/r",
+		"gh repo list o",
+		"gh label list",
+		"gh -R o/r pr view 1",
+	} {
+		f := Check(cmd)
+		if !f.Found() || !f.Read || !strings.Contains(f.Instead, "ghget") {
+			t.Errorf("Check(%q) = %+v, want a Read refusal naming ghget", cmd, f)
+		}
+		if f.Found() && !strings.Contains(f.Why(), "token file") {
+			t.Errorf("Why(%q) = %q", cmd, f.Why())
+		}
+	}
+	for _, cmd := range []string{
+		"gh pr create --title t --body-file b.md",
+		"gh pr create --draft",
+	} {
+		f := Check(cmd)
+		if !f.Found() || f.Read || !strings.Contains(f.Instead, "ghpr") {
+			t.Errorf("Check(%q) = %+v, want a refusal naming ghpr", cmd, f)
 		}
 	}
 }

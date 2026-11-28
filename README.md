@@ -2113,6 +2113,22 @@ never fire — the hook runs before any shell, so the prefix reaches it as text 
 and it was removed rather than repaired (#93). A refusal here means the program
 is what to run, or the program is what to write.
 
+### `ghbyhand` refuses `gh` READS that `ghget` answers (2026-11-28)
+
+`gh` authenticates with its own login (the keyring, or `GH_TOKEN` in the
+environment), not the fleet's token file, so a read made with it can answer
+`404`/empty for a resource the fleet's token sees. `ghget`
+(go-fleettools/fleettools, v0.187.0) is a GET-only client that reads the token
+ONLY from `--token-file` (default `~/.github-token`). Refused, naming the
+`ghget` call: `gh api <path>` (GET), `gh issue list|view`, `gh pr list|view|checks`,
+`gh run list|view`, `gh workflow list|view`, `gh release list|view`,
+`gh repo view|list`, `gh label list`, `gh org list`, `gh cache list`,
+`gh ruleset list|view`; and `gh pr create`, naming `ghpr <owner/repo> create`.
+A `--watch` form still names `prwait`. Left allowed until `ghget` has a shape
+for them (issues filed): `pr diff|checkout|status`, `issue status`,
+`run download`, `release download`, `repo clone`, `search` (not code), GraphQL
+queries, `secret|variable list`, `auth`.
+
 ### `ghbyhand` also refuses GitHub code search, a read
 
 `gh search code`, `gh api search/code` (with or without a leading slash, `-X GET`,
