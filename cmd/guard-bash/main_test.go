@@ -244,6 +244,27 @@ func TestPRCreateIsRefusedForGhpr(t *testing.T) {
 	}
 }
 
+// The chain gate (gitsafe#113) still guards the spellings ghbyhand does not
+// unwrap (`env gh`, `bash -c`), and a check joined to ghpr by `;`.
+func TestChainGateStillGuardsWhatGhbyhandDoesNotUnwrap(t *testing.T) {
+	const create = `gh pr create --repo o/r --title t --body-file /tmp/b.md`
+	for name, tc := range map[string]struct{ cmd, want string }{
+		"env gh":    {`env ` + create, "Type this instead: prbody /tmp/b.md --repo o/r && paritycheck text /tmp/b.md && env " + create},
+		"bash -c":   {`bash -c "` + create + `"`, "Type this instead: prbody /tmp/b.md --repo o/r && paritycheck text /tmp/b.md && "},
+		"semicolon": {`prbody /tmp/b.md --repo o/r ; ghpr o/r create --head h --title t --body-file /tmp/b.md`, "prbody"},
+	} {
+		out, code := drive(t, `{"tool_input":{"command":`+jsonString(tc.cmd)+`}}`)
+		var d decision
+		if err := json.Unmarshal([]byte(out), &d); err != nil || code != 0 {
+			t.Fatalf("%s: not a decision (exit %d): %v\n%s", name, code, err, out)
+		}
+		reason := d.HookSpecificOutput.PermissionDecisionReason
+		if d.HookSpecificOutput.PermissionDecision != "deny" || !strings.Contains(reason, tc.want) {
+			t.Errorf("%s: decision %q, reason:\n%s", name, d.HookSpecificOutput.PermissionDecision, reason)
+		}
+	}
+}
+
 // A gh READ with a REST shape is refused naming ghget and the token file.
 func TestGhReadIsRefusedForGhget(t *testing.T) {
 	out, code := drive(t, `{"tool_input":{"command":"gh api repos/o/r --jq .full_name"}}`)
