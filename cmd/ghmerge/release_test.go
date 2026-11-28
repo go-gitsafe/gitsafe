@@ -100,12 +100,12 @@ func TestHighestOfIsPerModuleAndSemverNotListOrder(t *testing.T) {
 		want   relver.Version
 		found  bool
 	}{
-		"root":              {"", 0, relver.Version{0, 10, 0}, true},
-		"sub":               {"sub/", 0, relver.Version{2, 1, 0}, true},
-		"sub major 2 only":  {"sub/", 2, relver.Version{2, 1, 0}, true},
-		"sub major 1 never": {"sub/", 1, relver.Version{}, false}, // only a pre-release
-		"deep":              {"sub/deep/", 0, relver.Version{9, 0, 0}, true},
-		"untagged":          {"none/", 0, relver.Version{}, false},
+		"root":             {"", 0, relver.Version{0, 10, 0}, true},
+		"sub":              {"sub/", 0, relver.Version{2, 1, 0}, true},
+		"sub major 2 only": {"sub/", 2, relver.Version{2, 1, 0}, true},
+		"sub major 1 line": {"sub/", 1, relver.Version{0, 12, 0}, true}, // v0 and v1 are one line; the v1 pre-release is no release
+		"deep":             {"sub/deep/", 0, relver.Version{9, 0, 0}, true},
+		"untagged":         {"none/", 0, relver.Version{}, false},
 	} {
 		got, found := highestOf(tags, c.prefix, c.major)
 		if found != c.found || got != c.want {
@@ -632,5 +632,95 @@ func TestGateEndToEnd(t *testing.T) {
 	code, _, errb := try(t, "go-numerics/special", "106")
 	if code != 1 || merged || !strings.Contains(errb, "ghrelease go-numerics/special 106 v0.3.1") {
 		t.Errorf("exit %d merged %v:\n%s", code, merged, errb)
+	}
+}
+
+// TestGateNamesTheLineOfTheModuleChanged: a module and its major version
+// subdirectory (or a /vN module path) both released. The gate names the next
+// version of the line of the module the pull request changed, read from the
+// nearest go.mod of the changed files and its module path's major suffix
+// (https://go.dev/ref/mod#major-version-suffixes, #vcs-version).
+func TestGateNamesTheLineOfTheModuleChanged(t *testing.T) {
+	both := []string{"sub/v1.2.0", "sub/v1.3.0", "sub/v2.0.0", "sub/v2.4.1", "v0.5.0"}
+	for name, c := range map[string]struct {
+		tags     []string
+		modules  []string
+		paths    map[string]string
+		triggers []string
+		want     []string // the tags the refusal names
+	}{
+		"v1 module beside its v2 subdirectory": {
+			both, []string{"", "sub", "sub/v2"},
+			map[string]string{"sub": "ex.com/r/sub", "sub/v2": "ex.com/r/sub/v2"},
+			[]string{"sub/a.go"}, []string{"sub/v1.3.1"},
+		},
+		"v2 subdirectory beside its v1 module": {
+			both, []string{"", "sub", "sub/v2"},
+			map[string]string{"sub": "ex.com/r/sub", "sub/v2": "ex.com/r/sub/v2"},
+			[]string{"sub/v2/a.go"}, []string{"sub/v2.4.2"},
+		},
+		"v2 by module path, no subdirectory (branch layout)": {
+			both, []string{"", "sub"},
+			map[string]string{"sub": "ex.com/r/sub/v2"},
+			[]string{"sub/a.go"}, []string{"sub/v2.4.2"},
+		},
+		"v1 line when only v1 module path": {
+			both, []string{"", "sub"},
+			map[string]string{"sub": "ex.com/r/sub"},
+			[]string{"sub/a.go"}, []string{"sub/v1.3.1"},
+		},
+		"root module with v2 path beside root v1 tags": {
+			[]string{"v1.9.0", "v2.1.0"}, []string{""},
+			map[string]string{"": "ex.com/r/v2"},
+			[]string{"a.go"}, []string{"v2.1.1"},
+		},
+		"root module v1 path beside v2 tags": {
+			[]string{"v1.9.0", "v2.1.0"}, []string{""},
+			map[string]string{"": "ex.com/r"},
+			[]string{"a.go"}, []string{"v1.9.1"},
+		},
+		"module path unread: the old behaviour, the highest": {
+			both, []string{"", "sub"}, nil,
+			[]string{"sub/a.go"}, []string{"sub/v2.4.2"},
+		},
+	} {
+		f := releaseFacts{Tags: c.tags, Modules: c.modules, ModPaths: c.paths, Triggers: c.triggers}
+		got := releaseRefusal("o/r", 7, f)
+		for _, w := range c.want {
+			if !strings.Contains(got, "ghrelease o/r 7 "+w) {
+				t.Errorf("%s: want %s named, got:\n%s", name, w, got)
+			}
+		}
+	}
+}
+
+func TestPathMajorLine(t *testing.T) {
+	for p, want := range map[string]uint64{"ex.com/r": 1, "ex.com/r/v2": 2, "ex.com/r/v10": 10, "ex.com/r/v1": 1, "ex.com/v2/r": 1, "gopkg.in/yaml.v3": 1} {
+		if got := pathLineMajor(p); got != want {
+			t.Errorf("pathLineMajor(%q) = %d, want %d", p, got, want)
+		}
+	}
+}
+
+func TestGoModPathAndManyMajors(t *testing.T) {
+	for src, want := range map[string]string{
+		"module ex.com/r/sub/v2\n\ngo 1.22\n": "ex.com/r/sub/v2",
+		"// c\nmodule \"ex.com/r\" // note\n": "ex.com/r",
+		"go 1.22\nmodule\tex.com/x\n":         "ex.com/x",
+		"modulex ex.com/no\n":                 "",
+		"require ex.com/y v1.0.0\n":           "",
+	} {
+		if got, _ := goModPath(src); got != want {
+			t.Errorf("goModPath(%q) = %q, want %q", src, got, want)
+		}
+	}
+	if manyMajors([]string{"sub/v0.1.0", "sub/v1.0.0"}, "sub/") {
+		t.Error("v0 and v1 are one line")
+	}
+	if !manyMajors([]string{"sub/v1.0.0", "sub/v2.0.0"}, "sub/") {
+		t.Error("v1 and v2 are two lines")
+	}
+	if manyMajors([]string{"sub/v1.0.0", "sub/v2.0.0-rc.1"}, "sub/") {
+		t.Error("a pre-release is no line")
 	}
 }

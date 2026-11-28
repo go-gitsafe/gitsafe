@@ -42,11 +42,11 @@ package main
 // or tree REFUSES, naming the cause. A tree GitHub truncated cannot say which
 // go.mod owns a file, so it refuses too.
 //
-// Known limit, refused rather than guessed: a module and a major version
-// subdirectory below it that are both released (sub and sub/v2) share the
-// prefix sub/, and the module at sub is judged by the highest tag under it; the
-// refusal then names a version of the other major line, and ghrelease rejects
-// it against the go.mod it reads. The escape is --no-release.
+// A module and a major version subdirectory below it that are both released
+// (sub and sub/v2), or a module whose path ends in /vN beside older tags, share
+// the prefix sub/. The line is then the major its go.mod path declares
+// (release_line.go): sub is v0/v1, sub/v2 (or a /v2 path) is v2. The go.mod is
+// read at the head only for a touched module whose prefix holds several majors.
 //
 // ghrelease merges through this command and passes --no-release (it IS the
 // release), so it cannot be refused by its own gate.
@@ -74,6 +74,10 @@ type releaseFacts struct {
 	Tags     []string // every tag, any order, a nested module's with its <dir>/ prefix
 	Modules  []string // the directory of every go.mod in the tree ("" is the root)
 	Triggers []string // changed files that publish Go code (sorted)
+	// ModPaths is the module path declared by the go.mod of a directory, read
+	// only for the modules a change touches whose tag prefix holds more than one
+	// major line. A directory missing from it is judged by the highest tag.
+	ModPaths map[string]string
 }
 
 // releaseFactsFor is the seam for the GitHub reads, so a test answers as GitHub
@@ -134,7 +138,7 @@ func highestOf(tags []string, prefix string, major uint64) (relver.Version, bool
 	var names []string
 	for _, n := range relver.Line(tags, prefix) {
 		if major != 0 {
-			if v, _, ok := relver.ParseCore(n); !ok || v[0] != major {
+			if v, _, ok := relver.ParseCore(n); !ok || max(v[0], 1) != major { // major 1 is the line of v0 and v1 tags
 				continue
 			}
 		}
@@ -186,6 +190,9 @@ func tagged(f releaseFacts) []release {
 	var out []release
 	for _, d := range dirs {
 		prefix, major := moduleLine(d)
+		if p, ok := f.ModPaths[d]; ok && major == 0 {
+			major = pathLineMajor(p) // the module's own go.mod decides its line
+		}
 		if hi, found := highestOf(f.Tags, prefix, major); found {
 			out = append(out, release{dir: d, prefix: prefix, hi: hi, files: by[d]})
 		}
@@ -313,6 +320,11 @@ func readReleaseFacts(token, repo string, p *pr, number int) (releaseFacts, erro
 			f.Modules = append(f.Modules, dir)
 		}
 	}
+	paths, err := readModPaths(token, repo, p.Head.SHA, f)
+	if err != nil {
+		return f, err
+	}
+	f.ModPaths = paths
 	return f, nil
 }
 
