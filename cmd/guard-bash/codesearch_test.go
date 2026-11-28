@@ -21,7 +21,7 @@ func TestCodeSearchRefusedThroughTheHook(t *testing.T) {
 	if strings.Contains(out, "body") || strings.Contains(out, "by hand") {
 		t.Errorf("the code-search refusal carries the write advice:\n%s", out)
 	}
-	for _, c := range []string{"gh search issues foo", "gh search prs foo", "gh api repos/x/y/contents/README.md", "gh api -X GET search/issues"} {
+	for _, c := range []string{"gh search issues foo", "gh search prs foo", "git grep -n foo origin/main"} {
 		if out, _ := drive(t, `{"tool_input":{"command":"`+c+`"}}`); strings.Contains(out, "deny") {
 			t.Errorf("%q was refused:\n%s", c, out)
 		}
