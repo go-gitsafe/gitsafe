@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/go-gitsafe/gitsafe/branchdelete"
 	"github.com/go-gitsafe/gitsafe/emptypush"
 	"github.com/go-gitsafe/gitsafe/helparg"
 	"github.com/go-gitsafe/gitsafe/redact"
@@ -50,6 +51,17 @@ func run(args []string, stdout, stderr *os.File) int {
 		// reach a transcript.
 		fmt.Fprintf(stderr, "gitpush: remote %q has a credential embedded in its URL.\n", remote)
 		fmt.Fprintf(stderr, "  Fix it first:  git remote set-url %s https://github.com/<org>/<repo>.git\n", remote)
+		return 1
+	}
+
+	// A push that deletes a branch has no check that the branch is not the
+	// default one, is not protected, has no open pull request and landed.
+	// ghbranch asks all of that over the API; a tag is the one thing this also
+	// refuses by its spelling, so deleting one says so on purpose.
+	if os.Getenv(branchdelete.Escape) == "" && branchdelete.Spells(args) {
+		fmt.Fprintf(stderr, "gitpush: refusing to delete a remote ref by push.\n\n%s\n\n"+
+			"A tag, or a branch that really has to go by hand, says so on purpose:\n"+
+			"    %s=1 gitpush %s ...\n", branchdelete.Advice, branchdelete.Escape, remote)
 		return 1
 	}
 
