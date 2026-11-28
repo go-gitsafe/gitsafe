@@ -148,6 +148,13 @@ func checkOne(part string) Finding {
 		}
 	case "branch":
 		// `git branch <name> <base>`: creating without switching.
+		//
+		// ⛔ NOT when a flag turns it into a delete, rename or copy: there the
+		// second name is another BRANCH (`branch -D ab/none ab/memo` deletes
+		// both), not a starting point. Reading it as one refused a clean-up.
+		if branchEditsExisting(rest) {
+			return Finding{}
+		}
 	default:
 		return Finding{}
 	}
@@ -170,6 +177,24 @@ func checkOne(part string) Finding {
 			"repository several sessions push to is a commit that stopped being the tip " +
 			"some time ago — and nothing downstream says so until the pull request conflicts",
 	}
+}
+
+// branchEditsExisting reports whether the arguments of `git branch` delete,
+// rename or copy branches: --delete, --move, --copy, or a short cluster holding
+// d, D, m, M, c or C (-d, -D, -df, -fD, -m, -M, -c, -C).
+func branchEditsExisting(args []string) bool {
+	for _, a := range args {
+		switch {
+		case a == "--":
+			return false // everything after is an operand
+		case a == "--delete" || a == "--move" || a == "--copy":
+			return true
+		case strings.HasPrefix(a, "--"):
+		case strings.HasPrefix(a, "-") && len(a) > 1 && !strings.Contains(a, "=") && strings.ContainsAny(a[1:], "dDmMcC"):
+			return true
+		}
+	}
+	return false
 }
 
 // afterCreateFlag reports whether one of the create flags is present and
