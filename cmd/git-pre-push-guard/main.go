@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/go-gitsafe/gitsafe/bigblob"
+	"github.com/go-gitsafe/gitsafe/branchdelete"
 	"github.com/go-gitsafe/gitsafe/gitlink"
 	"github.com/go-gitsafe/gitsafe/protect"
 	"github.com/go-gitsafe/gitsafe/redact"
@@ -54,6 +55,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if code := judgeBranches(args, refs, stderr); code != 0 {
 		return code
 	}
+	if code := judgeBranchDeletes(args, refs, stderr); code != 0 {
+		return code
+	}
 	if code := judgeGitlinks(args, refs, stderr); code != 0 {
 		return code
 	}
@@ -64,6 +68,34 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return code
 	}
 	return chain(args, bytes.NewReader(refs), stdout, stderr)
+}
+
+// judgeBranchDeletes refuses a ref update that deletes a branch (a zero new
+// sha on refs/heads/...), whatever spelling asked for it: --delete, -d, a
+// :branch refspec, --mirror or --prune. ghbranch deletes over the API, so it
+// never reaches this hook and is not in its way.
+func judgeBranchDeletes(args []string, refs []byte, stderr io.Writer) int {
+	if os.Getenv(branchdelete.Escape) != "" {
+		return 0
+	}
+	var found []string
+	for _, u := range protect.Parse(bytes.NewReader(refs)) {
+		if u.Deleting() && branchdelete.Branch(u.RemoteRef) {
+			found = append(found, protect.Branch(u.RemoteRef))
+		}
+	}
+	if len(found) == 0 {
+		return 0
+	}
+	remote := "origin"
+	if len(args) >= 1 && args[0] != "" {
+		remote = args[0]
+	}
+	fmt.Fprintf(stderr, "\ngit: refusing to delete %s on %q by push.\n\n", strings.Join(found, ", "), remote)
+	fmt.Fprintf(stderr, "%s\n\n", branchdelete.Advice)
+	fmt.Fprintf(stderr, "  If a branch really has to go by hand, say so on purpose:\n")
+	fmt.Fprintf(stderr, "      %s=1 gitpush %s ...\n\n", branchdelete.Escape, remote)
+	return 1
 }
 
 // mutationTemp matches the temp copy mutsweep (go-fleettools/mutate) leaves

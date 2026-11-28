@@ -47,6 +47,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/go-gitsafe/gitsafe/branchdelete"
 	"github.com/go-gitsafe/gitsafe/shellcmd"
 )
 
@@ -125,7 +126,7 @@ func checkGit(args []string) Finding {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") {
 			if a == "push" {
-				if deletesBranch(args[i+1:]) {
+				if branchdelete.Spells(args[i+1:]) {
 					return deleteFinding()
 				}
 				return pushFinding()
@@ -209,24 +210,6 @@ func pushFinding() Finding {
 			"rather than reading the token, refuses a remote URL that carries a credential,\n" +
 			"and redacts what it prints.\n\n    gitpush origin main",
 	}
-}
-
-// deletesBranch reports whether the arguments after `push` delete a remote
-// ref: --delete, -d (alone or in a cluster such as -fd), or a refspec with
-// nothing before its colon (`:topic`, `+:topic`).
-func deletesBranch(args []string) bool {
-	for _, a := range args {
-		switch {
-		case a == "--delete":
-			return true
-		case strings.HasPrefix(a, "--"):
-		case strings.HasPrefix(a, "-") && len(a) > 1 && !strings.ContainsAny(a, "=") && strings.Contains(a[1:], "d"):
-			return true
-		case strings.HasPrefix(a, ":") || strings.HasPrefix(a, "+:"):
-			return true
-		}
-	}
-	return false
 }
 
 func deleteFinding() Finding {
