@@ -175,6 +175,22 @@ told. `ghmerge` therefore reads the pull request body **before any write**:
    merge happened. `ghrelease` passes `--issues-waiver` through, still tags a
    merged pull request on exit 3, and then exits 1.
 
+**`prbody --repo O/R` also refuses a closing keyword aimed at ANOTHER repository.**
+On 2026-11-29 a body said `(fix: go-blas/blas#16)`, meant as a reference;
+GitHub read `fix:` as a closing keyword and closed that unrelated issue four
+seconds after the merge, and `prbody` had passed the body. Every keyword above, in
+any case, with or without a colon or a leading `(`, followed by an `owner/repo#N`
+(or an issue URL) of a repository other than `--repo` is now exit 1, and the
+message says to write `Refs owner/repo#N` (or `see`) for a mere reference. For
+the rare real cross-repository close, put `cross-repo close intended` on the
+same line. Same-repository `Closes #N` / `Closes owner/same#N` stay allowed, and
+without `--repo` nothing is judged (the own repository is unknown). Code spans,
+fenced blocks, comments and URLs are excluded because `issuegate.Strip` does so
+for `ghmerge` too; the GitHub page cited above does not say whether GitHub
+ignores a keyword there, so that is this package's behaviour, not a claim about
+GitHub. `ghmerge` itself is unchanged: it still closes cross-repository
+references by design (step 5).
+
 An already-merged pull request is not re-gated. The parser is `issuegate`,
 fuzzed in CI (`FuzzParse`, `FuzzStripCodeSpansKeepsEveryLineBreak`).
 

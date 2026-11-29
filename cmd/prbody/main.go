@@ -130,7 +130,15 @@ repository on every reference that is not ours.
 It asks GitHub nothing: whether an issue is open is ghmerge's business, whether
 a reference carries a disposition is text.
 
-Exit status: 0 all dispositions stated, 1 at least one is bare, 2 unreadable.`,
+⛔ A closing keyword (close/closes/closed, fix/fixes/fixed, resolve/resolves/
+resolved, any case, colon or "(" before it) that aims at a reference in ANOTHER
+repository than --repo is refused: GitHub closes that issue when this merges
+(go-fleettools/fleettools#502 closed go-blas/blas#16 with "(fix: go-blas/blas#16)").
+Write ` + "`Refs owner/repo#N`" + ` for a mere reference; for a real cross-repository close
+add "cross-repo close intended" on the same line. Needs --repo.
+
+Exit status: 0 all dispositions stated, 1 at least one is bare or closes
+another repository, 2 unreadable.`,
 		Args:          cobra.ExactArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -157,6 +165,17 @@ func check(stdout, stderr io.Writer, path, repo string) int {
 		fmt.Fprintf(stdout, "%s mentions no issue\n", path)
 		return 0
 	}
+	rc := 0
+	if cross := issuegate.CrossRepoCloses(string(body), repo); len(cross) > 0 {
+		rc = 1
+		fmt.Fprintf(stderr, "prbody: a closing keyword aims at another repository than %s, and GitHub WILL close it when this merges:\n", repo)
+		for _, r := range cross {
+			fmt.Fprintf(stderr, "  %s\n", r)
+		}
+		fmt.Fprintf(stderr, "If it is only a reference, write `Refs <owner/repo#N>` (or `see`) instead of fix/fixes/close/closes/resolve/resolves, "+
+			"colon or parenthesis included. If this pull request really closes it, say so plainly "+
+			"(`Closes <owner/repo#N>`) and add %q on the same line.\n\n", issuegate.CrossMarker)
+	}
 	var bare []issuegate.Ref
 	for _, r := range refs {
 		fmt.Fprintf(stdout, "  %-7s %s\n", r.Kind, r)
@@ -166,7 +185,7 @@ func check(stdout, stderr io.Writer, path, repo string) int {
 	}
 	fmt.Fprintf(stdout, "%d reference(s)\n", len(refs))
 	if len(bare) == 0 {
-		return 0
+		return rc
 	}
 	fmt.Fprintf(stderr, "\nprbody: %d of %d reference(s) say nothing about what happens to them, "+
 		"and ghmerge will refuse the merge for each:\n", len(bare), len(refs))
