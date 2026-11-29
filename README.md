@@ -475,6 +475,23 @@ deliberately not cobra". Only **one** of those five ever called it. The hooks,
 the credential helper and `guard-bash` are invoked by git or by the harness and
 answer no question at all — measured by reading every import of the package.
 
+**`ghbudget`** is the one place the fleet reads GitHub's REST budget (how much is
+left, until when, who spent it), where five private copies used to be.
+`ReadRateLimit` asks `GET /rate_limit` (free, [documented as not counted against
+the primary limit](https://docs.github.com/en/rest/rate-limit/rate-limit)) and
+returns one `Reading` per resource; `FromHeaders` reads the same numbers off the
+[`x-ratelimit-*` headers](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
+of a response already received. `Recorder` wraps an `http.RoundTripper` and appends one
+JSON line per response to `~/.local/state/ghbudget/calls.jsonl` (mode 0600,
+rotated at 1 MiB to `.1`, one `O_APPEND` write per line): session
+(`CLAUDE_CODE_SESSION_ID`), program, method, a templated route (never the query),
+status, the reading, whether a 403/429 was a secondary limit, and a token
+**fingerprint** (8 hex of its SHA-256, never the token). A write failure never
+changes the caller's result. `ReadLedger` is bounded and counts torn lines;
+`Attribute` turns a ledger into per-session spend plus an `Unattributed` line that is
+never folded into zero. `ghrelease` is the first caller (its pre-merge preflight
+and its HTTP client).
+
 `credurl`, `credfix`, `redact`, `protect`, `ghauth`, `glauth` and `cliflags` are the libraries under
 them: one answers "is the part before the `@` a secret or a username" and holds
 the one table of issuer prefixes every guard here asks, one walks a machine and

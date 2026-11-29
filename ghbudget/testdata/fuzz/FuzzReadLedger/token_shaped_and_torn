@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"at\":\"2026-11-29T10:00:00Z\",\"token\":\"not_a_fingerprint_0123456789\",\"status\":200}\n{\"at\":\"2026-11-29T10:00:01Z\",\"limit\":-5}\n{\"at\"")

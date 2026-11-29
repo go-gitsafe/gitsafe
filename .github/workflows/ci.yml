@@ -139,6 +139,11 @@ jobs:
           # guard-read scans untrusted file content and reads shell text.
           - { target: FuzzScan, pkg: ./secretread }
           - { target: FuzzOperands, pkg: ./secretread }
+          # ghbudget reads numbers off the network and a ledger file other
+          # processes append to: untrusted input (#195).
+          - { target: FuzzFromHeaders, pkg: ./ghbudget }
+          - { target: FuzzReadLedger, pkg: ./ghbudget }
+          - { target: FuzzRoute, pkg: ./ghbudget }
           # (FuzzBody, which fuzzed a heredoc body against bash 3.2's scan, was
           # removed with that scan in #156.) zsh is installed by the step below,
           # so no shell goes unasked.
