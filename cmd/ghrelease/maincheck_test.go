@@ -50,6 +50,10 @@ func (g *fakeMain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /repos/o/r/pulls/3":
 		g.prCalls++
 		fmt.Fprintf(w, `{"merged":true,"merge_commit_sha":%q,"base":{"ref":"main"}}`, mergeSHA)
+	case "GET /repos/o/r/commits/" + mergeSHA + "/pulls":
+		fmt.Fprint(w, `[{"number":3}]`)
+	case "GET /repos/o/r/commits/" + mergeSHA:
+		fmt.Fprint(w, `{"commit":{"message":"x"}}`)
 	case "GET /repos/o/r/actions/runs":
 		g.queries = append(g.queries, r.URL.Query())
 		i := min(g.polls, len(g.script)-1)

@@ -76,6 +76,17 @@ a refusal never leaves a merged pull request with no release. It runs `ghmerge`
 rather than copying its rules, because two answers to "may this be merged" is
 how one of them ends up wrong.
 
+**The commit it tags is verified to be the pull request's own.** On 2026-11-29
+`ghrelease go-fleettools/fleettools 500 v0.196.0` merged #500 and tagged the merge
+commit of #502, which a peer had merged a moment before: the tag was taken from
+`merge_commit_sha` of the pull request and nothing asked whose commit that was.
+Now, before the wait on main and the tag, the commit must be one the pull request
+produced: GitHub lists it among the pull requests of the commit
+(`GET /repos/{o}/{r}/commits/{sha}/pulls`) or its message names `(#N)` /
+`Merge pull request #N`. Otherwise the pull request is read again (4 reads, 2 s,
+4 s, 6 s apart), and then `ghrelease` refuses: merged, nothing tagged, naming the
+commit and the pull requests it belongs to. An unreadable answer refuses too.
+
 ### A fourth time, in a new spelling — and what the dry run says now
 
 On 2026-10-10 it happened again, without a pipe:
