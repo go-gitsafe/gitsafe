@@ -53,6 +53,13 @@ var (
 	pollCeiling = time.Minute      // ...up to this
 )
 
+// nextPoll is the interval after one of length interval. The watch and the
+// budget preflight's estimate of it (restPolls) both use it, so the estimate
+// cannot drift from the schedule it replays.
+func nextPoll(interval time.Duration) time.Duration {
+	return min(interval*3/2, pollCeiling)
+}
+
 // workflowRun is the part of a workflow run the verdict needs.
 type workflowRun struct {
 	ID         int64  `json:"id"`
@@ -221,7 +228,7 @@ func waitMainCI(token, repo, sha, branch string, wait time.Duration, noMainCI bo
 		}
 		d := min(interval, deadline.Sub(now()))
 		sleep(d)
-		interval = min(interval*3/2, pollCeiling)
+		interval = nextPoll(interval)
 	}
 }
 

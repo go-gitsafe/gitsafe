@@ -163,7 +163,7 @@ func RootCmd() *cobra.Command {
 	f.IntVar(&o.backfillMax, "backfill-max", defaultBackfillMax, "at most this many older tags released per run (oldest first)")
 	f.DurationVar(&o.waitMain, "wait-main", defaultWaitMain, "after the merge, wait up to this long for every workflow run on the default branch at the merge commit "+
 		"to complete, and tag only if all succeeded (skipped and neutral are not failures); 0 disables the wait, loudly. "+
-		"Before a FRESH merge the REST budget (GET /rate_limit, free) must cover margin + merge + this wait's polls + tag/release, or nothing is merged")
+		"Before a FRESH merge the REST budget (GET /rate_limit, free) must cover margin + merge + this wait's polls + tag/release + what the rest of the fleet spends meanwhile, or nothing is merged")
 	f.BoolVar(&o.noMainCI, "no-main-ci", false, "tag even when NO workflow run appears on the default branch within 2 minutes (a repository without CI on push to main)")
 	f.BoolVar(&o.allowLower, "allow-lower", false, "tag even when the tag is not above the repository's highest release (a deliberate backport on a release branch); "+
 		"the release is then NOT marked Latest (make_latest false), so a backport never becomes @latest")
@@ -305,6 +305,14 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 				repo, number, tag)
 			fmt.Fprintf(stderr, "ghrelease: could not read whether it is already merged: %v\n", err)
 			fmt.Fprintf(stderr, "ghrelease: so this did NOT name the commit it would tag\n")
+			// The real run treats an unreadable state as a fresh merge and asks
+			// the budget first; the dry run must reach the same verdict.
+			pout, perr, refuse := budgetPreflight(token, repo, number, o.waitMain)
+			fmt.Fprint(stdout, pout)
+			fmt.Fprint(stderr, perr)
+			if refuse {
+				return 1
+			}
 		case merged && sha != "":
 			fmt.Fprintf(stdout, "%s#%d is already merged; would tag %s at %s, its merge commit\n",
 				repo, number, tag, short(sha))
@@ -324,7 +332,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "would merge %s#%d, then tag %s at the merge commit that "+
 				"produces — it does not exist yet\n", repo, number, tag)
 			// The same verdict the real run would reach before merging.
-			pout, perr, refuse := budgetPreflight(token, repo, number, o.waitMain, *noBackfill, *backfillMax)
+			pout, perr, refuse := budgetPreflight(token, repo, number, o.waitMain)
 			fmt.Fprint(stdout, pout)
 			fmt.Fprint(stderr, perr)
 			if refuse {
@@ -351,7 +359,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	} else {
 		// A FRESH merge only: the resume above spends none of the budget the
 		// preflight guards, and must keep working when it is low (preflight.go).
-		pout, perr, refuse := budgetPreflight(token, repo, number, o.waitMain, *noBackfill, *backfillMax)
+		pout, perr, refuse := budgetPreflight(token, repo, number, o.waitMain)
 		fmt.Fprint(stdout, pout)
 		fmt.Fprint(stderr, perr)
 		if refuse {

@@ -26,12 +26,25 @@ package main
 //	     + mergeCalls                          ghmerge: PR, checks, merge, cleanup
 //	     + polls(waitMain) x 1                 one workflow-run listing per poll
 //	     + tagReleaseCalls                     post-merge reads, tag, release
-//	     + backfillMax                         older releases, when backfill is on
+//	     + fleet                               what EVERYONE ELSE spends meanwhile
 //
-// polls(wait) replays maincheck.go's schedule (first poll at once, then
-// pollFirst growing by half to pollCeiling) and is an upper bound: the watch
-// usually ends early. -wait-main 0 costs 0 polls. GraphQL is read only for the
-// backfill (one query) and is held to the same margin the budget type applies.
+// polls(wait) replays maincheck.go's schedule (nextPoll, shared with the watch)
+// and is an upper bound: the watch usually ends early. -wait-main 0 costs 0
+// polls.
+//
+// fleet: the quota is per user and ~25 sessions plus Renovate spend from it.
+// Counting only this run's own calls passed at ~1070 remaining, and the rest of
+// the fleet then needed only ~70 calls during a 30-minute watch to recreate the
+// #956 state exactly (both reviews of #194 found this). So the job also needs
+// what the others will spend before it ends: the window's rate so far (used /
+// time since the window opened, at least minElapsed so an early burst is not
+// read as a rate) times the part of the job (wait + one minute for the merge)
+// that falls before the reset, after which the quota refills. It is an
+// estimate, and the in-watch guard stays the backstop.
+//
+// The release backfill is NOT part of it: it runs after the release, and its
+// failure does not change the exit status, so a short budget there cannot strand
+// a merge, and refusing the merge for it would only lose a release.
 //
 // When /rate_limit cannot be read the run PROCEEDS, LOUDLY: refusing on an
 // unreadable status would block every release for a transient failure of an
@@ -51,7 +64,11 @@ import (
 const (
 	mergeCalls      = 25 // ghmerge's own reads and writes: an estimate, deliberately generous
 	tagReleaseCalls = 10 // after the merge: merge state, merge commit, tag, release
-	backfillGraphQL = 2  // one state query, with room
+
+	rateWindow = time.Hour        // GitHub's primary REST limit is per hour; reset ends the window
+	minElapsed = 10 * time.Minute // early in a window, a burst is not a rate
+	mergeTime  = time.Minute      // the job's length besides the watch
+	maxUsed    = 1 << 20          // bound on an untrusted "used", far above any real limit
 )
 
 // restPolls is how many workflow-run listings a watch of length wait can make:
@@ -74,28 +91,39 @@ func restPolls(wait time.Duration) int {
 		if elapsed >= wait {
 			return polls
 		}
-		interval = max(min(interval*3/2, pollCeiling), time.Second)
+		interval = max(nextPoll(interval), time.Second)
 	}
 	return limit
 }
 
-// restNeed is the REST calls the job may spend after the preflight, and the
-// parts of the sum for the message.
-func restNeed(margin int, wait time.Duration, backfill int) (int, string) {
+// restNeed is the REST calls THIS job may spend after the preflight, margin
+// included, and the parts of the sum for the message.
+func restNeed(margin int, wait time.Duration) (int64, string) {
 	polls := restPolls(wait)
-	total := margin + mergeCalls + polls + tagReleaseCalls + backfill
+	total := int64(margin + mergeCalls + polls + tagReleaseCalls)
 	parts := fmt.Sprintf("margin %d + merge %d + %d poll(s) of main CI over %s + tag/release %d", margin, mergeCalls, polls, wait, tagReleaseCalls)
-	if backfill > 0 {
-		parts += fmt.Sprintf(" + backfill %d", backfill)
-	}
 	return total, parts
 }
 
-// rateStatus is what /rate_limit says; a negative remaining is "not reported".
+// fleetSpend estimates what the rest of the fleet spends from the shared quota
+// during a job of length job: the window's rate so far, over the part of the job
+// before the reset. 0 when the reset is already past (the quota refills first).
+func fleetSpend(used, reset int64, job time.Duration) int64 {
+	until := time.Unix(reset, 0).Sub(now())
+	if until <= 0 || job <= 0 || used <= 0 {
+		return 0
+	}
+	used = min(used, maxUsed)
+	horizon := min(job, until)
+	elapsed := max(rateWindow-until, minElapsed)
+	// used <= 2^20 and horizon <= 1h (3.6e12 ns): the product stays under 2^63.
+	return (used*int64(horizon) + int64(elapsed) - 1) / int64(elapsed)
+}
+
+// rateStatus is what /rate_limit says about the core (REST) resource.
 type rateStatus struct {
-	core, graphql int
-	coreReset     int64 // epoch seconds
-	graphqlReset  int64
+	remaining, used int64
+	reset           int64 // epoch seconds
 }
 
 // readRateLimit asks GET /rate_limit, which is not counted against the limit.
@@ -108,23 +136,24 @@ func readRateLimit(token string) (rateStatus, error) {
 	if resp.StatusCode != http.StatusOK {
 		return rateStatus{}, fmt.Errorf("GET /rate_limit answered %d", resp.StatusCode)
 	}
+	// Pointers: a field that is absent must read as "not reported", never as a
+	// real 0 (a refusal with "remaining 0" and a reset in 1970 would be false).
 	var out struct {
 		Resources struct {
-			Core    *struct{ Remaining, Reset int64 } `json:"core"`
-			GraphQL *struct{ Remaining, Reset int64 } `json:"graphql"`
+			Core *struct{ Remaining, Used, Reset *int64 } `json:"core"`
 		} `json:"resources"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
 		return rateStatus{}, fmt.Errorf("reading /rate_limit: %w", err)
 	}
-	if out.Resources.Core == nil {
-		return rateStatus{}, fmt.Errorf("/rate_limit has no resources.core")
+	c := out.Resources.Core
+	if c == nil || c.Remaining == nil || c.Used == nil || c.Reset == nil {
+		return rateStatus{}, fmt.Errorf("/rate_limit lacks resources.core remaining, used or reset")
 	}
-	st := rateStatus{core: int(out.Resources.Core.Remaining), coreReset: out.Resources.Core.Reset, graphql: -1}
-	if g := out.Resources.GraphQL; g != nil {
-		st.graphql, st.graphqlReset = int(g.Remaining), g.Reset
+	if *c.Remaining < 0 || *c.Used < 0 || *c.Reset <= 0 {
+		return rateStatus{}, fmt.Errorf("/rate_limit reports remaining %d, used %d, reset %d", *c.Remaining, *c.Used, *c.Reset)
 	}
-	return st, nil
+	return rateStatus{remaining: *c.Remaining, used: *c.Used, reset: *c.Reset}, nil
 }
 
 // at renders a reset (epoch seconds) in local time, with how long away it is.
@@ -136,25 +165,20 @@ func at(reset int64) string {
 // budgetPreflight judges whether a FRESH merge may start. It returns the lines
 // to print on stdout (a verdict) and stderr (a refusal or a warning), and
 // refuse = true when nothing must be merged.
-func budgetPreflight(token, repo string, number int, wait time.Duration, noBackfill bool, backfillMax int) (out, errs string, refuse bool) {
-	backfill := 0
-	if !noBackfill && backfillMax > 0 {
-		backfill = backfillMax
-	}
-	need, parts := restNeed(defaultMargin, wait, backfill)
+func budgetPreflight(token, repo string, number int, wait time.Duration) (out, errs string, refuse bool) {
+	own, parts := restNeed(defaultMargin, wait)
 	st, err := readRateLimit(token)
 	if err != nil {
 		return "", fmt.Sprintf("ghrelease: WARNING: the REST budget was NOT checked (%v); proceeding, the guard inside the main-CI watch still applies. "+
-			"The whole job needs about %d REST calls.\n", err, need), false
+			"This job alone needs about %d REST calls.\n", err, own), false
 	}
-	if st.core < need {
-		return "", fmt.Sprintf("ghrelease: NOT merging %s#%d: the REST budget cannot cover the whole job (merge, watch main CI, tag, release).\n"+
-			"ghrelease: remaining %d, needed %d (%s); it resets %s.\n"+
-			"ghrelease: NOTHING was merged; re-run the same command after the reset.\n", repo, number, st.core, need, parts, at(st.coreReset)), true
+	fleet := fleetSpend(st.used, st.reset, wait+mergeTime)
+	need := own + fleet
+	if st.remaining < need {
+		return "", fmt.Sprintf("ghrelease: NOT merging %s#%d: the REST budget would likely fall under the margin before the job ends (merge, watch main CI, tag, release).\n"+
+			"ghrelease: remaining %d, needed %d (%s + about %d spent by the rest of the fleet meanwhile, at this window's rate: %d used so far); it resets %s.\n"+
+			"ghrelease: this run merged nothing; re-run the same command after the reset.\n",
+			repo, number, st.remaining, need, parts, fleet, st.used, at(st.reset)), true
 	}
-	if backfill > 0 && st.graphql >= 0 && st.graphql < defaultMargin+backfillGraphQL {
-		return "", fmt.Sprintf("ghrelease: NOT merging %s#%d: the GraphQL budget cannot cover the release backfill: remaining %d, needed %d; it resets %s.\n"+
-			"ghrelease: NOTHING was merged; re-run after the reset, or pass -no-backfill.\n", repo, number, st.graphql, defaultMargin+backfillGraphQL, at(st.graphqlReset)), true
-	}
-	return fmt.Sprintf("REST budget %d covers the %d needed for the whole job (%s)\n", st.core, need, parts), "", false
+	return fmt.Sprintf("REST budget %d covers the %d needed (%s + about %d for the rest of the fleet before the reset)\n", st.remaining, need, parts, fleet), "", false
 }
