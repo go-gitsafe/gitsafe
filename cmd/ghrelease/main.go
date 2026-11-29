@@ -162,7 +162,8 @@ func RootCmd() *cobra.Command {
 	f.BoolVar(&o.noBackfill, "no-backfill", false, "do not create the missing releases of the repository's older tags")
 	f.IntVar(&o.backfillMax, "backfill-max", defaultBackfillMax, "at most this many older tags released per run (oldest first)")
 	f.DurationVar(&o.waitMain, "wait-main", defaultWaitMain, "after the merge, wait up to this long for every workflow run on the default branch at the merge commit "+
-		"to complete, and tag only if all succeeded (skipped and neutral are not failures); 0 disables the wait, loudly")
+		"to complete, and tag only if all succeeded (skipped and neutral are not failures); 0 disables the wait, loudly. "+
+		"Before a FRESH merge the REST budget (GET /rate_limit, free) must cover margin + merge + this wait's polls + tag/release, or nothing is merged")
 	f.BoolVar(&o.noMainCI, "no-main-ci", false, "tag even when NO workflow run appears on the default branch within 2 minutes (a repository without CI on push to main)")
 	f.BoolVar(&o.allowLower, "allow-lower", false, "tag even when the tag is not above the repository's highest release (a deliberate backport on a release branch); "+
 		"the release is then NOT marked Latest (make_latest false), so a backport never becomes @latest")
@@ -322,6 +323,13 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		default:
 			fmt.Fprintf(stdout, "would merge %s#%d, then tag %s at the merge commit that "+
 				"produces — it does not exist yet\n", repo, number, tag)
+			// The same verdict the real run would reach before merging.
+			pout, perr, refuse := budgetPreflight(token, repo, number, o.waitMain, *noBackfill, *backfillMax)
+			fmt.Fprint(stdout, pout)
+			fmt.Fprint(stderr, perr)
+			if refuse {
+				return 1
+			}
 		}
 		if o.waitMain > 0 {
 			fmt.Fprintf(stdout, "it would then wait up to %s for every workflow run on the default branch at that commit, and tag only if all succeeded (-wait-main)\n", o.waitMain)
@@ -335,9 +343,25 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	// An already-merged pull request needs no ghmerge at all (it would only say
 	// "already merged" and exit 0), so an old ghmerge cannot get in the way of
 	// the rerun that tags it.
-	if merged, msha, _, err := mergeState(token, repo, number); err == nil && merged && msha != "" {
+	merged, msha, _, serr := mergeState(token, repo, number)
+	already := serr == nil && merged && msha != ""
+	err = nil
+	if already {
 		fmt.Fprintf(stdout, "%s#%d is already merged\n", repo, number)
-	} else if err := runMerge(repo, number, mergeFlags(o), stdout, stderr); errors.Is(err, errMergedIssuesOpen) {
+	} else {
+		// A FRESH merge only: the resume above spends none of the budget the
+		// preflight guards, and must keep working when it is low (preflight.go).
+		pout, perr, refuse := budgetPreflight(token, repo, number, o.waitMain, *noBackfill, *backfillMax)
+		fmt.Fprint(stdout, pout)
+		fmt.Fprint(stderr, perr)
+		if refuse {
+			return 1
+		}
+		err = runMerge(repo, number, mergeFlags(o), stdout, stderr)
+	}
+	if err == nil {
+		// merged by ghmerge, or already merged
+	} else if errors.Is(err, errMergedIssuesOpen) {
 		// ghmerge has named the issue on stderr. The merge happened, so the
 		// release goes ahead; the exit status says the job is not finished.
 		issuesOpen = true
