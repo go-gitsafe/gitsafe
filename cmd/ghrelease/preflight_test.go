@@ -253,6 +253,10 @@ func TestReadRateLimitRefusesEveryAnswerItCannotTrust(t *testing.T) {
 		{"error status with a valid-looking body", 500, valid, nil, false},
 		{"200 without core", 200, `{"resources":{}}`, nil, false},
 		{"200 that is not JSON", 200, `<html>`, nil, false},
+		// encoding/json fills core and THEN reports the wrong type: only the
+		// decode error says this answer cannot be trusted.
+		{"200 with core read but a field of the wrong type", 200,
+			`{"resources":{"core":{"remaining":42,"reset":7},"graphql":{"remaining":"many"}}}`, nil, false},
 		{"transport error", 0, "", io.ErrUnexpectedEOF, false},
 	} {
 		oh := httpDo
