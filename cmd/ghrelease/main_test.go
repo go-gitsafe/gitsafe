@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // reply builds an HTTP response the seam can return.
@@ -32,8 +33,11 @@ type stub struct {
 
 func install(t *testing.T, s *stub) {
 	t.Helper()
-	oh, om, ou := httpDo, runMerge, userHomeDir
-	t.Cleanup(func() { httpDo, runMerge, userHomeDir = oh, om, ou })
+	oh, om, ou, osl := httpDo, runMerge, userHomeDir, sleep
+	// No test waits for real: a wait that should not happen is a failed
+	// assertion, not a minute of silence.
+	sleep = func(time.Duration) {}
+	t.Cleanup(func() { httpDo, runMerge, userHomeDir, sleep = oh, om, ou, osl })
 	httpDo = func(req *http.Request) (*http.Response, error) {
 		s.calls = append(s.calls, req.Method+" "+req.URL.Path)
 		if req.Body != nil {
@@ -63,6 +67,14 @@ func install(t *testing.T, s *stub) {
 		if req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/actions/runs" {
 			return reply(http.StatusOK, `{"total_count":1,"workflow_runs":[{"id":1,"name":"ci","status":"completed","conclusion":"success","head_sha":"`+
 				req.URL.Query().Get("head_sha")+`","html_url":"https://example.test/run/1"}]}`), nil
+		}
+		// Whatever commit the pull request names is its own, unless a test says
+		// otherwise (owncommit_test.go).
+		if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/repos/o/r/commits/") {
+			if strings.HasSuffix(req.URL.Path, "/pulls") {
+				return reply(http.StatusOK, `[{"number":3}]`), nil
+			}
+			return reply(http.StatusOK, `{"commit":{"message":"x"}}`), nil
 		}
 		return reply(http.StatusNotFound, "{}"), nil
 	}

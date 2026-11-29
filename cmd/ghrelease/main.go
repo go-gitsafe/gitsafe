@@ -385,7 +385,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	sha, base, err := mergeCommit(token, repo, number)
+	sha, base, err := ownCommit(token, repo, number)
 	if err != nil {
 		fmt.Fprintf(stderr, "ghrelease: merged, but %v\n", err)
 		fmt.Fprintf(stderr, "ghrelease: nothing was tagged; tag the merge commit by hand\n")

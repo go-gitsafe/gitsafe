@@ -74,6 +74,10 @@ func (g *waiveMain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /repos/o/r/pulls/3":
 		g.prReads++
 		fmt.Fprintf(w, `{"merged":%v,"merge_commit_sha":%q,"base":{"ref":"main"}}`, !(g.open && g.prReads == 1), mergeSHA)
+	case "GET /repos/o/r/commits/" + mergeSHA + "/pulls":
+		fmt.Fprint(w, `[{"number":3}]`)
+	case "GET /repos/o/r/commits/" + mergeSHA:
+		fmt.Fprint(w, `{"commit":{"message":"x"}}`)
 	case "GET /repos/o/r/actions/runs":
 		runs := g.script[min(g.polls, len(g.script)-1)]
 		g.polls++

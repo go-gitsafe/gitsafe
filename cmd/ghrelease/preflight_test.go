@@ -59,6 +59,10 @@ func (g *budgetGH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			fmt.Fprint(w, `{"merged":false,"base":{"ref":"main"}}`)
 		}
+	case "GET /repos/o/r/commits/" + mergeSHA + "/pulls":
+		fmt.Fprint(w, `[{"number":3}]`)
+	case "GET /repos/o/r/commits/" + mergeSHA:
+		fmt.Fprint(w, `{"commit":{"message":"x"}}`)
 	case "GET /repos/o/r/actions/runs":
 		g.pollsServed++
 		fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[%s]}`, run1("ci", "completed", "success"))
