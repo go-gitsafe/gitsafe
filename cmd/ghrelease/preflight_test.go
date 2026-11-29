@@ -109,6 +109,12 @@ func TestRestPollsReplaysTheWatchSchedule(t *testing.T) {
 	if long < 28 || long > 60 {
 		t.Errorf("30m = %d polls, out of the plausible range", long)
 	}
+	// Bounded: never more than one poll a second, whatever the wait.
+	for _, w := range []time.Duration{time.Nanosecond, time.Second, 3 * time.Second, 24 * time.Hour} {
+		if got, limit := restPolls(w), int(w/time.Second)+2; got < 2 || got > limit {
+			t.Errorf("wait %s: %d polls, want within [2, %d]", w, got, limit)
+		}
+	}
 }
 
 func TestAFreshMergeIsRefusedWhenTheBudgetCannotCoverTheJob(t *testing.T) {

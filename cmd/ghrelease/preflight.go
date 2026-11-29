@@ -56,19 +56,27 @@ const (
 
 // restPolls is how many workflow-run listings a watch of length wait can make:
 // an upper bound, replaying the schedule of waitMainCI.
+//
+// The loop is bounded on its own: no watch polls more than once a second, so
+// limit polls cover any schedule, and an interval is never under a second. A
+// schedule that stopped advancing (a zero interval, a comparison that never
+// holds) then ends at the cap instead of hanging the release; mutsweep found
+// exactly that hang in the unbounded form.
 func restPolls(wait time.Duration) int {
 	if wait <= 0 {
 		return 0
 	}
-	polls, elapsed, interval := 1, time.Duration(0), pollFirst
-	for {
+	limit := int(wait/time.Second) + 2
+	polls, elapsed, interval := 1, time.Duration(0), max(pollFirst, time.Second)
+	for polls < limit {
 		elapsed += min(interval, wait-elapsed)
 		polls++
 		if elapsed >= wait {
 			return polls
 		}
-		interval = min(interval*3/2, pollCeiling)
+		interval = max(min(interval*3/2, pollCeiling), time.Second)
 	}
+	return limit
 }
 
 // restNeed is the REST calls the job may spend after the preflight, and the
