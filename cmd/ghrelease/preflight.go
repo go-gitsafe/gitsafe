@@ -54,21 +54,20 @@ package main
 // line says it was NOT checked.
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
+
+	"github.com/go-gitsafe/gitsafe/ghbudget"
 )
 
 const (
 	mergeCalls      = 25 // ghmerge's own reads and writes: an estimate, deliberately generous
 	tagReleaseCalls = 10 // after the merge: merge state, merge commit, tag, release
 
-	rateWindow = time.Hour        // GitHub's primary REST limit is per hour; reset ends the window
-	minElapsed = 10 * time.Minute // early in a window, a burst is not a rate
-	mergeTime  = time.Minute      // the job's length besides the watch
-	maxUsed    = 1 << 20          // bound on an untrusted "used", far above any real limit
+	mergeTime = time.Minute // the job's length besides the watch
+	maxUsed   = 1 << 20     // bound on an untrusted "used", far above any real limit (the same bound as ghbudget.FleetSpend)
 )
 
 // restPolls is how many workflow-run listings a watch of length wait can make:
@@ -109,15 +108,8 @@ func restNeed(margin int, wait time.Duration) (int64, string) {
 // during a job of length job: the window's rate so far, over the part of the job
 // before the reset. 0 when the reset is already past (the quota refills first).
 func fleetSpend(used, reset int64, job time.Duration) int64 {
-	until := time.Unix(reset, 0).Sub(now())
-	if until <= 0 || job <= 0 || used <= 0 {
-		return 0
-	}
-	used = min(used, maxUsed)
-	horizon := min(job, until)
-	elapsed := max(rateWindow-until, minElapsed)
-	// used <= 2^20 and horizon <= 1h (3.6e12 ns): the product stays under 2^63.
-	return (used*int64(horizon) + int64(elapsed) - 1) / int64(elapsed)
+	// The estimate itself moved to ghbudget.FleetSpend (the one implementation).
+	return ghbudget.FleetSpend(used, time.Unix(reset, 0), now(), job)
 }
 
 // rateStatus is what /rate_limit says about the core (REST) resource.
@@ -128,33 +120,25 @@ type rateStatus struct {
 
 // readRateLimit asks GET /rate_limit, which is not counted against the limit.
 func readRateLimit(token string) (rateStatus, error) {
-	resp, err := api(token, http.MethodGet, apiBase+"/rate_limit", nil)
+	// ghbudget.ReadRateLimit is the one reader; httpDo stays the transport so
+	// the tests (and the 30 s timeout) keep their seam.
+	client := &http.Client{Transport: roundTripFunc(httpDo)}
+	rs, err := ghbudget.ReadRateLimit(context.Background(), client, apiBase, token)
 	if err != nil {
 		return rateStatus{}, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return rateStatus{}, fmt.Errorf("GET /rate_limit answered %d", resp.StatusCode)
+	for _, r := range rs {
+		if r.Resource == "core" {
+			return rateStatus{remaining: int64(r.Remaining), used: int64(r.Used), reset: r.Reset.Unix()}, nil
+		}
 	}
-	// Pointers: a field that is absent must read as "not reported", never as a
-	// real 0 (a refusal with "remaining 0" and a reset in 1970 would be false).
-	var out struct {
-		Resources struct {
-			Core *struct{ Remaining, Used, Reset *int64 } `json:"core"`
-		} `json:"resources"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
-		return rateStatus{}, fmt.Errorf("reading /rate_limit: %w", err)
-	}
-	c := out.Resources.Core
-	if c == nil || c.Remaining == nil || c.Used == nil || c.Reset == nil {
-		return rateStatus{}, fmt.Errorf("/rate_limit lacks resources.core remaining, used or reset")
-	}
-	if *c.Remaining < 0 || *c.Used < 0 || *c.Reset <= 0 {
-		return rateStatus{}, fmt.Errorf("/rate_limit reports remaining %d, used %d, reset %d", *c.Remaining, *c.Used, *c.Reset)
-	}
-	return rateStatus{remaining: *c.Remaining, used: *c.Used, reset: *c.Reset}, nil
+	return rateStatus{}, fmt.Errorf("/rate_limit lacks resources.core limit, used, remaining or reset")
 }
+
+// roundTripFunc adapts httpDo to an http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // at renders a reset (epoch seconds) in local time, with how long away it is.
 func at(reset int64) string {

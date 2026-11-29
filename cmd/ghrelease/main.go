@@ -70,6 +70,7 @@ import (
 
 	"github.com/go-gitsafe/gitsafe/cliflags"
 	"github.com/go-gitsafe/gitsafe/ghauth"
+	"github.com/go-gitsafe/gitsafe/ghbudget"
 	"github.com/go-gitsafe/gitsafe/relver"
 	"github.com/go-gitsafe/gitsafe/waiver"
 	"github.com/spf13/cobra"
@@ -91,8 +92,11 @@ var (
 		out, err := exec.Command("ghmerge", "--help").CombinedOutput()
 		return string(out), err
 	}
+	// Every GitHub answer ghrelease receives is also one line of the fleet's
+	// budget ledger (fingerprint, route, counter: never the token); a ledger
+	// that cannot be written changes nothing here.
 	httpDo = func(req *http.Request) (*http.Response, error) {
-		return (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		return (&http.Client{Timeout: 30 * time.Second, Transport: ghbudget.Recorder(nil, ghbudget.DefaultLedgerPath())}).Do(req)
 	}
 )
 

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\x00\xff\n\n{\"at\":null}\n[1,2,3]\n\"s\"\n")
