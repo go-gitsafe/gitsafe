@@ -205,9 +205,8 @@ func appendCall(path string, c Call) error {
 		return nil // a line that could not be appended atomically is not worth tearing others for
 	}
 	line = append(line, '\n')
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
+	// A failed MkdirAll surfaces as OpenFile's own error below.
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
 	if fi, err := os.Lstat(path); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 			return os.ErrInvalid
@@ -282,10 +281,7 @@ func tail(path string, n int64) ([]byte, error) {
 	}
 	defer f.Close()
 	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
+	if err != nil || !fi.Mode().IsRegular() {
 		return nil, os.ErrInvalid
 	}
 	off := int64(0)
@@ -293,9 +289,6 @@ func tail(path string, n int64) ([]byte, error) {
 		off = fi.Size() - n
 	}
 	buf, err := io.ReadAll(io.NewSectionReader(f, off, n))
-	if err != nil {
-		return nil, err
-	}
 	if off > 0 {
 		if i := bytes.IndexByte(buf, '\n'); i >= 0 {
 			buf = buf[i+1:]
@@ -303,7 +296,7 @@ func tail(path string, n int64) ([]byte, error) {
 			buf = nil
 		}
 	}
-	return buf, nil
+	return buf, err
 }
 
 func parseCall(ln []byte) (Call, bool) {

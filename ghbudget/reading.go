@@ -231,11 +231,11 @@ func FleetSpend(used int64, reset, now time.Time, job time.Duration) int64 {
 		minElapsed = 10 * time.Minute
 		maxUsed    = 1 << 20 // bound on an untrusted "used", far above any real limit
 	)
-	until := reset.Sub(now)
-	if until <= 0 || job <= 0 || used <= 0 {
-		return 0
-	}
-	used = min(used, maxUsed)
+	// No guards: a reset already past, an empty job or nothing used clamp to 0
+	// and the formula below returns 0 for them (ceil(0*x / elapsed) = 0).
+	until := max(reset.Sub(now), 0)
+	job = max(job, 0)
+	used = min(max(used, 0), maxUsed)
 	horizon := min(job, until)
 	elapsed := max(window-until, minElapsed)
 	// used <= 2^20 and horizon <= 1h (3.6e12 ns): the product stays under 2^63.
