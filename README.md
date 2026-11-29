@@ -520,6 +520,20 @@ changes the caller's result. `ReadLedger` is bounded and counts torn lines;
 never folded into zero. `ghrelease` is the first caller (its pre-merge preflight
 and its HTTP client).
 
+**`clonestate`** judges, with no network and no token, whether each clone and
+linked worktree under a root is `current`, `behind`, `dirty`, `stale`, an
+`orphan-worktree` or `unknown`. A measurement that failed is `unknown`, never
+zero: a `git rev-list` error used to read as "0 behind", and the fetch age was
+read from `.git/FETCH_HEAD`, which a linked worktree does not have (it lives in
+the common git dir, [gitrepository-layout(5)](https://git-scm.com/docs/gitrepository-layout)).
+git runs with no inherited `GIT_*`, `core.fsmonitor` and hooks off, and the
+attribute source pinned to the empty tree, so a repository's own config cannot
+run a command; no symlink is followed out of the root (counted in `Unread`);
+credentials in a remote URL are stripped and counted. Verdicts are cached on the
+mtimes of HEAD, the index, the HEAD reflog, FETCH_HEAD and packed-refs, for at
+most two minutes. The "merged upstream" question is a `Merged` interface the
+caller supplies, so the package itself makes no GitHub call.
+
 `credurl`, `credfix`, `redact`, `protect`, `ghauth`, `glauth` and `cliflags` are the libraries under
 them: one answers "is the part before the `@` a secret or a username" and holds
 the one table of issuer prefixes every guard here asks, one walks a machine and

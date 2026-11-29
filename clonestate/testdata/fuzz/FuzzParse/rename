@@ -1,0 +1,2 @@
+go test fuzz v1
+string("R  new\x00old\x00 M a\x00?? b\x00")
