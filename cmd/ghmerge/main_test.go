@@ -45,6 +45,8 @@ func server(t *testing.T, prBody map[string]any, runs []map[string]any, sts ...m
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			m = true
 			w.WriteHeader(http.StatusOK)
@@ -62,6 +64,8 @@ func server(t *testing.T, prBody map[string]any, runs []map[string]any, sts ...m
 		case strings.Contains(r.URL.Path, "/git/refs/heads/"):
 			d = true
 			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.Contains(r.URL.Path, "/pulls/"):
 			_ = json.NewEncoder(w).Encode(prBody)
 		default:
@@ -286,6 +290,8 @@ func refusingWith(t *testing.T, code int, only, body string) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if only != "" && !strings.Contains(r.URL.Path, only) {
 			switch {
+			case strings.HasSuffix(r.URL.Path, "/commits"):
+				_, _ = w.Write([]byte("[]"))
 			case strings.Contains(r.URL.Path, "/check-runs"):
 				_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []map[string]any{
 					{"name": "test", "status": "completed", "conclusion": "success"},
@@ -334,6 +340,8 @@ func TestABranchLeftBehindIsNotAFailure(t *testing.T) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			fmt.Fprint(w, `{"merged":true}`)
 		case strings.Contains(r.URL.Path, "/check-runs"):
@@ -530,6 +538,8 @@ func TestNullMergeableIsWaitedOutNotMergedThrough(t *testing.T) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			merged = true
 			fmt.Fprint(w, `{"merged":true}`)
@@ -539,6 +549,8 @@ func TestNullMergeableIsWaitedOutNotMergedThrough(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"statuses": []map[string]any{}})
 		case strings.Contains(r.URL.Path, "/git/refs/heads/"):
 			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.Contains(r.URL.Path, "/pulls/"):
 			asked++
 			if asked == 1 {
@@ -780,6 +792,8 @@ func TestASecondPageIsRead(t *testing.T) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			merged = true
 			fmt.Fprint(w, `{"merged":true}`)
@@ -808,6 +822,8 @@ func TestASecondPageIsRead(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"statuses": []map[string]any{}})
 		case strings.Contains(r.URL.Path, "/git/refs/heads/"):
 			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.Contains(r.URL.Path, "/pulls/"):
 			_ = json.NewEncoder(w).Encode(green())
 		default:
@@ -958,6 +974,8 @@ func TestWaitingOutARefusalGitHubSaidToWaitOut(t *testing.T) {
 				switch {
 				case isStackedList(r):
 					fmt.Fprint(w, "[]")
+				case strings.HasSuffix(r.URL.Path, "/commits"):
+					_, _ = w.Write([]byte("[]"))
 				case strings.HasSuffix(r.URL.Path, "/merge"):
 					if refusals == 0 {
 						refusals++
@@ -1037,6 +1055,8 @@ func TestAResetAlreadyPassedStillWaitsAMinute(t *testing.T) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			if refusals == 0 {
 				refusals++
@@ -1099,6 +1119,8 @@ func TestAHostClockAnHourOffDoesNotChangeTheWait(t *testing.T) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			if refusals == 0 {
 				refusals++
@@ -1199,6 +1221,8 @@ func TestAnAbsentBranchIsNotReportedAsDeleted(t *testing.T) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			fmt.Fprint(w, `{"merged":true}`)
 		case strings.Contains(r.URL.Path, "/check-runs"):
@@ -1313,6 +1337,8 @@ func TestTheGreenPathAsksForNoWorkflowRuns(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": []any{}})
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			fmt.Fprint(w, `{"merged":true}`)
 		case strings.Contains(r.URL.Path, "/check-runs"):

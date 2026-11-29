@@ -66,6 +66,8 @@ func newStackFake(t *testing.T, stacked ...int) *stackFake {
 		case strings.Contains(p, "/git/refs/heads/"):
 			f.events = append(f.events, "delete")
 			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(p, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.Contains(p, "/pulls/"):
 			n, _ := strconv.Atoi(p[strings.LastIndex(p, "/")+1:])
 			if n == 1 {

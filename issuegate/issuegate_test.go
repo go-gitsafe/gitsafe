@@ -337,35 +337,39 @@ func FuzzStripCodeSpansKeepsEveryLineBreak(f *testing.F) {
 	})
 }
 
-// ⛔ go-fleettools/fleettools#502 (2026-11-29): "(fix: go-blas/blas#16)" was a
-// reference, GitHub read it as a closing keyword and closed an unrelated issue
-// of ANOTHER repository. Every spelling of keyword, colon and parenthesis must
-// be found; the same-repository forms, Refs, code spans, fences and the marker
-// must not.
+// ⛔ 2026-11-29, TWICE: a parenthesised `fix:` in front of a reference meant as
+// a mention closed an unrelated item of ANOTHER repository, and the pull request
+// that added this check closed it AGAIN by quoting the phrase, in plain text, in
+// its commit message. Synthetic names throughout: a test must never carry a
+// reference that could close something real. Every spelling of keyword, colon
+// and parenthesis must be found, and so must a QUOTED one (code span, fence,
+// comment: GitHub's Docs do not say they protect); the same-repository forms,
+// Refs and the marker must not be.
 func TestCrossRepoCloses(t *testing.T) {
-	const own = "go-fleettools/fleettools"
+	const own = "acme/mine"
 	cases := []struct {
 		name, body string
 		want       []string
 	}{
-		{"incident", "Fixes the thing (fix: go-blas/blas#16).", []string{"go-blas/blas#16"}},
-		{"colon", "Closes: go-blas/blas#16", []string{"go-blas/blas#16"}},
-		{"paren no colon", "(resolves go-blas/blas#16)", []string{"go-blas/blas#16"}},
-		{"upper", "CLOSED go-blas/blas#16", []string{"go-blas/blas#16"}},
-		{"issue url", "Fixes https://github.com/go-blas/blas/issues/16", []string{"go-blas/blas#16"}},
+		{"incident", "Fixes the thing (fix: acme/other#9).", []string{"acme/other#9"}},
+		{"quoted incident, commit message shape", "said \"(fix: acme/other#9)\" as a mere\nreference; GitHub read it", []string{"acme/other#9"}},
+		{"colon", "Closes: acme/other#9", []string{"acme/other#9"}},
+		{"paren no colon", "(resolves acme/other#9)", []string{"acme/other#9"}},
+		{"upper", "CLOSED acme/other#9", []string{"acme/other#9"}},
+		{"issue url", "Fixes https://github.com/acme/other/issues/9", []string{"acme/other#9"}},
 		{"all nine", "close a/b#1\ncloses a/b#2\nclosed a/b#3\nfix a/b#4\nfixes a/b#5\nfixed a/b#6\nresolve a/b#7\nresolves a/b#8\nresolved a/b#9",
 			[]string{"a/b#1", "a/b#2", "a/b#3", "a/b#4", "a/b#5", "a/b#6", "a/b#7", "a/b#8", "a/b#9"}},
 		{"same repo bare", "Closes #7", nil},
-		{"same repo full", "Closes go-fleettools/fleettools#7", nil},
-		{"same repo other case", "Closes Go-Fleettools/Fleettools#7", nil},
-		{"refs", "Refs go-blas/blas#16", nil},
-		{"see", "see go-blas/blas#16", nil},
-		{"code span", "write `fix: go-blas/blas#16` to close", nil},
-		{"wrapped code span", "write `fix:\ngo-blas/blas#16` to close", nil},
-		{"fence", "```\nCloses go-blas/blas#16\n```\n", nil},
-		{"marker same line", "Closes go-blas/blas#16 (cross-repo close intended)", nil},
-		{"marker other line", "cross-repo close intended\nCloses go-blas/blas#16", []string{"go-blas/blas#16"}},
-		{"marked then unmarked", "Closes go-blas/blas#16 (cross-repo close intended)\nfixes go-blas/blas#16", []string{"go-blas/blas#16"}},
+		{"same repo full", "Closes acme/mine#7", nil},
+		{"same repo other case", "Closes Acme/Mine#7", nil},
+		{"refs", "Refs acme/other#9", nil},
+		{"see", "see acme/other#9", nil},
+		{"code span", "write `fix: acme/other#9` to close", []string{"acme/other#9"}},
+		{"fence", "```\nCloses acme/other#9\n```\n", []string{"acme/other#9"}},
+		{"html comment", "<!-- Closes acme/other#9 -->", []string{"acme/other#9"}},
+		{"marker same line", "Closes acme/other#9 (cross-repo close intended)", nil},
+		{"marker other line", "cross-repo close intended\nCloses acme/other#9", []string{"acme/other#9"}},
+		{"marked then unmarked", "Closes acme/other#9 (cross-repo close intended)\nfixes acme/other#9", []string{"acme/other#9"}},
 	}
 	for _, c := range cases {
 		var got []string
