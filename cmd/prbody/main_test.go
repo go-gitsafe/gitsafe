@@ -166,3 +166,33 @@ func TestArgumentsAreRequired(t *testing.T) {
 		t.Errorf("rc = %d with no file, want 2", rc)
 	}
 }
+
+// ⛔ go-fleettools/fleettools#502: "(fix: go-blas/blas#16)" closed an unrelated
+// issue of another repository when the pull request merged. prbody passed it.
+func TestRefusesAClosingKeywordAimedAtAnotherRepository(t *testing.T) {
+	p := bodyFile(t, "Do it (fix: go-blas/blas#16).\n")
+	rc, _, errs := prbody(t, p, "--repo", "go-fleettools/fleettools")
+	if rc != 1 {
+		t.Fatalf("rc = %d, want 1", rc)
+	}
+	for _, want := range []string{"go-blas/blas#16", "Refs <owner/repo#N>", "cross-repo close intended", "another repository"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errs)
+		}
+	}
+}
+
+func TestAllowsSameRepoCloseRefsMarkerAndCodeSpan(t *testing.T) {
+	for _, body := range []string{
+		"Closes #7\n",
+		"Closes go-fleettools/fleettools#7\n",
+		"Refs go-blas/blas#16\n",
+		"Closes go-blas/blas#16 (cross-repo close intended)\n",
+		"Refs #7; `fix: go-blas/blas#16` is quoted\n",
+	} {
+		rc, _, errs := prbody(t, bodyFile(t, body), "--repo", "go-fleettools/fleettools")
+		if rc != 0 {
+			t.Errorf("%q: rc = %d, want 0:\n%s", body, rc, errs)
+		}
+	}
+}

@@ -55,6 +55,42 @@ type Ref struct {
 	Kind   Kind
 }
 
+// CrossMarker is the phrase that, on the SAME line as a closing keyword and a
+// reference to another repository, says the cross-repository close is meant.
+const CrossMarker = "cross-repo close intended"
+
+var crossMarker = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(CrossMarker))
+
+// CrossRepoCloses returns the references of body that a closing keyword aims at
+// a repository other than repo, the pull request's own, without [CrossMarker]
+// on every closing line.
+//
+// ⛔ WHY. GitHub honours `KEYWORD OWNER/REPO#N` across repositories, with the
+// colon form and uppercase accepted (GitHub Docs, "Linking a pull request to an
+// issue"). On 2026-11-29 the body of go-fleettools/fleettools#502 said
+// "(fix: go-blas/blas#16)", meant as a reference; GitHub read `fix:` as a
+// closing keyword and closed go-blas/blas#16, an unrelated unfinished issue in
+// ANOTHER repository, 4 s after the merge. Parse already reads that line as
+// Closes, so the judge is the same code. Code spans, fenced blocks, comments and
+// URLs are excluded by [Strip], exactly as for ghmerge; the Docs page is silent
+// on them, so that behaviour is this package's, not a claim about GitHub.
+//
+// With repo == "" the pull request's own repository is unknown and nothing is
+// reported. Comparison ignores case, as repository names do.
+func CrossRepoCloses(body, repo string) []Ref {
+	if repo == "" {
+		return nil
+	}
+	var out []Ref
+	refs, marked := parse(body, repo)
+	for i, r := range refs {
+		if r.Kind == Closes && !marked[i] && !strings.EqualFold(r.Repo, repo) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // String is the reference as it is written: owner/repo#N.
 func (r Ref) String() string { return fmt.Sprintf("%s#%d", r.Repo, r.Number) }
 
@@ -173,7 +209,15 @@ func stripCodeSpans(body string) string {
 // says Refs, else Bare. Whether a number is an issue at all is not known here:
 // that is a GET (see Classify).
 func Parse(body, repo string) []Ref {
+	out, _ := parse(body, repo)
+	return out
+}
+
+// parse is Parse plus, per reference, whether every line that closes it carries
+// [CrossMarker].
+func parse(body, repo string) ([]Ref, []bool) {
 	var out []Ref
+	var marks []bool
 	index := map[string]int{}
 	for _, line := range strings.Split(Strip(body), "\n") {
 		prev := -1 // end offset of the previous reference on this line
@@ -200,18 +244,24 @@ func Parse(body, repo string) []Ref {
 				kind = Refs
 			}
 			prev, prevKind = end, kind
+			marked := crossMarker.MatchString(line)
 			key := strings.ToLower(r) + "#" + fmt.Sprint(n)
 			if i, ok := index[key]; ok {
-				if kind > out[i].Kind {
-					out[i].Kind = kind
+				switch {
+				case kind > out[i].Kind:
+					out[i].Kind, marks[i] = kind, marked
+				case kind == Closes && out[i].Kind == Closes:
+					// Every closing occurrence must carry the marker.
+					marks[i] = marks[i] && marked
 				}
 				continue
 			}
 			index[key] = len(out)
 			out = append(out, Ref{Repo: r, Number: n, Kind: kind})
+			marks = append(marks, marked)
 		}
 	}
-	return out
+	return out, marks
 }
 
 // Issue is what GET /repos/{r}/issues/{n} says that this gate needs.

@@ -336,3 +336,47 @@ func FuzzStripCodeSpansKeepsEveryLineBreak(f *testing.F) {
 		}
 	})
 }
+
+// ⛔ go-fleettools/fleettools#502 (2026-11-29): "(fix: go-blas/blas#16)" was a
+// reference, GitHub read it as a closing keyword and closed an unrelated issue
+// of ANOTHER repository. Every spelling of keyword, colon and parenthesis must
+// be found; the same-repository forms, Refs, code spans, fences and the marker
+// must not.
+func TestCrossRepoCloses(t *testing.T) {
+	const own = "go-fleettools/fleettools"
+	cases := []struct {
+		name, body string
+		want       []string
+	}{
+		{"incident", "Fixes the thing (fix: go-blas/blas#16).", []string{"go-blas/blas#16"}},
+		{"colon", "Closes: go-blas/blas#16", []string{"go-blas/blas#16"}},
+		{"paren no colon", "(resolves go-blas/blas#16)", []string{"go-blas/blas#16"}},
+		{"upper", "CLOSED go-blas/blas#16", []string{"go-blas/blas#16"}},
+		{"issue url", "Fixes https://github.com/go-blas/blas/issues/16", []string{"go-blas/blas#16"}},
+		{"all nine", "close a/b#1\ncloses a/b#2\nclosed a/b#3\nfix a/b#4\nfixes a/b#5\nfixed a/b#6\nresolve a/b#7\nresolves a/b#8\nresolved a/b#9",
+			[]string{"a/b#1", "a/b#2", "a/b#3", "a/b#4", "a/b#5", "a/b#6", "a/b#7", "a/b#8", "a/b#9"}},
+		{"same repo bare", "Closes #7", nil},
+		{"same repo full", "Closes go-fleettools/fleettools#7", nil},
+		{"same repo other case", "Closes Go-Fleettools/Fleettools#7", nil},
+		{"refs", "Refs go-blas/blas#16", nil},
+		{"see", "see go-blas/blas#16", nil},
+		{"code span", "write `fix: go-blas/blas#16` to close", nil},
+		{"wrapped code span", "write `fix:\ngo-blas/blas#16` to close", nil},
+		{"fence", "```\nCloses go-blas/blas#16\n```\n", nil},
+		{"marker same line", "Closes go-blas/blas#16 (cross-repo close intended)", nil},
+		{"marker other line", "cross-repo close intended\nCloses go-blas/blas#16", []string{"go-blas/blas#16"}},
+		{"marked then unmarked", "Closes go-blas/blas#16 (cross-repo close intended)\nfixes go-blas/blas#16", []string{"go-blas/blas#16"}},
+	}
+	for _, c := range cases {
+		var got []string
+		for _, r := range CrossRepoCloses(c.body, own) {
+			got = append(got, r.String())
+		}
+		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	if got := CrossRepoCloses("Closes a/b#1", ""); got != nil {
+		t.Errorf("unknown own repository must report nothing, got %v", got)
+	}
+}
