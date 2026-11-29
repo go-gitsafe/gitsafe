@@ -132,9 +132,10 @@ a reference carries a disposition is text.
 
 ⛔ A closing keyword (close/closes/closed, fix/fixes/fixed, resolve/resolves/
 resolved, any case, colon or "(" before it) that aims at a reference in ANOTHER
-repository than --repo is refused: GitHub closes that issue when this merges
-(go-fleettools/fleettools#502 closed go-blas/blas#16 with "(fix: go-blas/blas#16)").
-Write ` + "`Refs owner/repo#N`" + ` for a mere reference; for a real cross-repository close
+repository than --repo is refused: GitHub closes that issue when this merges,
+and a quotation does not protect (the Docs do not say code spans do, and a
+quoted example in a commit message closed an item once), so the raw text is read,
+code spans and fences included. Write ` + "`Refs owner/repo#N`" + ` for a mere reference; for a real cross-repository close
 add "cross-repo close intended" on the same line. Needs --repo.
 
 Exit status: 0 all dispositions stated, 1 at least one is bare or closes
@@ -161,11 +162,9 @@ func check(stdout, stderr io.Writer, path, repo string) int {
 	// works — the refs come back with an empty Repo — and the verdict is the
 	// same, so this is a nicety for the message rather than a requirement.
 	refs := issuegate.Parse(string(body), repo)
-	if len(refs) == 0 {
-		fmt.Fprintf(stdout, "%s mentions no issue\n", path)
-		return 0
-	}
 	rc := 0
+	// ⛔ Judged on the RAW text, before the "no issue" exit: a quoted closing
+	// keyword leaves no reference in the parsed prose and still fires on GitHub.
 	if cross := issuegate.CrossRepoCloses(string(body), repo); len(cross) > 0 {
 		rc = 1
 		fmt.Fprintf(stderr, "prbody: a closing keyword aims at another repository than %s, and GitHub WILL close it when this merges:\n", repo)
@@ -175,6 +174,10 @@ func check(stdout, stderr io.Writer, path, repo string) int {
 		fmt.Fprintf(stderr, "If it is only a reference, write `Refs <owner/repo#N>` (or `see`) instead of fix/fixes/close/closes/resolve/resolves, "+
 			"colon or parenthesis included. If this pull request really closes it, say so plainly "+
 			"(`Closes <owner/repo#N>`) and add %q on the same line.\n\n", issuegate.CrossMarker)
+	}
+	if len(refs) == 0 {
+		fmt.Fprintf(stdout, "%s mentions no issue\n", path)
+		return rc
 	}
 	var bare []issuegate.Ref
 	for _, r := range refs {

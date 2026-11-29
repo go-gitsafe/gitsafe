@@ -15,6 +15,7 @@ import (
 // order, so a test can say "nothing was written" and mean it.
 type hub struct {
 	body     string
+	commits  []string          // commit messages of the pull request
 	issues   map[string]string // "owner/repo#N" -> "open" | "closed" | "pr"
 	autoShut map[string]bool   // closed by GitHub itself once the merge happened
 	refuse   map[string]int    // path suffix -> status to answer a write with
@@ -56,6 +57,15 @@ func (h *hub) serve(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"statuses": []any{}})
 		case strings.Contains(p, "/git/refs/heads/"):
 			w.WriteHeader(http.StatusNoContent)
+		case len(parts) == 5 && parts[2] == "pulls" && parts[4] == "commits":
+			var list []map[string]any
+			for i, m := range h.commits {
+				list = append(list, map[string]any{"sha": fmt.Sprintf("%040d", i+1), "commit": map[string]string{"message": m}})
+			}
+			if r.URL.Query().Get("page") != "1" {
+				list = nil
+			}
+			_ = json.NewEncoder(w).Encode(list)
 		case len(parts) == 4 && parts[2] == "pulls":
 			pr := green()
 			pr["body"] = h.body
@@ -166,7 +176,7 @@ func TestEmptyWaiverReasonIsRefused(t *testing.T) {
 }
 
 func TestPostMergeCloseWhenGitHubDidNot(t *testing.T) {
-	h := newHub("Fixes #3\nFixes other/repo#4\nFixes #5")
+	h := newHub("Fixes #3\nFixes other/repo#4 (cross-repo close intended)\nFixes #5")
 	for _, k := range []string{"go-gitsafe/gitsafe#3", "other/repo#4", "go-gitsafe/gitsafe#5"} {
 		h.issues[k] = "open"
 	}
@@ -198,7 +208,7 @@ func TestPostMergeCloseWhenGitHubDidNot(t *testing.T) {
 }
 
 func TestPostMergeCloseFailureIsAnErrorExitNamingTheIssue(t *testing.T) {
-	h := newHub("Fixes other/repo#4")
+	h := newHub("Fixes other/repo#4 (cross-repo close intended)")
 	h.issues["other/repo#4"] = "open"
 	h.refuse["/repos/other/repo/issues/4"] = http.StatusForbidden
 	h.serve(t)
@@ -241,5 +251,41 @@ func TestIssueReadFailureRefusesBeforeMerging(t *testing.T) {
 func TestIssuesWaiverIsAFlag(t *testing.T) {
 	if RootCmd().Flags().Lookup("issues-waiver") == nil {
 		t.Fatal("no --issues-waiver flag")
+	}
+}
+
+// ⛔ 2026-11-29: a merge closed another repository's unrelated item although the
+// body was clean, because a COMMIT MESSAGE carried a closing keyword in plain
+// text (a quotation of an earlier incident). Synthetic names.
+func TestCrossRepoCloseInACommitMessageRefusesBeforeAnyWrite(t *testing.T) {
+	h := newHub("Nothing to see.")
+	h.commits = []string{"subject\n\nsaid \"(fix: acme/other#9)\" as a mere\nreference"}
+	h.serve(t)
+	code, _, errb := try(t, "go-gitsafe/gitsafe", "1")
+	if code != 1 || h.merged || len(h.writes) != 0 {
+		t.Fatalf("exit %d, merged %v, writes %v", code, h.merged, h.writes)
+	}
+	for _, want := range []string{"acme/other#9 (commit 0000000)", "another repository", "cross-repo close intended"} {
+		if !strings.Contains(errb, want) {
+			t.Errorf("refusal lacks %q:\n%s", want, errb)
+		}
+	}
+}
+
+func TestCrossRepoCloseInTheTitleOrAQuotedBodyRefuses(t *testing.T) {
+	h := newHub("A quote: `Closes acme/other#9`.")
+	h.serve(t)
+	if code, _, errb := try(t, "go-gitsafe/gitsafe", "1"); code != 1 || h.merged || !strings.Contains(errb, "(body)") {
+		t.Errorf("exit %d merged %v: %s", code, h.merged, errb)
+	}
+}
+
+func TestMarkedAndSameRepoClosesInCommitsDoNotRefuse(t *testing.T) {
+	h := newHub("Refs #7")
+	h.issues["go-gitsafe/gitsafe#7"] = "open"
+	h.commits = []string{"Closes go-gitsafe/gitsafe#7", "Closes acme/other#9 (cross-repo close intended)", "see acme/other#9"}
+	h.serve(t)
+	if code, _, errb := try(t, "go-gitsafe/gitsafe", "1"); code != 0 || !h.merged {
+		t.Fatalf("exit %d: %s", code, errb)
 	}
 }

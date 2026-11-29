@@ -97,6 +97,8 @@ func (f *waiveFake) serve(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"statuses": []any{}})
 		case strings.Contains(p, "/git/refs/heads/"):
 			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(p, "/commits"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.Contains(p, "/pulls/"):
 			_ = json.NewEncoder(w).Encode(body)
 		default:

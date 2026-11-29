@@ -167,30 +167,39 @@ func TestArgumentsAreRequired(t *testing.T) {
 	}
 }
 
-// ⛔ go-fleettools/fleettools#502: "(fix: go-blas/blas#16)" closed an unrelated
-// issue of another repository when the pull request merged. prbody passed it.
+// ⛔ A closing keyword in front of another repository's reference closed an
+// unrelated item when the pull request merged. prbody passed it. Synthetic names.
 func TestRefusesAClosingKeywordAimedAtAnotherRepository(t *testing.T) {
-	p := bodyFile(t, "Do it (fix: go-blas/blas#16).\n")
-	rc, _, errs := prbody(t, p, "--repo", "go-fleettools/fleettools")
+	p := bodyFile(t, "Do it (fix: acme/other#9).\n")
+	rc, _, errs := prbody(t, p, "--repo", "acme/mine")
 	if rc != 1 {
 		t.Fatalf("rc = %d, want 1", rc)
 	}
-	for _, want := range []string{"go-blas/blas#16", "Refs <owner/repo#N>", "cross-repo close intended", "another repository"} {
+	for _, want := range []string{"acme/other#9", "Refs <owner/repo#N>", "cross-repo close intended", "another repository"} {
 		if !strings.Contains(errs, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, errs)
 		}
 	}
 }
 
-func TestAllowsSameRepoCloseRefsMarkerAndCodeSpan(t *testing.T) {
+func TestRefusesAQuotedKeywordToo(t *testing.T) {
+	// The second leaves NO reference in the parsed prose: the early "mentions no
+	// issue" exit must not hide it.
+	for _, body := range []string{"Refs #7; `fix: acme/other#9` is quoted\n", "`fix: acme/other#9` alone\n"} {
+		if rc, _, _ := prbody(t, bodyFile(t, body), "--repo", "acme/mine"); rc != 1 {
+			t.Fatalf("%q: rc = %d, want 1: a code span is not known to protect against GitHub's parser", body, rc)
+		}
+	}
+}
+
+func TestAllowsSameRepoCloseRefsAndMarker(t *testing.T) {
 	for _, body := range []string{
 		"Closes #7\n",
-		"Closes go-fleettools/fleettools#7\n",
-		"Refs go-blas/blas#16\n",
-		"Closes go-blas/blas#16 (cross-repo close intended)\n",
-		"Refs #7; `fix: go-blas/blas#16` is quoted\n",
+		"Closes acme/mine#7\n",
+		"Refs acme/other#9\n",
+		"Closes acme/other#9 (cross-repo close intended)\n",
 	} {
-		rc, _, errs := prbody(t, bodyFile(t, body), "--repo", "go-fleettools/fleettools")
+		rc, _, errs := prbody(t, bodyFile(t, body), "--repo", "acme/mine")
 		if rc != 0 {
 			t.Errorf("%q: rc = %d, want 0:\n%s", body, rc, errs)
 		}

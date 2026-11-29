@@ -67,14 +67,22 @@ var crossMarker = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(CrossMarker))
 //
 // ⛔ WHY. GitHub honours `KEYWORD OWNER/REPO#N` across repositories, with the
 // colon form and uppercase accepted (GitHub Docs, "Linking a pull request to an
-// issue"). On 2026-11-29 the body of go-fleettools/fleettools#502 said
-// "(fix: go-blas/blas#16)", meant as a reference; GitHub read `fix:` as a
-// closing keyword and closed go-blas/blas#16, an unrelated unfinished issue in
-// ANOTHER repository, 4 s after the merge. Parse already reads that line as
-// Closes, so the judge is the same code. Code spans, fenced blocks, comments and
-// URLs are excluded by [Strip], exactly as for ghmerge; the Docs page is silent
-// on them, so that behaviour is this package's, not a claim about GitHub.
+// issue"). On 2026-11-29 a parenthesised `fix:` in front of a reference meant
+// as a plain mention closed an unrelated item of ANOTHER repository, 4 s after
+// a merge; and a second time, when the pull request that added this very check
+// QUOTED the phrase in its commit message, in plain text, and the squash
+// commit carried it to the default branch.
 //
+// ⛔ NOTHING IS EXCLUDED HERE. [Strip] removes code spans, fenced blocks and
+// comments, which is right for the question "did the author state a
+// disposition", and wrong for "can GitHub read a closing keyword here": the
+// GitHub Docs page is silent on code spans, so protection by quotation was an
+// assumption and the quote was what closed the item the second time. Only
+// URLs are dropped (an issue URL is kept in its short spelling). A quoted
+// example is therefore refused as well; write it without a repository and
+// number, or add [CrossMarker] on the line.
+//
+// The text is a pull request body, a pull request title or a commit message.
 // With repo == "" the pull request's own repository is unknown and nothing is
 // reported. Comparison ignores case, as repository names do.
 func CrossRepoCloses(body, repo string) []Ref {
@@ -82,7 +90,7 @@ func CrossRepoCloses(body, repo string) []Ref {
 		return nil
 	}
 	var out []Ref
-	refs, marked := parse(body, repo)
+	refs, marked := parse(anyURL.ReplaceAllString(issueURL.ReplaceAllString(body, "$1#$2"), " "), repo)
 	for i, r := range refs {
 		if r.Kind == Closes && !marked[i] && !strings.EqualFold(r.Repo, repo) {
 			out = append(out, r)
@@ -209,17 +217,17 @@ func stripCodeSpans(body string) string {
 // says Refs, else Bare. Whether a number is an issue at all is not known here:
 // that is a GET (see Classify).
 func Parse(body, repo string) []Ref {
-	out, _ := parse(body, repo)
+	out, _ := parse(Strip(body), repo)
 	return out
 }
 
 // parse is Parse plus, per reference, whether every line that closes it carries
 // [CrossMarker].
-func parse(body, repo string) ([]Ref, []bool) {
+func parse(text, repo string) ([]Ref, []bool) {
 	var out []Ref
 	var marks []bool
 	index := map[string]int{}
-	for _, line := range strings.Split(Strip(body), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		prev := -1 // end offset of the previous reference on this line
 		prevKind := Bare
 		for _, m := range ref.FindAllStringSubmatchIndex(line, -1) {

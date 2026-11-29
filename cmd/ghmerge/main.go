@@ -302,6 +302,17 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — issues gate: %v\n", repo, number, err)
 		return 1
 	}
+	// ⛔ THE CROSS-REPOSITORY CLOSE GATE. GitHub reads closing keywords in the
+	// title, the body AND every commit message, and a squash commit carries the
+	// commits' text to the default branch: a close of ANOTHER repository's item
+	// happens there, whatever this tool's issues gate decided about the body.
+	if why, err := crossCloseRefusal(token, repo, number, pr); err != nil {
+		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — cross-repository close gate: %v\n", repo, number, err)
+		return 1
+	} else if why != "" {
+		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %s\n", repo, number, why)
+		return 1
+	}
 	issuesWaived := false
 	if why := verdict.Refusal(); why != "" {
 		if !o.issuesWaiverSet {
@@ -578,6 +589,7 @@ type pr struct {
 	Merged bool   `json:"merged"`
 	Draft  bool   `json:"draft"`
 	Body   string `json:"body"`
+	Title  string `json:"title"`
 	// ChangedFiles is how many files the pull request changes, to tell a file
 	// list read in full from one cut short (see release.go).
 	ChangedFiles int   `json:"changed_files"`
