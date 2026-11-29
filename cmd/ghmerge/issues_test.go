@@ -14,14 +14,15 @@ import (
 // hub is a GitHub with issues, for the issues gate. Every WRITE is recorded in
 // order, so a test can say "nothing was written" and mean it.
 type hub struct {
-	body     string
-	commits  []string          // commit messages of the pull request
-	issues   map[string]string // "owner/repo#N" -> "open" | "closed" | "pr"
-	autoShut map[string]bool   // closed by GitHub itself once the merge happened
-	refuse   map[string]int    // path suffix -> status to answer a write with
-	writes   []string
-	gets     []string
-	merged   bool
+	body        string
+	commits     []string          // commit messages of the pull request
+	commitsFail bool              // the commit listing answers 500
+	issues      map[string]string // "owner/repo#N" -> "open" | "closed" | "pr"
+	autoShut    map[string]bool   // closed by GitHub itself once the merge happened
+	refuse      map[string]int    // path suffix -> status to answer a write with
+	writes      []string
+	gets        []string
+	merged      bool
 }
 
 func newHub(body string) *hub {
@@ -58,6 +59,10 @@ func (h *hub) serve(t *testing.T) {
 		case strings.Contains(p, "/git/refs/heads/"):
 			w.WriteHeader(http.StatusNoContent)
 		case len(parts) == 5 && parts[2] == "pulls" && parts[4] == "commits":
+			if h.commitsFail {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			var list []map[string]any
 			for i, m := range h.commits {
 				list = append(list, map[string]any{"sha": fmt.Sprintf("%040d", i+1), "commit": map[string]string{"message": m}})
@@ -287,5 +292,17 @@ func TestMarkedAndSameRepoClosesInCommitsDoNotRefuse(t *testing.T) {
 	h.serve(t)
 	if code, _, errb := try(t, "go-gitsafe/gitsafe", "1"); code != 0 || !h.merged {
 		t.Fatalf("exit %d: %s", code, errb)
+	}
+}
+
+// An unreadable commit listing is not "no commit says anything": the merge is
+// refused before any write.
+func TestAnUnreadableCommitListingRefusesTheMerge(t *testing.T) {
+	h := newHub("Nothing to see.")
+	h.commitsFail = true
+	h.serve(t)
+	code, _, errb := try(t, "go-gitsafe/gitsafe", "1")
+	if code != 1 || h.merged || len(h.writes) != 0 || !strings.Contains(errb, "reading the commits") {
+		t.Fatalf("exit %d, merged %v, writes %v: %s", code, h.merged, h.writes, errb)
 	}
 }
