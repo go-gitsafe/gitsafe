@@ -13,8 +13,17 @@ Documentation asks. A hook refuses. These are the tools that refuse.
 
 ## `ghrelease` — merge, tag and release as one thing
 
-    ghrelease [-wait-main 30m] [-no-main-ci] [-notes-file F] [owner/repo] <pr-number> <tag>
+    ghrelease [-wait-main 30m] [-no-main-ci] [--wait-sumdb 45m | --no-sumdb WHY] [-notes-file F] [owner/repo] <pr-number> <tag>
     ghrelease -release-only [-notes-file F] [owner/repo] <tag>
+
+**It waits for the checksum database after the release** (go-fleettools/fleettools#515, the logic being package `sumdb`, which also fixes go-fleettools/fleettools#522). A fresh tag is published at once, but sum.golang.org learns of it only when somebody asks, and until then a consumer's `go get` of the tag fails with a 404 from the database. After the release (and the optional backfill) ghrelease asks as a consumer does, with the real `go` command in a throwaway module (never your module cache, never your `go.mod`), for the module path derived from the repository and the tag (`github.com/<owner>/<repo>[/<dir>][/vN]`), for at most `--wait-sumdb` (default `45m`, must be above 0). Its answers, each with a status of its own:
+
+- verified: exit 0;
+- the module is not public (`GOPRIVATE`/`GONOSUMDB` match, `GOSUMDB=off`): it says so and exits 0, it does not wait;
+- still absent at the deadline, or unread (network error, 5xx, a `go env` that changed between rounds, a `-modfile`/`-overlay`/`-insecure` in `GOFLAGS`): `released, NOT yet verified on sumdb`, exit **6**; the tag and the release stand, nothing is undone;
+- the database and the proxy disagree (`SECURITY ERROR`): exit **7**.
+
+`--no-sumdb "<why>"` skips the wait; the reason is required (empty or invisible characters are refused) and is stamped, in a code span, at the top of the release notes. `--dry-run` says what it would wait for and runs nothing. `--release-only` does not wait. An interrupt (^C) ends the wait as unread (6) and removes its scratch directory.
 
 **It waits for CI on the default branch before tagging, since v0.31.0.** A tag marks a merged, *CI-green* commit, and the pull request's green checks do not prove that: on 2026-11-01 a random fuzz job turned go-llmflow/gateway's main red on a merge commit whose PR had been green, and the tag went onto that commit while its main run was still queued. Now, after the merge (and also when the pull request "is already merged") and before the tag:
 
