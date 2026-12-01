@@ -13,8 +13,10 @@ const advHead = "0123456789abcdef0123456789abcdef01234567"
 func advGet(reviewer, body, state string) func(string, any) error {
 	return func(u string, into any) error {
 		var v any
-		if strings.Contains(u, "/commits/") {
-			v = map[string]any{"author": map[string]any{"login": "alice"}}
+		if strings.Contains(u, "/pulls/1/commits?") {
+			v = []any{map[string]any{"author": map[string]any{"login": "alice"}, "committer": map[string]any{"login": "alice"}}}
+		} else if strings.Contains(u, "/commits/") {
+			v = map[string]any{"author": map[string]any{"login": "alice"}, "committer": map[string]any{"login": "alice"}}
 		} else {
 			v = map[string]any{"user": map[string]any{"login": reviewer}, "body": body, "state": state}
 		}
@@ -35,7 +37,7 @@ func TestAdvNegatedOrPluralVerdictsMustRefuse(t *testing.T) {
 		"cannot APPROVE yet": "Reviewed " + advHead + ". I cannot APPROVE this yet.",
 	} {
 		t.Run(name, func(t *testing.T) {
-			res, err := Check(advGet("bob", body, "COMMENTED"), "https://api", "o/r", 1, advHead, advURL)
+			res, err := Check(advGet("bob", body, "COMMENTED"), "https://api", "o/r", 1, advHead, advURL, "alice")
 			if err == nil {
 				t.Errorf("PASSED with verdict %q: %q", res.Word, body)
 			}
@@ -45,7 +47,7 @@ func TestAdvNegatedOrPluralVerdictsMustRefuse(t *testing.T) {
 
 // A PENDING review is visible only to its author: it is not public evidence.
 func TestAdvPendingReviewMustRefuse(t *testing.T) {
-	if _, err := Check(advGet("bob", advHead+" APPROVE", "PENDING"), "https://api", "o/r", 1, advHead, advURL); err == nil {
+	if _, err := Check(advGet("bob", advHead+" APPROVE", "PENDING"), "https://api", "o/r", 1, advHead, advURL, "alice"); err == nil {
 		t.Error("a PENDING (unsubmitted, private) review passed")
 	}
 }
@@ -54,7 +56,7 @@ func TestAdvPendingReviewMustRefuse(t *testing.T) {
 // (fleettools#398) asks for someone other than the head-commit author.
 func TestAdvSelfAttestationIsNotOtherAuthor(t *testing.T) {
 	body := advHead + " MERGE\nReviewed-by: 1 agent, x"
-	if _, err := Check(advGet("alice", body, "COMMENTED"), "https://api", "o/r", 1, advHead, advURL); err == nil {
+	if _, err := Check(advGet("alice", body, "COMMENTED"), "https://api", "o/r", 1, advHead, advURL, "alice"); err == nil {
 		t.Log("INFO: the head author's own comment with a typed Reviewed-by line passes (documented deviation from #398)")
 	}
 }
@@ -62,7 +64,7 @@ func TestAdvSelfAttestationIsNotOtherAuthor(t *testing.T) {
 // Informational: the SHA inside a quote or code block counts.
 func TestAdvShaInQuoteCounts(t *testing.T) {
 	body := "> earlier note on `" + advHead + "`\n\nSOUND"
-	if _, err := Check(advGet("bob", body, "COMMENTED"), "https://api", "o/r", 1, advHead, advURL); err == nil {
+	if _, err := Check(advGet("bob", body, "COMMENTED"), "https://api", "o/r", 1, advHead, advURL, "alice"); err == nil {
 		t.Log("INFO: a SHA only in a quote/code span is accepted")
 	}
 }

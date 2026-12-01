@@ -28,6 +28,14 @@ func (f *fake) serve(t *testing.T) string {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/repos/o/r/")
+		if path == "pulls/7/commits" {
+			var a any
+			if f.commitAuthor != "" {
+				a = map[string]any{"login": f.commitAuthor}
+			}
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{"author": a, "committer": a}})
+			return
+		}
 		if path == "commits/"+head {
 			if f.commitStatus != 0 {
 				w.WriteHeader(f.commitStatus)
@@ -37,7 +45,7 @@ func (f *fake) serve(t *testing.T) string {
 			if f.commitAuthor != "" {
 				a = map[string]any{"login": f.commitAuthor}
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"author": a})
+			_ = json.NewEncoder(w).Encode(map[string]any{"author": a, "committer": a})
 			return
 		}
 		if it, ok := f.items[path]; ok {
@@ -71,7 +79,7 @@ func review(user, body string) map[string]any {
 func run(t *testing.T, f *fake, url string) (Result, error) {
 	t.Helper()
 	api := f.serve(t)
-	return Check(getter(t), api, repo, 7, head, url)
+	return Check(getter(t), api, repo, 7, head, url, "opener")
 }
 
 func newFake(items map[string]map[string]any) *fake {
@@ -147,7 +155,7 @@ func TestAMissingVerdictLineIsRefused(t *testing.T) {
 		head, head + " merge it please", head + " MERGED", head + " Block-less", head + " MERGE", head + " SOUND",
 		head + " Do not MERGE: two holes.", head + " Verdict: not MERGE-OK.", head + " The design is NOT SOUND.",
 		head + " I cannot APPROVE this yet.", head + " 2 MUST DEFECTS. MERGE after fixes.",
-		head + " CHANGES REQUESTED; MERGE only after.", head + "\n> Verdict: MERGE", head + "\n- Verdict: MERGE",
+		head + " CHANGES REQUESTED; MERGE only after.", head + "\n> Verdict: MERGE", head + "\n    Verdict: MERGE",
 		head + "\nverdict: MERGE", head + "\nVERDICT: MERGE",
 	} {
 		f := newFake(map[string]map[string]any{"pulls/7/reviews/11": review("bob", body)})
@@ -228,16 +236,19 @@ func TestAFencedVerdictIsQuotedAndABoldOneCounts(t *testing.T) {
 func commitGetter(author, committer, reviewer, body string) func(string, any) error {
 	return func(u string, into any) error {
 		var v any
-		if strings.Contains(u, "/commits/") {
-			c := map[string]any{}
-			if author != "" {
-				c["author"] = map[string]any{"login": author}
-			}
-			if committer != "" {
-				c["committer"] = map[string]any{"login": committer}
-			}
+		c := map[string]any{}
+		if author != "" {
+			c["author"] = map[string]any{"login": author}
+		}
+		if committer != "" {
+			c["committer"] = map[string]any{"login": committer}
+		}
+		switch {
+		case strings.Contains(u, "/pulls/7/commits?"):
+			v = []any{c}
+		case strings.Contains(u, "/commits/"):
 			v = c
-		} else {
+		default:
 			v = review(reviewer, body)
 		}
 		b, _ := json.Marshal(v)
@@ -252,35 +263,38 @@ func TestTheReviewerMustDifferFromAuthorCommitterAndOpener(t *testing.T) {
 	attested := good + "\nReviewed-by: 1 agent, opus"
 	for name, c := range map[string]struct {
 		author, committer, reviewer string
-		opener                      []string
+		opener                      string
 		independent                 bool
+		refusal                     string // what an unattested refusal says
 	}{
-		"all different":         {"alice", "carol", "bob", []string{"dave"}, true},
-		"no committer, opener":  {"alice", "", "bob", []string{"dave"}, true},
-		"no opener given":       {"alice", "carol", "bob", nil, true},
-		"empty opener":          {"alice", "carol", "bob", []string{""}, true},
-		"reviewer is author":    {"alice", "carol", "alice", []string{"dave"}, false},
-		"reviewer is committer": {"alice", "carol", "carol", []string{"dave"}, false},
-		"reviewer is opener":    {"alice", "carol", "dave", []string{"dave"}, false},
-		"opener, other case":    {"alice", "carol", "Dave", []string{"dave"}, false},
+		"all different":         {"alice", "carol", "bob", "dave", true, ""},
+		"no committer":          {"alice", "", "bob", "dave", false, "no GitHub account"},
+		"empty opener":          {"alice", "carol", "bob", "", false, "fail closed"},
+		"reviewer is author":    {"alice", "carol", "alice", "dave", false, "self-review"},
+		"reviewer is committer": {"alice", "carol", "carol", "dave", false, "self-review"},
+		"reviewer is opener":    {"alice", "carol", "dave", "dave", false, "self-review"},
+		"opener, other case":    {"alice", "carol", "Dave", "dave", false, "self-review"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			res, err := Check(commitGetter(c.author, c.committer, c.reviewer, good), "https://api", repo, 7, head, rv, c.opener...)
+			res, err := Check(commitGetter(c.author, c.committer, c.reviewer, good), "https://api", repo, 7, head, rv, c.opener)
 			if c.independent {
 				if err != nil || res.Unverified {
 					t.Errorf("res %+v err %v", res, err)
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "self-review") {
-				t.Errorf("unattested: err = %v", err)
+			if err == nil || !strings.Contains(err.Error(), c.refusal) {
+				t.Errorf("unattested: err = %v, want %q", err, c.refusal)
 			}
-			res, err = Check(commitGetter(c.author, c.committer, c.reviewer, attested), "https://api", repo, 7, head, rv, c.opener...)
+			if c.opener == "" {
+				return // an empty opener is refused whatever the body says
+			}
+			res, err = Check(commitGetter(c.author, c.committer, c.reviewer, attested), "https://api", repo, 7, head, rv, c.opener)
 			if err != nil || !res.Unverified || !res.Attested {
 				t.Fatalf("attested: res %+v err %v", res, err)
 			}
 			s := StampUnverified("Merged", res)
-			if !strings.Contains(s, "WITHOUT independent review") || !strings.Contains(s, "committer "+c.committer) ||
+			if !strings.Contains(s, "WITHOUT independent review") || (c.committer != "" && !strings.Contains(s, "committer "+c.committer)) ||
 				!strings.Contains(s, "opened by dave") {
 				t.Errorf("stamp = %q", s)
 			}
@@ -372,7 +386,7 @@ func TestBadURLsAreRefusedBeforeAnyRead(t *testing.T) {
 		"", "::", "http://github.com/o/r/pull/7#issuecomment-1", "https://example.com/o/r/pull/7#issuecomment-1",
 		prURL, prURL + "#issuecomment-", prURL + "#issuecomment-x", prURL + "#issuecomment-0", prURL + "#something-1",
 	} {
-		if _, err := Check(getter(t), "http://unused.invalid", repo, 7, head, u); err == nil || IsUnread(err) {
+		if _, err := Check(getter(t), "http://unused.invalid", repo, 7, head, u, "opener"); err == nil || IsUnread(err) {
 			t.Errorf("%q: err = %v", u, err)
 		}
 	}
@@ -380,7 +394,7 @@ func TestBadURLsAreRefusedBeforeAnyRead(t *testing.T) {
 }
 
 func TestAShortHeadSHAGivenByTheCallerIsRefused(t *testing.T) {
-	if _, err := Check(getter(t), "http://unused.invalid", repo, 7, head[:7], rv); err == nil || !strings.Contains(err.Error(), "full 40-hex") {
+	if _, err := Check(getter(t), "http://unused.invalid", repo, 7, head[:7], rv, "opener"); err == nil || !strings.Contains(err.Error(), "full 40-hex") {
 		t.Errorf("err = %v", err)
 	}
 }

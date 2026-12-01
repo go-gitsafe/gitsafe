@@ -23,7 +23,8 @@ const (
 
 type reviewFake struct {
 	reviewer, body string
-	opener         string // who opened the pull request ("": the answer has no user)
+	opener         string // who opened the pull request ("": dave)
+	noOpener       bool   // the answer has no user
 	reviewStatus   int    // 0: 200
 	stampStatus    int    // 0: 201
 	mergeStatus    int    // 0: 200
@@ -54,15 +55,21 @@ func (f *reviewFake) serve(t *testing.T) {
 		case p == "/pulls/1":
 			pr := green()
 			pr["head"].(map[string]any)["sha"] = reviewHead
-			if f.opener != "" {
-				pr["user"] = map[string]any{"login": f.opener}
+			opener := f.opener
+			if opener == "" {
+				opener = "dave"
+			}
+			if !f.noOpener {
+				pr["user"] = map[string]any{"login": opener}
 			}
 			if f.alreadyMerged {
 				pr["merged"] = true
 			}
 			_ = json.NewEncoder(w).Encode(pr)
 		case p == "/commits/"+reviewHead:
-			fmt.Fprint(w, `{"author":{"login":"alice"}}`)
+			fmt.Fprint(w, `{"author":{"login":"alice"},"committer":{"login":"alice"}}`)
+		case p == "/pulls/1/commits":
+			fmt.Fprint(w, `[{"author":{"login":"alice"},"committer":{"login":"alice"}}]`)
 		case p == "/pulls/1/reviews/11":
 			if f.reviewStatus != 0 {
 				w.WriteHeader(f.reviewStatus)
@@ -317,6 +324,11 @@ func TestAReviewerWhoOpenedThePullRequestIsNotIndependent(t *testing.T) {
 	stamped := strings.Contains(strings.Join(att.comments, "\n"), "WITHOUT independent review")
 	if code != 0 || !att.merged || !stamped {
 		t.Errorf("attested: code %d merged %v stamped %v stderr %q", code, att.merged, stamped, errb)
+	}
+	// No opener in the answer: refused (fail closed), never the weak check.
+	none := &reviewFake{reviewer: "bob", noOpener: true, body: reviewHead + "\nVerdict: SOUND"}
+	if code, _, errb := reviewRun(t, none, "--review", reviewURL); code != 1 || none.merged || !strings.Contains(errb, "fail closed") {
+		t.Errorf("no opener: code %d merged %v stderr %q", code, none.merged, errb)
 	}
 	other := &reviewFake{reviewer: "bob", opener: "carol", body: reviewHead + "\nVerdict: SOUND"}
 	if code, _, errb := reviewRun(t, other, "--review", reviewURL); code != 0 || !other.merged {

@@ -62,9 +62,11 @@ func (g *reviewGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(g.headCode)
 			return
 		}
-		fmt.Fprintf(w, `{"merged":true,"merge_commit_sha":%q,"base":{"ref":"main"},"head":{"sha":%q}}`, mergeSHA, reviewHead)
+		fmt.Fprintf(w, `{"merged":true,"merge_commit_sha":%q,"base":{"ref":"main"},"head":{"sha":%q},"user":{"login":"dave"}}`, mergeSHA, reviewHead)
 	case "GET /repos/o/r/commits/" + reviewHead:
-		fmt.Fprint(w, `{"author":{"login":"alice"}}`)
+		fmt.Fprint(w, `{"author":{"login":"alice"},"committer":{"login":"alice"}}`)
+	case "GET /repos/o/r/pulls/3/commits":
+		fmt.Fprint(w, `[{"author":{"login":"alice"},"committer":{"login":"alice"}}]`)
 	case "GET /repos/o/r/pulls/3/reviews/11":
 		if g.reviewCode != 0 {
 			w.WriteHeader(g.reviewCode)

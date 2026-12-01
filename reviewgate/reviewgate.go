@@ -225,6 +225,53 @@ type item struct {
 	User     struct{ Login string } `json:"user"`
 }
 
+var (
+	htmlComment = regexp.MustCompile(`(?s)<!--.*?-->`)
+	fenceOpen   = regexp.MustCompile("^(`{3,}|~{3,})")
+	// block is a heading marker or a list marker, which CommonMark lets precede
+	// a line's content: `## Verdict: DEFECT`, `- Verdict: DEFECT`, `1. Verdict: ...`.
+	block = regexp.MustCompile(`^(?:#{1,6}[ \t]+|[-+*][ \t]+|[0-9]{1,9}[.)][ \t]+)+`)
+)
+
+// commitPage is how many commits of a pull request one request lists, and
+// maxCommitPages bounds the walk (GitHub lists at most 250 commits of a pull
+// request, so ten pages of 100 is generous); a longer list is UNREAD, not a pass.
+const (
+	commitPage     = 100
+	maxCommitPages = 10
+)
+
+// prLogins reads every commit of the pull request (GET /repos/{o}/{r}/pulls/{n}/commits,
+// paginated) and returns the logins of all their authors and committers. unlinked
+// is true when some author or committer is null: an e-mail that matches no account
+// cannot be shown to differ from the reviewer.
+func prLogins(get waiver.Getter, api, repo string, number int) (logins []string, unlinked bool, err error) {
+	for page := 1; ; page++ {
+		var list []struct {
+			Author    *struct{ Login string } `json:"author"`
+			Committer *struct{ Login string } `json:"committer"`
+		}
+		if err := get(fmt.Sprintf("%s/repos/%s/pulls/%d/commits?per_page=%d&page=%d", api, repo, number, commitPage, page), &list); err != nil {
+			return nil, false, &UnreadError{"the pull request's commits", err}
+		}
+		for _, c := range list {
+			for _, a := range []*struct{ Login string }{c.Author, c.Committer} {
+				if a == nil || a.Login == "" {
+					unlinked = true
+				} else {
+					logins = append(logins, a.Login)
+				}
+			}
+		}
+		if len(list) < commitPage {
+			return logins, unlinked, nil
+		}
+		if page == maxCommitPages {
+			return nil, false, &UnreadError{"the pull request's commits", fmt.Errorf("more than %d commits", commitPage*maxCommitPages)}
+		}
+	}
+}
+
 // hexRuns are the maximal runs of hex digits of a lower-cased body.
 var hexRuns = regexp.MustCompile(`[0-9a-f]+`)
 
@@ -233,13 +280,17 @@ var hexRuns = regexp.MustCompile(`[0-9a-f]+`)
 // An *UnreadError means a read failed; any other error is a refusal.
 //
 // opener is the login of whoever opened the pull request (the pull request's
-// user), when the caller has it: the head commit's author is only the account
-// whose public e-mail the commit carries, which its committer can set to
-// anyone's, so a reviewer who is the opener or the committer is not
-// independent either. Without it, only the commit's two accounts are compared.
-func Check(get waiver.Getter, api, repo string, number int, headSHA, raw string, opener ...string) (Result, error) {
+// user) and is REQUIRED: the head commit's author is only the account whose
+// public e-mail the commit carries, which its committer can set to anyone's, so
+// a reviewer who is the opener, or the author or committer of ANY commit of the
+// pull request, is not independent. An empty opener fails closed (a refusal): a
+// caller that did not read it would otherwise get the weak check without a word.
+func Check(get waiver.Getter, api, repo string, number int, headSHA, raw, opener string) (Result, error) {
 	if !waiver.IsFullSHA(headSHA) {
 		return Result{}, fmt.Errorf("%q is not a full 40-hex head SHA, so no review can name it", headSHA)
+	}
+	if strings.TrimSpace(opener) == "" {
+		return Result{}, errors.New("the login of whoever opened the pull request is unknown, so the reviewer cannot be compared with it: refusing (fail closed)")
 	}
 	r, err := parse(raw, repo, number)
 	if err != nil {
@@ -283,23 +334,27 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw string,
 	}
 	res := Result{URL: raw, Reviewer: it.User.Login, HeadAuthor: commit.Author.Login, Word: word}
 	res.Committer = commit.Committer.Login
-	if len(opener) > 0 {
-		res.Opener = opener[0]
-	}
+	res.Opener = opener
 	// Every account that could have written the change: a match with any of them
-	// is a self-review.
-	others := append([]string{commit.Author.Login, commit.Committer.Login}, opener...)
+	// is a self-review, and a commit with no account at all cannot be shown to
+	// differ from the reviewer.
+	others, unlinked, err := prLogins(get, api, repo, number)
+	if err != nil {
+		return Result{}, err
+	}
+	others = append(others, commit.Author.Login, commit.Committer.Login, opener)
+	unlinked = unlinked || commit.Author.Login == "" || commit.Committer.Login == ""
 	same := false
 	for _, login := range others {
 		same = same || (login != "" && strings.EqualFold(login, it.User.Login))
 	}
-	independent := commit.Author.Login != "" && it.User.Login != "" && !same
+	independent := !unlinked && it.User.Login != "" && !same
 	switch {
 	case independent:
 	case attestation.MatchString(it.Body):
 		res.Attested, res.Unverified = true, true
-	case commit.Author.Login == "" || it.User.Login == "":
-		return Result{}, fmt.Errorf("review %s: the head commit's author or the reviewer has no GitHub account, so \"not the author\" cannot be shown; "+
+	case !same:
+		return Result{}, fmt.Errorf("review %s: a commit of the pull request, or the reviewer, has no GitHub account, so \"not the author\" cannot be shown; "+
 			"add a `Reviewed-by: <N> agent(s), <model(s)>` line (it is then stamped WITHOUT independent review)", raw)
 	default:
 		return Result{}, fmt.Errorf("review %s is written by %s, the author or committer of the head commit or the opener of the pull request: a self-review is not evidence "+
@@ -337,20 +392,32 @@ func sha(body, head string) error {
 // the plain line.
 func verdict(body string) (string, error) {
 	var word string
-	fenced := false
+	var fence string // the opening fence run while inside a fenced code block
+	body = htmlComment.ReplaceAllString(body, "")
+	if i := strings.Index(body, "<!--"); i >= 0 {
+		body = body[:i] // an unclosed comment hides the rest, as in CommonMark
+	}
 	for _, line := range strings.Split(body, "\n") {
-		line = strings.Trim(line, " \t\r")
-		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
-			fenced = !fenced
+		line = strings.TrimRight(line, " \t\r")
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		text := strings.TrimLeft(line, " ")
+		if fence != "" {
+			// A closing fence: the same character, at least as long, nothing after it.
+			if indent <= 3 && strings.HasPrefix(text, fence) && strings.Trim(text, fence[:1]) == "" {
+				fence = ""
+			}
 			continue
 		}
-		if fenced {
+		if indent >= 4 || strings.HasPrefix(text, "\t") {
+			continue // an indented code block, never a fence and never the reviewer's line
+		}
+		if m := fenceOpen.FindString(text); m != "" && !(m[0] == '`' && strings.Contains(text[len(m):], "`")) {
+			fence = m
 			continue
 		}
-		if strings.HasPrefix(line, "**") {
-			line = strings.ReplaceAll(line, "**", "")
-		}
-		rest, ok := strings.CutPrefix(line, "Verdict:")
+		text = block.ReplaceAllString(text, "") // heading and list markers
+		text = strings.NewReplacer("*", "", "_", "").Replace(text)
+		rest, ok := strings.CutPrefix(strings.TrimSpace(text), "Verdict:")
 		if !ok {
 			continue
 		}

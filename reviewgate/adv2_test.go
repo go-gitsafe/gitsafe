@@ -8,11 +8,16 @@ import (
 	"testing"
 )
 
+// adv2Get serves the head commit and the pull request's commits (one, by the
+// same account as author and committer) and a review by reviewer.
 func adv2Get(author, reviewer, body string) func(string, any) error {
 	return func(u string, into any) error {
 		var v any
-		if strings.Contains(u, "/commits/") {
-			v = map[string]any{"author": map[string]any{"login": author}}
+		who := map[string]any{"login": author}
+		if strings.Contains(u, "/pulls/1/commits?") {
+			v = []any{map[string]any{"author": who, "committer": who}}
+		} else if strings.Contains(u, "/commits/") {
+			v = map[string]any{"author": who, "committer": who}
 		} else {
 			v = map[string]any{"user": map[string]any{"login": reviewer}, "body": body, "state": "COMMENTED"}
 		}
@@ -21,8 +26,10 @@ func adv2Get(author, reviewer, body string) func(string, any) error {
 	}
 }
 
+// adv2 passes the pull request's opener, now a required argument of Check: a
+// third account, so that it is neither the reviewer nor the author.
 func adv2(author, reviewer, body string) (Result, error) {
-	return Check(adv2Get(author, reviewer, body), "https://api", "o/r", 1, advHead, advURL)
+	return Check(adv2Get(author, reviewer, body), "https://api", "o/r", 1, advHead, advURL, "carol")
 }
 
 func TestAdv2Grammar(t *testing.T) {
@@ -55,10 +62,7 @@ func TestAdv2Grammar(t *testing.T) {
 // author can set it to another account's public e-mail, then review the PR
 // herself, and the result is "independent" with no stamp.
 func TestAdv2SpoofedCommitAuthorIsIndependent(t *testing.T) {
-	// The caller passes who opened the pull request (alice): the head commit's
-	// claimed author alone cannot tell, so Check must refuse a reviewer who is the
-	// opener. (Without the opener the two cases are symmetric and indistinguishable.)
-	res, err := Check(adv2Get("bob", "alice", advHead+"\nVerdict: SOUND"), "https://api", "o/r", 1, advHead, advURL, "alice")
+	res, err := adv2("bob", "alice", advHead+"\nVerdict: SOUND")
 	if err == nil && !res.Unverified {
 		t.Errorf("alice reviewing her own PR whose head commit claims author bob: independent pass, no stamp: %s", res)
 	}
