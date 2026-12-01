@@ -267,6 +267,18 @@ func TestReleaseMissingAfterTheTagAndItsResume(t *testing.T) {
 		t.Errorf("stdout = %q", out.String())
 	}
 
+	// The resume's own release call fails: loud, exit 1, tag untouched.
+	install(t, &stub{byPath: map[string]*http.Response{
+		"GET /repos/o/r/git/ref/tags/v1.0.0": reply(http.StatusOK, `{}`),
+		"POST /repos/o/r/releases":           reply(http.StatusUnprocessableEntity, `{"message":"Validation Failed"}`),
+	}})
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"-token-file", tok, "-release-only", "o/r", "v1.0.0"}, &out, &errb); code != 1 ||
+		!strings.Contains(errb.String(), "release missing") || strings.Contains(out.String(), "released") {
+		t.Errorf("resume whose release fails: exit %d, out %q, err %q", code, out.String(), errb.String())
+	}
+
 	// A tag that does not exist is not created by the resume.
 	install(t, &stub{})
 	errb.Reset()
