@@ -176,15 +176,115 @@ func TestTheFirstOfTwoApprovingVerdictLinesIsTheWord(t *testing.T) {
 	}
 }
 
-func TestABlockingWordRefusesEvenBesideAnApprovingVerdict(t *testing.T) {
+func TestABlockingVerdictLineRefusesEvenBesideAnApprovingOne(t *testing.T) {
 	for _, body := range []string{
-		head + "\nVerdict: BLOCK", head + "\nVerdict: DEFECT", head + " DEFECT found\nVerdict: MERGE",
-		head + "\nVerdict: MERGE\nbut one DEFECT.", head + " BLOCK\nVerdict: APPROVE",
+		head + "\nVerdict: BLOCK", head + "\nVerdict: DEFECT", head + "\nVerdict: MERGE\nVerdict: DEFECT",
+		head + "\nVerdict: DEFECT\nVerdict: APPROVE", head + "\n**Verdict:** BLOCK",
 	} {
 		f := newFake(map[string]map[string]any{"pulls/7/reviews/11": review("bob", body)})
-		if _, err := run(t, f, rv); err == nil || !strings.Contains(err.Error(), "its body holds") {
+		if _, err := run(t, f, rv); err == nil || !strings.Contains(err.Error(), "its verdict is") {
 			t.Errorf("body %q: err = %v", body, err)
 		}
+	}
+}
+
+// DEFECT and BLOCK in prose are ordinary words (a re-review says the defect of
+// round 1 is fixed; AES has a block size): only a Verdict line judges.
+func TestBlockingWordsInProseRefuseNothing(t *testing.T) {
+	for _, body := range []string{
+		head + " DEFECT found earlier, fixed\nVerdict: MERGE", head + "\nVerdict: MERGE\nbut one DEFECT.",
+		head + " BLOCK\nVerdict: APPROVE", head + "\nThe AES BLOCK size is right.\nVerdict: SOUND",
+	} {
+		f := newFake(map[string]map[string]any{"pulls/7/reviews/11": review("bob", body)})
+		if _, err := run(t, f, rv); err != nil {
+			t.Errorf("body %q: %v", body, err)
+		}
+	}
+}
+
+// A fenced block quotes text (the template the reviewer was asked to fill in); a
+// bold line is the same line in Markdown.
+func TestAFencedVerdictIsQuotedAndABoldOneCounts(t *testing.T) {
+	for body, pass := range map[string]bool{
+		head + "\n```\nVerdict: SOUND\n```":                 false,
+		head + "\n~~~\nVerdict: SOUND\n~~~":                 false,
+		head + "\n```\nVerdict: BLOCK\n```\nVerdict: SOUND": true,
+		head + "\n```\nVerdict: SOUND\n```\nVerdict: SOUND": true,
+		head + "\n```\nunclosed\nVerdict: SOUND":            false,
+		head + "\n**Verdict:** SOUND":                       true,
+		head + "\n**Verdict: SOUND**":                       true,
+		head + "\n**Verdict:** DEFECT\nVerdict: SOUND":      false,
+		head + "\nsome **bold** text\nVerdict: SOUND":       true,
+	} {
+		f := newFake(map[string]map[string]any{"pulls/7/reviews/11": review("bob", body)})
+		if _, err := run(t, f, rv); (err == nil) != pass {
+			t.Errorf("body %q: pass %v want %v (%v)", body, err == nil, pass, err)
+		}
+	}
+}
+
+// commitGetter serves a head commit with the given author and committer logins
+// and a review by reviewer.
+func commitGetter(author, committer, reviewer, body string) func(string, any) error {
+	return func(u string, into any) error {
+		var v any
+		if strings.Contains(u, "/commits/") {
+			c := map[string]any{}
+			if author != "" {
+				c["author"] = map[string]any{"login": author}
+			}
+			if committer != "" {
+				c["committer"] = map[string]any{"login": committer}
+			}
+			v = c
+		} else {
+			v = review(reviewer, body)
+		}
+		b, _ := json.Marshal(v)
+		return json.Unmarshal(b, into)
+	}
+}
+
+// The commit's author is the account of the e-mail it carries, which its
+// committer sets freely: the committer and the opener are compared too.
+func TestTheReviewerMustDifferFromAuthorCommitterAndOpener(t *testing.T) {
+	good := "Verdict: SOUND\n" + head
+	attested := good + "\nReviewed-by: 1 agent, opus"
+	for name, c := range map[string]struct {
+		author, committer, reviewer string
+		opener                      []string
+		independent                 bool
+	}{
+		"all different":         {"alice", "carol", "bob", []string{"dave"}, true},
+		"no committer, opener":  {"alice", "", "bob", []string{"dave"}, true},
+		"no opener given":       {"alice", "carol", "bob", nil, true},
+		"empty opener":          {"alice", "carol", "bob", []string{""}, true},
+		"reviewer is author":    {"alice", "carol", "alice", []string{"dave"}, false},
+		"reviewer is committer": {"alice", "carol", "carol", []string{"dave"}, false},
+		"reviewer is opener":    {"alice", "carol", "dave", []string{"dave"}, false},
+		"opener, other case":    {"alice", "carol", "Dave", []string{"dave"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := Check(commitGetter(c.author, c.committer, c.reviewer, good), "https://api", repo, 7, head, rv, c.opener...)
+			if c.independent {
+				if err != nil || res.Unverified {
+					t.Errorf("res %+v err %v", res, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "self-review") {
+				t.Errorf("unattested: err = %v", err)
+			}
+			res, err = Check(commitGetter(c.author, c.committer, c.reviewer, attested), "https://api", repo, 7, head, rv, c.opener...)
+			if err != nil || !res.Unverified || !res.Attested {
+				t.Fatalf("attested: res %+v err %v", res, err)
+			}
+			s := StampUnverified("Merged", res)
+			if !strings.Contains(s, "WITHOUT independent review") || !strings.Contains(s, "committer "+c.committer) ||
+				!strings.Contains(s, "opened by dave") {
+				t.Errorf("stamp = %q", s)
+			}
+		})
 	}
 }
 

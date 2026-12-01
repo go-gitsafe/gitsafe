@@ -186,9 +186,9 @@ func TestAWaiverThatCannotBeStampedTagsNothing(t *testing.T) {
 }
 
 func TestAMergedPullRequestWithABadReviewIsNotTagged(t *testing.T) {
-	g := &reviewGitHub{reviewer: "bob", body: "Verdict: SOUND\nBLOCK " + reviewHead}
+	g := &reviewGitHub{reviewer: "bob", body: reviewHead + "\nVerdict: BLOCK"}
 	code, _, errs := reviewScenario(t, g, nil, "--review", reviewLink)
-	if code != 1 || g.tagged || !strings.Contains(errs, "its body holds BLOCK") || !strings.Contains(errs, "nothing was tagged") {
+	if code != 1 || g.tagged || !strings.Contains(errs, "its verdict is BLOCK") || !strings.Contains(errs, "nothing was tagged") {
 		t.Errorf("exit %d tagged %v: %s", code, g.tagged, errs)
 	}
 }

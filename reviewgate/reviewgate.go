@@ -94,7 +94,10 @@ func IsUnread(err error) bool {
 // Result is what a passing review says, for the line the caller prints.
 type Result struct {
 	URL, Reviewer, HeadAuthor, Word string
-	Attested                        bool
+	// Committer and Opener are the head commit's committer and the pull request's
+	// opener, when known: the other accounts a reviewer must differ from.
+	Committer, Opener string
+	Attested          bool
 	// Unverified: independence from the head author could not be shown, and a
 	// Reviewed-by line stands in for it. The caller must stamp it (StampUnverified).
 	Unverified bool
@@ -119,9 +122,16 @@ func shown(login string) string {
 // StampUnverified is the public record of a review whose independence could not
 // be shown, for a pass with Unverified set. verb is "Merged" or "Tagged".
 func StampUnverified(verb string, r Result) string {
-	return fmt.Sprintf("%s WITHOUT independent review: the review %s is by %s and the head commit's author is %s, "+
+	who := "the head commit's author is " + shown(r.HeadAuthor)
+	if r.Committer != "" {
+		who += ", its committer " + r.Committer
+	}
+	if r.Opener != "" {
+		who += " and the pull request was opened by " + r.Opener
+	}
+	return fmt.Sprintf("%s WITHOUT independent review: the review %s is by %s and %s, "+
 		"so a different reviewer cannot be shown; it carries a Reviewed-by line (an attestation, not identity proof)",
-		verb, r.URL, shown(r.Reviewer), shown(r.HeadAuthor))
+		verb, r.URL, shown(r.Reviewer), who)
 }
 
 var (
@@ -221,7 +231,13 @@ var hexRuns = regexp.MustCompile(`[0-9a-f]+`)
 // Check judges the review at raw for pull request number of repo, whose head
 // commit is headSHA (read by the caller from the API). A nil error is a pass.
 // An *UnreadError means a read failed; any other error is a refusal.
-func Check(get waiver.Getter, api, repo string, number int, headSHA, raw string) (Result, error) {
+//
+// opener is the login of whoever opened the pull request (the pull request's
+// user), when the caller has it: the head commit's author is only the account
+// whose public e-mail the commit carries, which its committer can set to
+// anyone's, so a reviewer who is the opener or the committer is not
+// independent either. Without it, only the commit's two accounts are compared.
+func Check(get waiver.Getter, api, repo string, number int, headSHA, raw string, opener ...string) (Result, error) {
 	if !waiver.IsFullSHA(headSHA) {
 		return Result{}, fmt.Errorf("%q is not a full 40-hex head SHA, so no review can name it", headSHA)
 	}
@@ -230,7 +246,8 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw string)
 		return Result{}, err
 	}
 	var commit struct {
-		Author struct{ Login string } `json:"author"`
+		Author    struct{ Login string } `json:"author"`
+		Committer struct{ Login string } `json:"committer"`
 	}
 	if err := get(fmt.Sprintf("%s/repos/%s/commits/%s", api, repo, headSHA), &commit); err != nil {
 		return Result{}, &UnreadError{"the head commit's author", err}
@@ -265,7 +282,18 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw string)
 		return Result{}, fmt.Errorf("review %s: %w", raw, err)
 	}
 	res := Result{URL: raw, Reviewer: it.User.Login, HeadAuthor: commit.Author.Login, Word: word}
-	independent := commit.Author.Login != "" && it.User.Login != "" && !strings.EqualFold(it.User.Login, commit.Author.Login)
+	res.Committer = commit.Committer.Login
+	if len(opener) > 0 {
+		res.Opener = opener[0]
+	}
+	// Every account that could have written the change: a match with any of them
+	// is a self-review.
+	others := append([]string{commit.Author.Login, commit.Committer.Login}, opener...)
+	same := false
+	for _, login := range others {
+		same = same || (login != "" && strings.EqualFold(login, it.User.Login))
+	}
+	independent := commit.Author.Login != "" && it.User.Login != "" && !same
 	switch {
 	case independent:
 	case attestation.MatchString(it.Body):
@@ -274,7 +302,7 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw string)
 		return Result{}, fmt.Errorf("review %s: the head commit's author or the reviewer has no GitHub account, so \"not the author\" cannot be shown; "+
 			"add a `Reviewed-by: <N> agent(s), <model(s)>` line (it is then stamped WITHOUT independent review)", raw)
 	default:
-		return Result{}, fmt.Errorf("review %s is written by %s, the author of the head commit: a self-review is not evidence "+
+		return Result{}, fmt.Errorf("review %s is written by %s, the author or committer of the head commit or the opener of the pull request: a self-review is not evidence "+
 			"(an AI reviewer posting under the author's account adds a `Reviewed-by: <N> agent(s), <model(s)>` line, "+
 			"and the merge is then stamped WITHOUT independent review)", raw, it.User.Login)
 	}
@@ -301,21 +329,35 @@ func sha(body, head string) error {
 // verdict returns the approving word of the structured `Verdict: WORD` line, or
 // refuses. Prose is never read for a verdict: it holds approving words inside
 // negations ("do not MERGE") and plurals ("2 DEFECTS, MERGE after fixes").
+//
+// Only a `Verdict:` line is read, so "the DEFECT of round 1 is fixed" and "the AES
+// BLOCK size" are prose and refuse nothing; a Verdict line with any other value
+// (DEFECT and BLOCK included) refuses. Lines in a fenced code block are quoted
+// text, not the reviewer's, and a Markdown bold (`**Verdict:** SOUND`) is read as
+// the plain line.
 func verdict(body string) (string, error) {
-	for _, t := range strings.FieldsFunc(body, func(r rune) bool {
-		return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-')
-	}) {
-		if blocking[t] {
-			return "", fmt.Errorf("its body holds %s", t)
-		}
-	}
 	var word string
+	fenced := false
 	for _, line := range strings.Split(body, "\n") {
-		rest, ok := strings.CutPrefix(strings.Trim(line, " \t\r"), "Verdict:")
+		line = strings.Trim(line, " \t\r")
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced {
+			continue
+		}
+		if strings.HasPrefix(line, "**") {
+			line = strings.ReplaceAll(line, "**", "")
+		}
+		rest, ok := strings.CutPrefix(line, "Verdict:")
 		if !ok {
 			continue
 		}
 		rest = strings.Trim(rest, " \t")
+		if blocking[rest] {
+			return "", fmt.Errorf("its verdict is %s", rest)
+		}
 		if !approving[rest] {
 			return "", fmt.Errorf("its verdict line %q is not one of MERGE, MERGE-OK, SOUND, APPROVE", "Verdict:"+rest)
 		}

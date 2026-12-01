@@ -251,7 +251,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	unverified := ""
 	if o.reviewSet {
 		res, err := reviewgate.Check(func(u string, into any) error { return get(token, u, into) },
-			apiBase, repo, number, pr.Head.SHA, o.review)
+			apiBase, repo, number, pr.Head.SHA, o.review, pr.User.Login)
 		switch {
 		case reviewgate.IsUnread(err):
 			fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %v\n", repo, number, err)
@@ -679,6 +679,11 @@ type pr struct {
 	Draft  bool   `json:"draft"`
 	Body   string `json:"body"`
 	Title  string `json:"title"`
+	// User is who opened the pull request: a reviewer who is that account is not
+	// independent, whatever e-mail the head commit carries.
+	User struct {
+		Login string `json:"login"`
+	} `json:"user"`
 	// ChangedFiles is how many files the pull request changes, to tell a file
 	// list read in full from one cut short (see release.go).
 	ChangedFiles int   `json:"changed_files"`

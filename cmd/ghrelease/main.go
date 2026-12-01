@@ -730,6 +730,9 @@ var errReviewUnread = errors.New("the review could not be read")
 func checkReview(token, repo string, number int, raw string, stdout, stderr io.Writer) (int, reviewgate.Result) {
 	get := getJSON(token)
 	var pr struct {
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
 		Head struct {
 			SHA string `json:"sha"`
 		} `json:"head"`
@@ -738,7 +741,7 @@ func checkReview(token, repo string, number int, raw string, stdout, stderr io.W
 		fmt.Fprintf(stderr, "ghrelease: UNREAD: the pull request's head: %v\n", err)
 		return reviewgate.ExitUnread, reviewgate.Result{}
 	}
-	res, err := reviewgate.Check(get, apiBase, repo, number, pr.Head.SHA, raw)
+	res, err := reviewgate.Check(get, apiBase, repo, number, pr.Head.SHA, raw, pr.User.Login)
 	switch {
 	case reviewgate.IsUnread(err):
 		fmt.Fprintf(stderr, "ghrelease: %v\n", err)

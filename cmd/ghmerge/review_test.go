@@ -23,9 +23,10 @@ const (
 
 type reviewFake struct {
 	reviewer, body string
-	reviewStatus   int // 0: 200
-	stampStatus    int // 0: 201
-	mergeStatus    int // 0: 200
+	opener         string // who opened the pull request ("": the answer has no user)
+	reviewStatus   int    // 0: 200
+	stampStatus    int    // 0: 201
+	mergeStatus    int    // 0: 200
 	requests       []string
 	comments       []string
 	merged         bool
@@ -53,6 +54,9 @@ func (f *reviewFake) serve(t *testing.T) {
 		case p == "/pulls/1":
 			pr := green()
 			pr["head"].(map[string]any)["sha"] = reviewHead
+			if f.opener != "" {
+				pr["user"] = map[string]any{"login": f.opener}
+			}
 			if f.alreadyMerged {
 				pr["merged"] = true
 			}
@@ -159,8 +163,8 @@ func TestTheUnindependentStampIsCorrectedWhenTheMergeFails(t *testing.T) {
 // ghmerge used to answer 0 to an already merged pull request before it read the
 // review it was given.
 func TestAnAlreadyMergedPullRequestStillHasItsReviewRead(t *testing.T) {
-	bad := &reviewFake{reviewer: "bob", body: "Verdict: SOUND\nBLOCK " + reviewHead, alreadyMerged: true}
-	if code, _, errb := reviewRun(t, bad, "--review", reviewURL); code != 1 || !strings.Contains(errb, "its body holds BLOCK") {
+	bad := &reviewFake{reviewer: "bob", body: reviewHead + "\nVerdict: BLOCK", alreadyMerged: true}
+	if code, _, errb := reviewRun(t, bad, "--review", reviewURL); code != 1 || !strings.Contains(errb, "its verdict is BLOCK") {
 		t.Errorf("a bad review of a merged pull request: code %d stderr %q", code, errb)
 	}
 	unread := &reviewFake{reviewStatus: http.StatusInternalServerError, alreadyMerged: true}
@@ -179,8 +183,8 @@ func TestEveryBadReviewRefusesAndNothingIsWritten(t *testing.T) {
 		"short sha":     {"bob", "Verdict: SOUND\n" + reviewHead[:10], "abbreviation"},
 		"no verdict":    {"bob", reviewHead + " looks fine to me", "no line `Verdict:"},
 		"prose verdict": {"bob", reviewHead + " Do not MERGE", "no line `Verdict:"},
-		"block":         {"bob", reviewHead + "\nVerdict: BLOCK", "its body holds BLOCK"},
-		"defect":        {"bob", reviewHead + "\nVerdict: MERGE\nDEFECT", "its body holds DEFECT"},
+		"block":         {"bob", reviewHead + "\nVerdict: BLOCK", "its verdict is BLOCK"},
+		"defect":        {"bob", reviewHead + "\nVerdict: MERGE\nVerdict: DEFECT", "its verdict is DEFECT"},
 		"self review":   {"alice", "Verdict: SOUND\n" + reviewHead, "self-review"},
 		"not attesting": {"alice", "Verdict: SOUND\n" + reviewHead + "\nReviewed-by: me", "self-review"},
 	} {
@@ -296,5 +300,26 @@ func TestTheReviewFlagsAreDocumented(t *testing.T) {
 		if !strings.Contains(out.String(), w) {
 			t.Errorf("--help lacks %q", w)
 		}
+	}
+}
+
+// The head commit's author is the account of the commit's e-mail, which the
+// committer sets freely: a reviewer who OPENED the pull request is not
+// independent, however the commit reads.
+func TestAReviewerWhoOpenedThePullRequestIsNotIndependent(t *testing.T) {
+	bad := &reviewFake{reviewer: "bob", opener: "bob", body: reviewHead + "\nVerdict: SOUND"}
+	code, _, errb := reviewRun(t, bad, "--review", reviewURL)
+	if code != 1 || bad.merged || !strings.Contains(errb, "self-review") {
+		t.Errorf("code %d merged %v stderr %q", code, bad.merged, errb)
+	}
+	att := &reviewFake{reviewer: "bob", opener: "bob", body: reviewHead + "\nVerdict: SOUND\nReviewed-by: 1 agent, opus"}
+	code, _, errb = reviewRun(t, att, "--review", reviewURL)
+	stamped := strings.Contains(strings.Join(att.comments, "\n"), "WITHOUT independent review")
+	if code != 0 || !att.merged || !stamped {
+		t.Errorf("attested: code %d merged %v stamped %v stderr %q", code, att.merged, stamped, errb)
+	}
+	other := &reviewFake{reviewer: "bob", opener: "carol", body: reviewHead + "\nVerdict: SOUND"}
+	if code, _, errb := reviewRun(t, other, "--review", reviewURL); code != 0 || !other.merged {
+		t.Errorf("a reviewer who is not the opener: code %d stderr %q", code, errb)
 	}
 }
