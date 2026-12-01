@@ -139,11 +139,11 @@ func rig(t *testing.T, cfg config, steps ...step) (*time.Duration, func() []call
 		// timeout (the drive is on the test goroutine, so Fatalf unwinds it).
 		if total > 30*time.Hour || sleeps > 150 || d < 0 {
 			// Not Fatalf: here it would end only wait's goroutine and hang the
-				// wait. The run's context ends instead, so drive returns an
-				// "interrupted" answer that the test's own assertions refuse.
-				t.Errorf("sumwait slept past every bound: %d sleeps, %s, last %s", sleeps, total, d)
-				stop()
-				return
+			// wait. The run's context ends instead, so drive returns an
+			// "interrupted" answer that the test's own assertions refuse.
+			t.Errorf("sumwait slept past every bound: %d sleeps, %s, last %s", sleeps, total, d)
+			stop()
+			return
 		}
 	}
 	goEnv = func() (config, error) { return cfg, nil }
