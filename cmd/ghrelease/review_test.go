@@ -353,3 +353,14 @@ func TestTheReviewFlagsAreDocumented(t *testing.T) {
 		}
 	}
 }
+
+// A comment that cannot even be sent is an error, never a silent success: the
+// waiver stamp must be on the pull request before a tag.
+func TestCommentPRReportsATransportFailure(t *testing.T) {
+	was := httpDo
+	httpDo = func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") }
+	t.Cleanup(func() { httpDo = was })
+	if err := commentPR("t", "o/r", 3, "stamp"); err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Errorf("err = %v", err)
+	}
+}
