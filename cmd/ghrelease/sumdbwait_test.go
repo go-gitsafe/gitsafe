@@ -17,6 +17,9 @@ func TestMain(m *testing.M) {
 	waitSumdb = func(context.Context, []module.Version, sumdb.Options) sumdb.Result {
 		return sumdb.Result{Status: sumdb.StatusVerified, Message: "stub"}
 	}
+	preflightSumdb = func(context.Context, []module.Version) sumdb.Result {
+		return sumdb.Result{Status: sumdb.StatusVerified}
+	}
 	os.Exit(m.Run())
 }
 
@@ -113,12 +116,12 @@ func TestSumdbAbsentOrUnreadIsNeverAPass(t *testing.T) {
 	}
 }
 
-// A module that is not public is said so and is not an error.
-func TestSumdbNotPublicSaysSoAndExitsZero(t *testing.T) {
+// Defence in depth: a NotPublic answer from the wait itself is never a pass.
+func TestSumdbNotPublicFromTheWaitIsNeverExitZero(t *testing.T) {
 	stubSumdb(t, sumdb.Result{Status: sumdb.StatusNotPublic, Message: "matches GOPRIVATE"})
-	code, _, out, errs := scenario(t, green)
-	if code != 0 || !strings.Contains(out, "not in the public checksum database") || !strings.Contains(out, "GOPRIVATE") {
-		t.Fatalf("exit %d out %q err %q", code, out, errs)
+	code, _, _, errs := scenario(t, green)
+	if code != exitSumdbUnverified || !strings.Contains(errs, "NOT verified on sumdb") || !strings.Contains(errs, "GOPRIVATE") {
+		t.Fatalf("exit %d err %q", code, errs)
 	}
 }
 
@@ -130,6 +133,11 @@ func TestNoSumdbNeedsAReasonAndIsStamped(t *testing.T) {
 	code, g, out, errs := scenario(t, green, "--no-sumdb", "the module is mirrored privately")
 	if code != 0 || len(g.release) != 1 || len(*calls) != 0 || !strings.Contains(out, "not waiting for the checksum database") {
 		t.Fatalf("exit %d release %v calls %d out %q err %q", code, g.release, len(*calls), out, errs)
+	}
+	// The stamp is in the RELEASE NOTES, with the reason (S2: removing the
+	// `relStamp += sumdbStamp` line must turn this red).
+	if n := strings.Join(g.notes, "\n"); !strings.Contains(n, "WITHOUT waiting for the checksum database") || !strings.Contains(n, "the module is mirrored privately") {
+		t.Fatalf("release notes carry no stamp: %q", n)
 	}
 }
 

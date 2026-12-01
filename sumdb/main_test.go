@@ -235,7 +235,7 @@ func TestVerifiedAtOnceRunsGoOnAThrowawayModule(t *testing.T) {
 		t.Fatalf("out %q", out)
 	}
 	c := calls()
-	if len(c) != 1 || strings.Join(c[0].Args, " ") != "mod download -json example.com/Mod@v1.0.0" {
+	if len(c) != 1 || strings.Join(c[0].Args, " ") != "mod download -json -- example.com/Mod@v1.0.0" {
 		t.Fatalf("calls %+v", c)
 	}
 	if !c[0].HadGoMod || c[0].HadGoSum || c[0].GoWork != "off" || c[0].Toolchain != "local" || !strings.Contains(c[0].GoFlags, "-modcacherw") {

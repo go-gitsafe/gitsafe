@@ -110,6 +110,8 @@ var (
 	cacheDir = os.UserCacheDir
 	// goTimeout bounds ONE go call (a download included).
 	goTimeout = 2 * time.Minute
+	// goEnvTimeout bounds ONE `go env` (the snapshot and every re-read).
+	goEnvTimeout = 30 * time.Second
 	// killMargin is how far past --deadline a go call started in the last round
 	// may run before its process group is killed: a slow 404 (the database
 	// fetching from the origin) must not be cut at the deadline and turned into
@@ -242,7 +244,44 @@ func Wait(ctx context.Context, mods []module.Version, o Options) Result {
 	if len(mods) == 0 {
 		return unreadf("name at least one module@version: a wait is a condition")
 	}
+	// The package is exported: a Path such as "-modfile=x" must never reach go's
+	// argv as a flag, whoever built the list.
+	for _, m := range mods {
+		if _, err := parseArg(m.Path + "@" + m.Version); err != nil || strings.HasPrefix(m.Path, "-") {
+			return unreadf("module %s@%s refused: not a canonical module@version", m.Path, m.Version)
+		}
+	}
 	return wait(ctx, o.Out, mods, o.Deadline, o.Interval, o.Server)
+}
+
+// MaxDeadline is the longest Options.Deadline Wait accepts, for a caller that
+// wants to refuse a longer one before it does anything irreversible.
+const MaxDeadline = maxTimeout
+
+// PublicDatabase is the name of the database a "verified" answer is about when
+// the environment does not say otherwise.
+const PublicDatabase = "sum.golang.org"
+
+// Preflight asks what Wait would refuse, without waiting: StatusNotPublic with
+// the reason (GOSUMDB=off or empty, a GOPRIVATE/GONOSUMDB match, or a GOSUMDB
+// that names a database other than sum.golang.org, so that a verdict about it
+// would not be one about the public database), StatusUnread when the
+// environment cannot be read or is unfit, StatusVerified when nothing stands in
+// the way. A caller that stamps the outcome can do so before it publishes.
+func Preflight(_ context.Context, mods []module.Version) Result {
+	cfg, err := goEnv()
+	if err != nil {
+		return unreadf("cannot read the go environment: %v", err)
+	}
+	if why, st := refusal(cfg, mods); why != "" {
+		return Result{Status: st, Message: why}
+	}
+	if f := strings.Fields(cfg.sumdb); len(f) > 0 {
+		if name, _, _ := strings.Cut(f[0], "+"); name != PublicDatabase {
+			return Result{Status: StatusNotPublic, Message: fmt.Sprintf("GOSUMDB=%s names another database than %s: a verdict about it is not one about the public database", excerpt([]byte(cfg.sumdb)), PublicDatabase)}
+		}
+	}
+	return Result{Status: StatusVerified}
 }
 
 func unreadf(format string, a ...any) Result {
@@ -306,15 +345,26 @@ func readGoEnv() (config, error) {
 	// toolchain a plain `go install` would run (GOTOOLCHAIN=go1.27.4+auto
 	// included), resolved once for the whole run.
 	args := append([]string{"env", "-json", "GOFLAGS", "GOROOT"}, pinnedVars...)
-	out, err := exec.Command(goCmd, args...).Output()
-	if err != nil {
+	// Bounded like every other go call: a GOTOOLCHAIN switch downloading a
+	// toolchain, or a stuck filesystem, must not outlive the run's hard end.
+	ctx, cancel := context.WithTimeout(context.Background(), goEnvTimeout)
+	defer cancel()
+	c := exec.CommandContext(ctx, goCmd, args...)
+	out, errb := &capped{max: maxOutput}, &capped{max: maxOutput}
+	c.Stdout, c.Stderr = out, errb
+	c.WaitDelay = waitDelay
+	ownProcessGroup(c)
+	if err := c.Run(); err != nil {
+		if ctx.Err() != nil {
+			return config{}, fmt.Errorf("go env: cut after %s: %v", goEnvTimeout, err)
+		}
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			return config{}, fmt.Errorf("go env: %v: %s", err, excerpt(ee.Stderr))
+			return config{}, fmt.Errorf("go env: %v: %s", err, excerpt(errb.buf.Bytes()))
 		}
 		return config{}, fmt.Errorf("go env: %v", err)
 	}
-	return parseGoEnv(out)
+	return parseGoEnv(out.buf.Bytes())
 }
 
 // parseGoEnv reads the JSON `go env -json` prints.
@@ -590,6 +640,11 @@ func newRunner(cfg config, server string) (*runner, error) {
 	return &runner{dir: dir, bin: bin, env: pinnedEnv(cfg, server)}, nil
 }
 
+// noMatch is a GONOSUMDB/GOPRIVATE value that matches no real module path
+// (".invalid" is reserved, RFC 2606): it stands in for an EMPTY value, which
+// cmd/go would read as unset.
+const noMatch = "sumwait.invalid"
+
 // pinnedEnv is the environment of every round: the process's, then the
 // snapshot read at the start, with GOENV=off so the GOENV file is never read
 // again. Later entries win (os/exec keeps the last of a duplicate key).
@@ -603,10 +658,20 @@ func pinnedEnv(cfg config, server string) []string {
 	// ⛔ NEVER an EMPTY pin (go-fleettools/fleettools#522). cmd/go reads KEY= as
 	// UNSET and falls through to GOROOT/go.env, so exporting "GONOSUMDB=" pinned
 	// nothing, while looking as if it did: a go.env edited between rounds could
-	// switch the database off. A pin that cannot be made is DETECTED instead:
-	// every round re-reads the snapshot (drifted) and stops when it moved.
+	// switch the database off. The two variables that can switch it off are held
+	// instead by a NON-empty value that matches no module (noMatch), which
+	// go.env cannot override; the others are detected: every round re-reads the
+	// snapshot before AND after the go call (drifted) and stops when it moved
+	// (go-gitsafe/gitsafe#204 M1).
 	for _, kv := range strings.Split(cfg.pinned, "\x00") {
-		if k, v, ok := strings.Cut(kv, "="); ok && v != "" {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if v == "" && (k == "GONOSUMDB" || k == "GOPRIVATE") {
+			v = noMatch
+		}
+		if v != "" {
 			env = append(env, k+"="+v)
 		}
 	}
@@ -639,7 +704,7 @@ func (r *runner) check(ctx context.Context, m module.Version) (answer, string, s
 	defer os.RemoveAll(cache)
 	cctx, cancel := context.WithTimeout(ctx, goTimeout)
 	defer cancel()
-	c := exec.CommandContext(cctx, r.bin, "mod", "download", "-json", m.Path+"@"+m.Version)
+	c := exec.CommandContext(cctx, r.bin, "mod", "download", "-json", "--", m.Path+"@"+m.Version)
 	c.Dir = r.dir
 	c.Env = append(append([]string(nil), r.env...), "GOMODCACHE="+cache)
 	out, errb := &capped{max: maxOutput}, &capped{max: maxOutput}
@@ -717,6 +782,12 @@ func wait(parent context.Context, out io.Writer, mods []module.Version, timeout,
 				return unreadf("%s@%s: %s: nothing to wait for", s.m.Path, s.m.Version, fatal)
 			}
 			if s.ans == indexed {
+				// VERIFIED only if the environment is STILL the one the go call was
+				// made under: read again AFTER the call (#204 M1), so a change inside
+				// the round cannot turn a skipped database into a pass.
+				if why := drifted(snapshot); why != "" {
+					return unreadf("%s@%s: %s: not trusting the answer", s.m.Path, s.m.Version, why)
+				}
 				s.done = now().Sub(begin)
 				fmt.Fprintf(out, "sumdb: %s@%s verified after %s\n", s.m.Path, s.m.Version, s.done.Round(time.Second))
 				continue

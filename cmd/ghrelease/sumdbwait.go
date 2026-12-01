@@ -9,9 +9,10 @@ package main
 // the real go command, through package sumdb, and says plainly when it could not
 // confirm the answer. Its exit statuses are its own:
 //
-//	0  verified (or the module is not public: said so, never waited for)
-//	6  released, NOT yet verified on sumdb (still absent at the deadline, or
-//	   unread: network error, 5xx, an environment that changed)
+//	0  verified, or --no-sumdb <reason> (stamped)
+//	6  released, NOT verified on sumdb (still absent at the deadline, or
+//	   unread: network error, 5xx, an environment that changed; or an INHERITED
+//	   opt-out, GOSUMDB=off / GOPRIVATE / another database, stamped in the notes)
 //	7  the database and the proxy DISAGREE (a checksum mismatch)
 
 import (
@@ -69,6 +70,29 @@ func modulePath(repo, tag string) (path, version string, err error) {
 	return path, ver, nil
 }
 
+// preflightSumdb is the seam for the environment check made BEFORE anything is
+// merged or tagged; the default asks the real go command.
+var preflightSumdb = func(ctx context.Context, mods []module.Version) sumdb.Result {
+	return sumdb.Preflight(ctx, mods)
+}
+
+// inheritedOptOut says why the environment of this shell makes a wait on the
+// public checksum database meaningless (GOSUMDB=off, a GOPRIVATE/GONOSUMDB match,
+// another database than sum.golang.org), or "". It is an opt-out nobody typed:
+// the caller stamps it in the release notes and does not exit 0 as verified.
+func inheritedOptOut(repo, tag string) string {
+	path, ver, err := modulePath(repo, tag)
+	if err != nil {
+		return "" // sumdbWait says it after the release
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if r := preflightSumdb(ctx, []module.Version{{Path: path, Version: ver}}); r.Status == sumdb.StatusNotPublic {
+		return r.Message
+	}
+	return ""
+}
+
 // sumdbWait waits for the checksum database to know repo's tag and returns
 // ghrelease's exit status. stdout carries the progress, stderr the verdicts.
 func sumdbWait(repo, tag string, limit time.Duration, stdout, stderr io.Writer) int {
@@ -86,8 +110,9 @@ func sumdbWait(repo, tag string, limit time.Duration, stdout, stderr io.Writer) 
 		fmt.Fprintf(stdout, "%s@%s is verified on the checksum database\n", path, ver)
 		return 0
 	case sumdb.StatusNotPublic:
-		fmt.Fprintf(stdout, "%s@%s is not in the public checksum database: %s\n", path, ver, r.Message)
-		return 0
+		// Not reached from execute (inheritedOptOut answers first), but never a pass.
+		fmt.Fprintf(stderr, "ghrelease: released, NOT verified on sumdb (%s@%s is not in the public checksum database): %s\n", path, ver, r.Message)
+		return exitSumdbUnverified
 	case sumdb.StatusMismatch:
 		fmt.Fprintf(stderr, "ghrelease: released, but the checksum database and the proxy DISAGREE about %s@%s: %s\n", path, ver, r.Message)
 		return exitSumdbMismatch
