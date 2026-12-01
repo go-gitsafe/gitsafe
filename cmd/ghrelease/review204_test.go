@@ -36,6 +36,23 @@ func TestReview204InheritedOptOutIsStampedAndNotExitZero(t *testing.T) {
 	}
 }
 
+// A tag that names no module is not this check's to judge, and nothing is asked.
+func TestReview204InheritedOptOutOfAnUnshapedTagAsksNothing(t *testing.T) {
+	asked := false
+	old := preflightSumdb
+	t.Cleanup(func() { preflightSumdb = old })
+	preflightSumdb = func(context.Context, []module.Version) sumdb.Result {
+		asked = true
+		return sumdb.Result{Status: sumdb.StatusNotPublic, Message: "x"}
+	}
+	if why := inheritedOptOut("o/r", "nonsense"); why != "" || asked {
+		t.Fatalf("why %q asked %v", why, asked)
+	}
+	if why := inheritedOptOut("o/r", "v1.0.0"); why != "x" || !asked {
+		t.Fatalf("why %q asked %v", why, asked)
+	}
+}
+
 // The typed opt-out wins: --no-sumdb with an opting-out environment is the
 // operator's choice and exits 0 with its own reason stamped.
 func TestReview204TypedOptOutIsNotOverriddenByTheEnvironment(t *testing.T) {

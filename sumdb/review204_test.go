@@ -98,6 +98,37 @@ func TestReview204GoEnvIsNotBoundedByCtx(t *testing.T) {
 	}
 }
 
+func TestReview204GoEnvTimeoutSaysSo(t *testing.T) {
+	slow := filepath.Join(t.TempDir(), "go")
+	if err := os.WriteFile(slow, []byte("#!/bin/sh\nexec sleep 4\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old, oldT := goCmd, goEnvTimeout
+	goCmd, goEnvTimeout = slow, 200*time.Millisecond
+	defer func() { goCmd, goEnvTimeout = old, oldT }()
+	if _, err := readGoEnv(); err == nil || !strings.Contains(err.Error(), "cut after") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestReview204PreflightUnreadEnvironmentIsNotAPass(t *testing.T) {
+	rig(t, cfgOK())
+	goEnv = func() (config, error) { return config{}, os.ErrPermission }
+	r := Preflight(rigCtx, []module.Version{{Path: "github.com/o/r", Version: "v1.0.0"}})
+	if r.Status != StatusUnread || !strings.Contains(r.Message, "cannot read the go environment") {
+		t.Fatalf("%s %q", r.Status, r.Message)
+	}
+}
+
+func TestReview204NoDurableDirectoryIsUnread(t *testing.T) {
+	rig(t, cfgOK(), verifiedOut(mod+"@v1.0.0"))
+	cacheDir = func() (string, error) { return "", os.ErrNotExist }
+	code, _, msg := drive(mod + "@v1.0.0")
+	if code != int(StatusUnread) || !strings.Contains(msg, "no durable directory") {
+		t.Fatalf("code %d msg %q", code, msg)
+	}
+}
+
 // Review #204 finding: the exported Wait does not validate its modules; a
 // Path starting with '-' reaches the go argv as a flag.
 func TestReview204WaitDoesNotValidateModules(t *testing.T) {
