@@ -388,9 +388,9 @@ func TestAnInvisibleReasonIsRefused(t *testing.T) {
 func TestTheStampKeepsTheReasonInertInACodeSpan(t *testing.T) {
 	for reason, want := range map[string]string{
 		"@everyone fixes other/repo#5 <!-- x -->": "` @everyone fixes other/repo#5 <!-- x --> `",
-		"a ` b":                                   "`` a ` b ``",
-		"a `` b ` c":                              "``` a `` b ` c ```",
-		"`":                                       "`` ` ``",
+		"a ` b":      "`` a ` b ``",
+		"a `` b ` c": "``` a `` b ` c ```",
+		"`":          "`` ` ``",
 	} {
 		if s := Stamp("Merged", reason); s != "Merged WITHOUT review evidence (--no-review): "+want {
 			t.Errorf("Stamp(%q) = %q", reason, s)
