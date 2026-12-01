@@ -32,7 +32,11 @@
 //     BLOCK anywhere in the body refuses (blocking wins), and so does a review
 //     whose state is not APPROVED or COMMENTED (a PENDING review is visible to
 //     its author only; CHANGES_REQUESTED and DISMISSED are not evidence);
-//  3. its author is not the author of the head commit (fleettools#398). An AI
+//  3. its author is not the opener of the pull request (REQUIRED: an empty
+//     opener refuses, fail closed) and not the author or committer of ANY
+//     commit of it (pulls/N/commits, paginated, bounded); a null login counts as
+//     not independent. Markdown markers before `Verdict:` are stripped, HTML
+//     comments and indented code are ignored (fleettools#398). An AI
 //     reviewer agent often posts under the SAME GitHub account as the author,
 //     and then independence cannot be shown. That case, or a head commit whose
 //     author has no GitHub account, is not a pass: with a body carrying the line
