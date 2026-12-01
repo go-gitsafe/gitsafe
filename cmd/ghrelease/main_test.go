@@ -76,6 +76,10 @@ func install(t *testing.T, s *stub) {
 			}
 			return reply(http.StatusOK, `{"commit":{"message":"x"}}`), nil
 		}
+		// The stamp of a waiver on an already merged pull request (review gate).
+		if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/repos/o/r/issues/") && strings.HasSuffix(req.URL.Path, "/comments") {
+			return reply(http.StatusCreated, `{}`), nil
+		}
 		return reply(http.StatusNotFound, "{}"), nil
 	}
 	runMerge = func(string, int, []string, io.Writer, io.Writer) error { s.ran++; return s.merged }

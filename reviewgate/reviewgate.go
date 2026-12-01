@@ -24,17 +24,24 @@
 //  1. its body holds the pull request's FULL 40-hex head SHA, read from the API
 //     by the caller and never retyped (a review of another commit proves
 //     nothing about this one; an abbreviation is refused);
-//  2. its body holds a verdict word, upper case, as a whole word: MERGE,
-//     MERGE-OK, SOUND or APPROVE. DEFECT or BLOCK anywhere in the body, or a
-//     review state of CHANGES_REQUESTED or DISMISSED, refuses, and a body that
-//     holds both a blocking and an approving word is refused (blocking wins);
-//  3. its author is not the author of the head commit, OR its body carries the
-//     line `Reviewed-by: <N> agent(s), <model(s)>`. The second branch exists
-//     because the reviews of this fleet are written by AI reviewer agents that
-//     post under the SAME GitHub account as the author. It is an ATTESTATION,
-//     not a proof of identity: anybody can type that line. What the gate buys
-//     is that the author must write it, in public, with the commit named, and
-//     that a missing review cannot be mistaken for a passed one.
+//  2. its body holds a STRUCTURED verdict line, exactly `Verdict: MERGE`,
+//     `Verdict: MERGE-OK`, `Verdict: SOUND` or `Verdict: APPROVE` (upper case,
+//     nothing else on the line). Free prose is never parsed for a verdict: "do
+//     not MERGE", "not SOUND" and "2 DEFECTS, MERGE after fixes" all hold an
+//     approving word. A `Verdict:` line with any other word refuses, DEFECT or
+//     BLOCK anywhere in the body refuses (blocking wins), and so does a review
+//     whose state is not APPROVED or COMMENTED (a PENDING review is visible to
+//     its author only; CHANGES_REQUESTED and DISMISSED are not evidence);
+//  3. its author is not the author of the head commit (fleettools#398). An AI
+//     reviewer agent often posts under the SAME GitHub account as the author,
+//     and then independence cannot be shown. That case, or a head commit whose
+//     author has no GitHub account, is not a pass: with a body carrying the line
+//     `Reviewed-by: <N> agent(s), <model(s)>` it is a WAIVER (Result.Unverified),
+//     and the caller stamps it in public as "WITHOUT independent review"; without
+//     that line it is refused. The line is an ATTESTATION, not a proof of
+//     identity: anybody can type it. What the gate buys is that the lack of an
+//     independent reviewer is written in public, with the commit named, and that
+//     it can never be mistaken for a passed review.
 //
 // An unreadable review is UNREAD, never a pass: it has its own exit status
 // (ExitUnread), because a 404 or a rate limit is not a verdict.
@@ -60,6 +67,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/go-gitsafe/gitsafe/waiver"
 )
@@ -87,14 +95,33 @@ func IsUnread(err error) bool {
 type Result struct {
 	URL, Reviewer, HeadAuthor, Word string
 	Attested                        bool
+	// Unverified: independence from the head author could not be shown, and a
+	// Reviewed-by line stands in for it. The caller must stamp it (StampUnverified).
+	Unverified bool
 }
 
 func (r Result) String() string {
 	who := "by " + r.Reviewer + ", not the head author " + r.HeadAuthor
-	if r.Attested {
-		who = "attested by " + r.Reviewer + " (a Reviewed-by line; an attestation, not identity proof)"
+	if r.Unverified {
+		who = "NOT independent (reviewer " + shown(r.Reviewer) + ", head author " + shown(r.HeadAuthor) +
+			"): a Reviewed-by line, an attestation and not identity proof"
 	}
 	return fmt.Sprintf("review %s: %s, verdict %s", r.URL, who, r.Word)
+}
+
+func shown(login string) string {
+	if login == "" {
+		return "unknown"
+	}
+	return login
+}
+
+// StampUnverified is the public record of a review whose independence could not
+// be shown, for a pass with Unverified set. verb is "Merged" or "Tagged".
+func StampUnverified(verb string, r Result) string {
+	return fmt.Sprintf("%s WITHOUT independent review: the review %s is by %s and the head commit's author is %s, "+
+		"so a different reviewer cannot be shown; it carries a Reviewed-by line (an attestation, not identity proof)",
+		verb, r.URL, shown(r.Reviewer), shown(r.HeadAuthor))
 }
 
 var (
@@ -104,25 +131,52 @@ var (
 	attestation = regexp.MustCompile(`(?mi)^[ \t]*Reviewed-by:[ \t]*[1-9][0-9]*[ \t]+agents?(?:\(s\))?[ \t]*,[ \t]*\S`)
 )
 
-// Waiver validates a --no-review reason and returns it on one line.
+// Waiver validates a --no-review reason and returns it on one line. A reason
+// holding a control or an invisible format character (zero-width space, bidi
+// override...) is refused: it would read as empty or as something else.
 func Waiver(reason string) (string, error) {
 	one := strings.Join(strings.Fields(reason), " ")
 	if one == "" {
 		return "", errors.New("--no-review needs a reason; there is no default and an empty one is refused")
 	}
+	for _, r := range one {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return "", fmt.Errorf("--no-review: the reason holds the invisible character %U; write it in plain text", r)
+		}
+	}
 	return one, nil
 }
 
-// Stamp is the public record of a waiver. verb is "Merged" or "Released".
+// Stamp is the public record of a waiver. verb is "Merged" or "Tagged". The
+// reason is typed by a person and lands in a public comment or release notes, so
+// it goes in a code span: an @mention, an issue reference or an HTML comment in
+// it stays inert text.
 func Stamp(verb, reason string) string {
-	return fmt.Sprintf("%s WITHOUT review evidence (--no-review): %s", verb, reason)
+	return fmt.Sprintf("%s WITHOUT review evidence (--no-review): %s", verb, codeSpan(reason))
+}
+
+// codeSpan wraps s in a Markdown code span whose fence is longer than any run of
+// backticks inside it.
+func codeSpan(s string) string {
+	longest, run := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	return fence + " " + s + " " + fence
 }
 
 // Missing is the refusal for a command line with neither flag.
 func Missing(tool string) string {
 	return "no review evidence: pass --review <URL of a review or comment on this pull request that names " +
-		"its full 40-character head SHA and a verdict (MERGE, MERGE-OK, SOUND, APPROVE), written by someone other " +
-		"than the head commit's author or carrying a `Reviewed-by: <N> agent(s), <model(s)>` line>, " +
+		"its full 40-character head SHA and holds a line `Verdict: MERGE|MERGE-OK|SOUND|APPROVE`, written by someone other " +
+		"than the head commit's author (an AI review under the author's account adds a `Reviewed-by: <N> agent(s), <model(s)>` " +
+		"line and is stamped WITHOUT independent review)>, " +
 		"or --no-review \"<why>\" (stamped in public); " + tool + " fails closed"
 }
 
@@ -195,9 +249,13 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw string)
 		(it.PullURL != "" && !strings.HasSuffix(it.PullURL, fmt.Sprintf("/pulls/%d", number))) {
 		return Result{}, fmt.Errorf("review %s is not on %s#%d", raw, repo, number)
 	}
-	switch it.State {
-	case "CHANGES_REQUESTED", "DISMISSED":
-		return Result{}, fmt.Errorf("review %s has the state %s: a blocking review is not evidence", raw, it.State)
+	// A PENDING review is visible to its author only; CHANGES_REQUESTED and
+	// DISMISSED are not approvals. Comments carry no state; a review must.
+	switch {
+	case it.State == "APPROVED", it.State == "COMMENTED":
+	case it.State == "" && r.kind != "review":
+	default:
+		return Result{}, fmt.Errorf("review %s has the state %q: only an APPROVED or COMMENTED review, public and submitted, is evidence", raw, it.State)
 	}
 	if err := sha(it.Body, headSHA); err != nil {
 		return Result{}, fmt.Errorf("review %s: %w", raw, err)
@@ -207,15 +265,18 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw string)
 		return Result{}, fmt.Errorf("review %s: %w", raw, err)
 	}
 	res := Result{URL: raw, Reviewer: it.User.Login, HeadAuthor: commit.Author.Login, Word: word}
+	independent := commit.Author.Login != "" && it.User.Login != "" && !strings.EqualFold(it.User.Login, commit.Author.Login)
 	switch {
+	case independent:
 	case attestation.MatchString(it.Body):
-		res.Attested = true
-	case commit.Author.Login == "":
-		return Result{}, fmt.Errorf("review %s: the head commit's author has no GitHub account, so \"not the author\" cannot be shown; "+
-			"add a `Reviewed-by: <N> agent(s), <model(s)>` line", raw)
-	case strings.EqualFold(it.User.Login, commit.Author.Login):
+		res.Attested, res.Unverified = true, true
+	case commit.Author.Login == "" || it.User.Login == "":
+		return Result{}, fmt.Errorf("review %s: the head commit's author or the reviewer has no GitHub account, so \"not the author\" cannot be shown; "+
+			"add a `Reviewed-by: <N> agent(s), <model(s)>` line (it is then stamped WITHOUT independent review)", raw)
+	default:
 		return Result{}, fmt.Errorf("review %s is written by %s, the author of the head commit: a self-review is not evidence "+
-			"(an AI reviewer posting under the author's account adds a `Reviewed-by: <N> agent(s), <model(s)>` line)", raw, it.User.Login)
+			"(an AI reviewer posting under the author's account adds a `Reviewed-by: <N> agent(s), <model(s)>` line, "+
+			"and the merge is then stamped WITHOUT independent review)", raw, it.User.Login)
 	}
 	return res, nil
 }
@@ -237,21 +298,33 @@ func sha(body, head string) error {
 	return fmt.Errorf("it does not hold the full head SHA %s (a review of another commit proves nothing about this one)", head)
 }
 
-// verdict returns the approving word, or refuses.
+// verdict returns the approving word of the structured `Verdict: WORD` line, or
+// refuses. Prose is never read for a verdict: it holds approving words inside
+// negations ("do not MERGE") and plurals ("2 DEFECTS, MERGE after fixes").
 func verdict(body string) (string, error) {
-	var word string
 	for _, t := range strings.FieldsFunc(body, func(r rune) bool {
 		return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-')
 	}) {
-		switch {
-		case blocking[t]:
-			return "", fmt.Errorf("its verdict is %s", t)
-		case approving[t] && word == "":
-			word = t
+		if blocking[t] {
+			return "", fmt.Errorf("its body holds %s", t)
+		}
+	}
+	var word string
+	for _, line := range strings.Split(body, "\n") {
+		rest, ok := strings.CutPrefix(strings.Trim(line, " \t\r"), "Verdict:")
+		if !ok {
+			continue
+		}
+		rest = strings.Trim(rest, " \t")
+		if !approving[rest] {
+			return "", fmt.Errorf("its verdict line %q is not one of MERGE, MERGE-OK, SOUND, APPROVE", "Verdict:"+rest)
+		}
+		if word == "" {
+			word = rest
 		}
 	}
 	if word == "" {
-		return "", errors.New("it holds no verdict word (MERGE, MERGE-OK, SOUND or APPROVE, upper case)")
+		return "", errors.New("it holds no line `Verdict: MERGE|MERGE-OK|SOUND|APPROVE` (upper case, alone on its line)")
 	}
 	return word, nil
 }

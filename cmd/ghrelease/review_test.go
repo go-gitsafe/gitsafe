@@ -40,6 +40,9 @@ type reviewGitHub struct {
 	reviewCode         int // 0: 200
 	headCode           int // 0: 200
 	notes              []string
+	comments           []string // bodies posted on the pull request
+	commentCode        int      // 0: 201
+	releaseCode        int      // 0: 201
 	tagged, releaseReq bool
 	asked              []string
 }
@@ -85,6 +88,21 @@ func (g *reviewGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s, _ := in["body"].(string)
 		g.notes = append(g.notes, s)
 		g.releaseReq = in["generate_release_notes"] == true
+		if g.releaseCode != 0 {
+			w.WriteHeader(g.releaseCode)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{}`)
+	case "POST /repos/o/r/issues/3/comments":
+		b, _ := io.ReadAll(r.Body)
+		var in map[string]string
+		_ = json.Unmarshal(b, &in)
+		g.comments = append(g.comments, in["body"])
+		if g.commentCode != 0 {
+			w.WriteHeader(g.commentCode)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprint(w, `{}`)
 	default:
@@ -122,20 +140,55 @@ func reviewScenario(t *testing.T, g *reviewGitHub, merge func(flags []string) er
 }
 
 func TestAMergedPullRequestWithAGoodReviewIsTagged(t *testing.T) {
-	g := &reviewGitHub{reviewer: "bob", body: "SOUND " + reviewHead}
+	g := &reviewGitHub{reviewer: "bob", body: "Verdict: SOUND\n" + reviewHead}
 	code, out, errs := reviewScenario(t, g, nil, "--review", reviewLink)
 	if code != 0 || !g.tagged || !strings.Contains(out, "by bob, not the head author alice") {
 		t.Fatalf("exit %d tagged %v\n%s%s", code, g.tagged, out, errs)
 	}
-	if !g.releaseReq || g.notes[0] != "" {
-		t.Errorf("a reviewed release carries no stamp: %q", g.notes)
+	if !g.releaseReq || g.notes[0] != "" || len(g.comments) != 0 {
+		t.Errorf("a reviewed release carries no stamp: %q %q", g.notes, g.comments)
+	}
+}
+
+// The reviewer is the head author's own account (an AI reviewer under it): the
+// release is stamped WITHOUT independent review, in the notes AND on the pull
+// request, and it is never a silent pass.
+func TestASelfAttestedReviewIsStampedWithoutIndependence(t *testing.T) {
+	g := &reviewGitHub{reviewer: "alice", body: "Verdict: SOUND\n" + reviewHead + "\nReviewed-by: 1 agent, claude-opus-4"}
+	code, _, errs := reviewScenario(t, g, nil, "--review", reviewLink)
+	if code != 0 || !g.tagged || len(g.notes) != 1 || len(g.comments) != 1 {
+		t.Fatalf("exit %d tagged %v notes %q comments %q: %s", code, g.tagged, g.notes, g.comments, errs)
+	}
+	for _, s := range []string{g.notes[0], g.comments[0]} {
+		if !strings.HasPrefix(s, "Tagged WITHOUT independent review") || !strings.HasSuffix(s, "(merge of o/r#3)") {
+			t.Errorf("stamp %q", s)
+		}
+	}
+}
+
+// A waiver is on the pull request too, so -release-only, which republishes with no
+// stamp, cannot lose it when the release call failed.
+func TestTheWaiverSurvivesAFailedRelease(t *testing.T) {
+	g := &reviewGitHub{releaseCode: http.StatusUnprocessableEntity}
+	code, _, _ := reviewScenario(t, g, nil, "--no-review", "docs only")
+	if code != 1 || !g.tagged || len(g.comments) != 1 ||
+		g.comments[0] != "Tagged WITHOUT review evidence (--no-review): ` docs only ` (merge of o/r#3)" {
+		t.Errorf("exit %d tagged %v comments %q", code, g.tagged, g.comments)
+	}
+}
+
+func TestAWaiverThatCannotBeStampedTagsNothing(t *testing.T) {
+	g := &reviewGitHub{commentCode: http.StatusForbidden}
+	code, _, errs := reviewScenario(t, g, nil, "--no-review", "docs only")
+	if code != 1 || g.tagged || !strings.Contains(errs, "could not be posted") || !strings.Contains(errs, "nothing was tagged") {
+		t.Errorf("exit %d tagged %v: %s", code, g.tagged, errs)
 	}
 }
 
 func TestAMergedPullRequestWithABadReviewIsNotTagged(t *testing.T) {
-	g := &reviewGitHub{reviewer: "bob", body: "BLOCK " + reviewHead}
+	g := &reviewGitHub{reviewer: "bob", body: "Verdict: SOUND\nBLOCK " + reviewHead}
 	code, _, errs := reviewScenario(t, g, nil, "--review", reviewLink)
-	if code != 1 || g.tagged || !strings.Contains(errs, "its verdict is BLOCK") || !strings.Contains(errs, "nothing was tagged") {
+	if code != 1 || g.tagged || !strings.Contains(errs, "its body holds BLOCK") || !strings.Contains(errs, "nothing was tagged") {
 		t.Errorf("exit %d tagged %v: %s", code, g.tagged, errs)
 	}
 }
@@ -150,7 +203,7 @@ func TestAnUnreadableReviewIsStatusFiveAndNothingIsTagged(t *testing.T) {
 
 func TestAnUnreadableHeadIsStatusFive(t *testing.T) {
 	// mergeState reads the same pull request first, so only the second read fails
-	g := &reviewGitHub{reviewer: "bob", body: "SOUND " + reviewHead}
+	g := &reviewGitHub{reviewer: "bob", body: "Verdict: SOUND\n" + reviewHead}
 	var n int
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/repos/o/r/pulls/3" {
@@ -184,7 +237,7 @@ func TestTheWaiverIsStampedInTheReleaseNotes(t *testing.T) {
 	if code != 0 || !g.tagged || len(g.notes) != 1 {
 		t.Fatalf("exit %d tagged %v: %s", code, g.tagged, errs)
 	}
-	if want := "Tagged WITHOUT review evidence (--no-review): docs only, a typo (merge of o/r#3)"; g.notes[0] != want || !g.releaseReq {
+	if want := "Tagged WITHOUT review evidence (--no-review): ` docs only, a typo ` (merge of o/r#3)"; g.notes[0] != want || !g.releaseReq {
 		t.Errorf("notes %q (generated %v), want %q beside the generated notes", g.notes[0], g.releaseReq, want)
 	}
 }
@@ -196,7 +249,7 @@ func TestTheWaiverOpensTheCallersNotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, errs := reviewScenario(t, g, nil, "--no-review", "why", "--notes-file", notes)
-	if code != 0 || len(g.notes) != 1 || !strings.HasPrefix(g.notes[0], "Tagged WITHOUT review evidence (--no-review): why") ||
+	if code != 0 || len(g.notes) != 1 || !strings.HasPrefix(g.notes[0], "Tagged WITHOUT review evidence (--no-review): ` why `") ||
 		!strings.HasSuffix(g.notes[0], "\n\nhand written") || g.releaseReq {
 		t.Errorf("exit %d notes %q: %s", code, g.notes, errs)
 	}

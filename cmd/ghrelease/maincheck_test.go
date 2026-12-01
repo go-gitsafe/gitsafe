@@ -60,6 +60,9 @@ func (g *fakeMain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.polls++
 		runs := g.script[i]
 		fmt.Fprintf(w, `{"total_count":%d,"workflow_runs":[%s]}`, len(runs), strings.Join(runs, ","))
+	case "POST /repos/o/r/issues/3/comments":
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{}`)
 	case "POST /repos/o/r/git/refs":
 		g.tagged = append(g.tagged, r.URL.Path)
 		w.WriteHeader(http.StatusCreated)

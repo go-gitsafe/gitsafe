@@ -85,6 +85,8 @@ func (f *fakeGitHub) do(req *http.Request) (*http.Response, error) {
 		return resp(200, map[string]any{"merged": true, "merge_commit_sha": "cafebabe0000"})
 	case req.Method == "POST" && strings.HasSuffix(p, "/git/refs"):
 		return resp(201, map[string]any{})
+	case req.Method == "POST" && strings.HasSuffix(p, "/comments"):
+		return resp(201, map[string]any{})
 	}
 	return resp(404, map[string]any{})
 }

@@ -66,6 +66,9 @@ func (g *budgetGH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /repos/o/r/actions/runs":
 		g.pollsServed++
 		fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[%s]}`, run1("ci", "completed", "success"))
+	case "POST /repos/o/r/issues/3/comments":
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{}`)
 	case "POST /repos/o/r/git/refs":
 		g.tagged++
 		w.WriteHeader(http.StatusCreated)

@@ -160,9 +160,11 @@ func RootCmd() *cobra.Command {
 		"The reason is printed. There is no default and an empty reason is refused")
 	f.StringVar(&o.review, "review", "", "REVIEW EVIDENCE, required unless --no-review is given (the default fails closed): the URL of a review or comment on THIS pull request "+
 		"(https://github.com/OWNER/REPO/pull/N#pullrequestreview-ID, #issuecomment-ID or #discussion_rID). Its body must hold the pull request's FULL 40-character head SHA "+
-		"(as GitHub reports it, never retyped) and a verdict word in upper case: MERGE, MERGE-OK, SOUND or APPROVE; DEFECT or BLOCK anywhere refuses. "+
-		"Its author must differ from the author of the head commit, OR its body must carry the line `Reviewed-by: <N> agent(s), <model(s)>` "+
-		"(AI reviewers post under the author's own account): an ATTESTATION, not proof of identity. "+
+		"(as GitHub reports it, never retyped) and a line `Verdict: MERGE`, `Verdict: MERGE-OK`, `Verdict: SOUND` or `Verdict: APPROVE` (upper case, alone on its line; prose is never read for a verdict); "+
+		"DEFECT or BLOCK anywhere refuses, and so does a review that is not APPROVED or COMMENTED (a PENDING one is private). "+
+		"Its author must differ from the author of the head commit. If they are the same account (AI reviewers post under the author's), a `Reviewed-by: <N> agent(s), <model(s)>` line "+
+		"turns the refusal into a WAIVER stamped on the pull request as merged WITHOUT independent review: an ATTESTATION, not proof of identity. "+
+		"The merge is bound to the reviewed head: the request carries its SHA and the merge is refused if the head moved. "+
 		"A review that cannot be read is UNREAD: refused, exit status 5, never a pass")
 	f.StringVar(&o.noReview, "no-review", "", "merge without review evidence; the reason is posted as a comment on the pull request. "+
 		"There is no default, an empty reason is refused, and it cannot be combined with --review")
@@ -240,17 +242,13 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "ghmerge: %v\n", err)
 		return 1
 	}
-	if pr.Merged {
-		fmt.Fprintf(stdout, "%s#%d is already merged\n", repo, number)
-		return 0
-	}
-	if pr.State != "open" {
-		fmt.Fprintf(stderr, "ghmerge: %s#%d is %s\n", repo, number, pr.State)
-		return 1
-	}
-	// ⛔ THE REVIEW GATE, read-only and before anything is written: the review
-	// must name THIS head commit, so it is judged against the SHA GitHub reports
-	// now. An unreadable review is not a verdict: exit status 5, never a pass.
+	// ⛔ THE REVIEW GATE, read-only and before anything is written -- and before
+	// "already merged", which would otherwise answer 0 to a call whose review was
+	// never read: the review must name THIS head commit, so it is judged against
+	// the SHA GitHub reports now. An unreadable review is not a verdict: exit
+	// status 5, never a pass.
+	reviewed := pr.Head.SHA // the one commit the merge below may merge
+	unverified := ""
 	if o.reviewSet {
 		res, err := reviewgate.Check(func(u string, into any) error { return get(token, u, into) },
 			apiBase, repo, number, pr.Head.SHA, o.review)
@@ -263,6 +261,17 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stdout, "%s#%d: %s\n", repo, number, res)
+		if res.Unverified {
+			unverified = reviewgate.StampUnverified("Merged", res)
+		}
+	}
+	if pr.Merged {
+		fmt.Fprintf(stdout, "%s#%d is already merged\n", repo, number)
+		return 0
+	}
+	if pr.State != "open" {
+		fmt.Fprintf(stderr, "ghmerge: %s#%d is %s\n", repo, number, pr.State)
+		return 1
 	}
 	// ⛔ THE RELEASE GATE, read-only and before anything is written. See release.go.
 	if o.noReleaseSet {
@@ -291,6 +300,13 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "ghmerge: %v\n", err)
 			return 1
 		}
+	}
+	// ⛔ The reviewed commit is the one merged: the head may have moved while
+	// GitHub was thinking, and a review of A says nothing about B.
+	if pr.Head.SHA != reviewed {
+		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — the head moved from %s to %s since it was judged; "+
+			"nothing was merged. Review the new head and run again.\n", repo, number, reviewed, pr.Head.SHA)
+		return 1
 	}
 	if pr.Mergeable == nil || pr.MergeableState == "unknown" {
 		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — GitHub has not decided "+
@@ -412,9 +428,17 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "%s#%d: review gate WAIVED (--no-review): %s; stamp posted\n", repo, number, reviewWhy)
 	}
-	mergeSHA, err := merge(token, repo, number, *squash)
+	if unverified != "" {
+		if err := comment(token, repo, number, unverified+" (head "+reviewed+")"); err != nil {
+			fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — the stamp of the review without independence could not be posted: %v\n", repo, number, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%s#%d: the review is not independent of the head author; stamp posted\n", repo, number)
+	}
+	// The merge carries the reviewed SHA: GitHub itself refuses (409) a head that moved.
+	mergeSHA, err := merge(token, repo, number, *squash, reviewed)
 	if err != nil {
-		if len(waived) > 0 || o.noReviewSet {
+		if len(waived) > 0 || o.noReviewSet || unverified != "" {
 			// The stamp above says "Merged"; correct the record if it did not.
 			_ = comment(token, repo, number, "The merge stamped above did NOT happen: "+err.Error())
 		}
@@ -932,21 +956,23 @@ func getOnce(token, url string, into any) error {
 
 // merge merges and returns the merge commit's SHA, as GitHub answers it ("" if
 // the answer carried none).
-func merge(token, repo string, number int, squash bool) (sha string, err error) {
+func merge(token, repo string, number int, squash bool, head string) (sha string, err error) {
 	err = retrying(func() error {
 		var e error
-		sha, e = mergeOnce(token, repo, number, squash)
+		sha, e = mergeOnce(token, repo, number, squash, head)
 		return e
 	})
 	return sha, err
 }
 
-func mergeOnce(token, repo string, number int, squash bool) (string, error) {
+// mergeOnce sends the merge. head is the commit that was judged: it goes in the
+// request as "sha", so GitHub refuses a head that moved since.
+func mergeOnce(token, repo string, number int, squash bool, head string) (string, error) {
 	method := "merge"
 	if squash {
 		method = "squash"
 	}
-	body, _ := json.Marshal(map[string]string{"merge_method": method})
+	body, _ := json.Marshal(map[string]string{"merge_method": method, "sha": head})
 	req, err := http.NewRequest(http.MethodPut,
 		fmt.Sprintf("%s/repos/%s/pulls/%d/merge", apiBase, repo, number), bytes.NewReader(body))
 	if err != nil {
