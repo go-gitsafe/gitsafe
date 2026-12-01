@@ -83,6 +83,10 @@ func fakeGo() {
 
 const mod = "example.com/Mod"
 
+// rigCtx is the context of every drive: rig cancels it when the fake clock
+// proves the loop under test has outlived every bound.
+var rigCtx = context.Background()
+
 var t0 = time.Date(2026, 11, 29, 21, 0, 0, 0, time.UTC)
 
 // verified, absent and the other canned stdout of `go mod download -json`.
@@ -112,9 +116,14 @@ func rig(t *testing.T, cfg config, steps ...step) (*time.Duration, func() []call
 	t.Helper()
 	clock := t0
 	var total time.Duration
+	oldCtx := rigCtx
+	var stop context.CancelFunc
+	rigCtx, stop = context.WithCancel(context.Background())
 	oldNow, oldSleep, oldEnv, oldJit, oldCmd, oldCache := now, sleep, goEnv, jitter, goCmd, cacheDir
 	oldGoTimeout, oldKill := goTimeout, killMargin
 	t.Cleanup(func() {
+		stop()
+		rigCtx = oldCtx
 		now, sleep, goEnv, jitter, goCmd, cacheDir = oldNow, oldSleep, oldEnv, oldJit, oldCmd, oldCache
 		goTimeout, killMargin = oldGoTimeout, oldKill
 	})
@@ -129,7 +138,12 @@ func rig(t *testing.T, cfg config, steps ...step) (*time.Duration, func() []call
 		// must fail at once, as an assertion, rather than run to the suite's
 		// timeout (the drive is on the test goroutine, so Fatalf unwinds it).
 		if total > 30*time.Hour || sleeps > 150 || d < 0 {
-			t.Fatalf("sumwait slept past every bound: %d sleeps, %s, last %s", sleeps, total, d)
+			// Not Fatalf: here it would end only wait's goroutine and hang the
+				// wait. The run's context ends instead, so drive returns an
+				// "interrupted" answer that the test's own assertions refuse.
+				t.Errorf("sumwait slept past every bound: %d sleeps, %s, last %s", sleeps, total, d)
+				stop()
+				return
 		}
 	}
 	goEnv = func() (config, error) { return cfg, nil }
@@ -205,7 +219,7 @@ func drive(args ...string) (int, string, string) {
 	}
 	var out bytes.Buffer
 	o.Out = &out
-	r := Wait(context.Background(), mods, o)
+	r := Wait(rigCtx, mods, o)
 	return int(r.Status), out.String(), r.Message
 }
 
@@ -688,7 +702,7 @@ func realClock(t *testing.T) {
 	now = time.Now
 	sleep = func(d time.Duration) {
 		if sleeps++; d < 0 || sleeps > 100 {
-			t.Fatalf("sumwait slept past every bound: %d sleeps, last %s", sleeps, d)
+			panic(fmt.Sprintf("sumwait slept past every bound: %d sleeps, last %s", sleeps, d))
 		}
 		time.Sleep(d)
 	}
@@ -785,7 +799,7 @@ func drive0(t *testing.T, timeout, interval time.Duration, args ...string) (int,
 		mods = append(mods, m)
 	}
 	var o bytes.Buffer
-	r := wait(context.Background(), &o, mods, timeout, interval, "")
+	r := wait(rigCtx, &o, mods, timeout, interval, "")
 	return int(r.Status), o.String(), r.Message
 }
 
