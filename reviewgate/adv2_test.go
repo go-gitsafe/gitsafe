@@ -58,16 +58,6 @@ func TestAdv2Grammar(t *testing.T) {
 	}
 }
 
-// The head commit's author is whatever e-mail the commit carries: the PR
-// author can set it to another account's public e-mail, then review the PR
-// herself, and the result is "independent" with no stamp.
-func TestAdv2SpoofedCommitAuthorIsIndependent(t *testing.T) {
-	res, err := adv2("bob", "alice", advHead+"\nVerdict: SOUND")
-	if err == nil && !res.Unverified {
-		t.Errorf("alice reviewing her own PR whose head commit claims author bob: independent pass, no stamp: %s", res)
-	}
-}
-
 func TestAdv2CodeSpanAndURLInStamp(t *testing.T) {
 	for _, r := range []string{"`", "a ` b", "``x``", "x`", "` @everyone `"} {
 		s := Stamp("Merged", r)

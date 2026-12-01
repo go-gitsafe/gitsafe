@@ -84,6 +84,25 @@ func TestEveryCommitOfThePullRequestIsComparedWithTheReviewer(t *testing.T) {
 	}
 }
 
+// All fleet sessions push and comment as ONE account: an AI review then has the
+// author's login. With the attestation that is a stamped pass worded neutrally,
+// never a refusal that pushes people to --no-review.
+func TestAnAIReviewByTheSameAccountIsAStampedPass(t *testing.T) {
+	body := "Verdict: SOUND\n" + head + "\nReviewed-by: 1 agent, opus"
+	pages := func(int) ([]any, error) { return []any{commit("alice", "alice")}, nil }
+	res, err := checkPR("alice", body, pages)
+	if err != nil || !res.Unverified || !res.Attested {
+		t.Fatalf("res %+v err %v: want a stamped pass", res, err)
+	}
+	stamp := StampUnverified("Merged", res)
+	if !strings.Contains(stamp, "review by the same account as the author (AI review attestation)") {
+		t.Errorf("stamp = %q", stamp)
+	}
+	if strings.Contains(stamp, "refus") {
+		t.Errorf("stamp reads as a refusal: %q", stamp)
+	}
+}
+
 func TestTheCommitListIsPaginatedAndBounded(t *testing.T) {
 	good := "Verdict: SOUND\n" + head
 	full := make([]any, commitPage)

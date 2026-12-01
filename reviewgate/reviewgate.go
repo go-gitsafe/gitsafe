@@ -133,6 +133,12 @@ func StampUnverified(verb string, r Result) string {
 	if r.Opener != "" {
 		who += " and the pull request was opened by " + r.Opener
 	}
+	for _, l := range []string{r.HeadAuthor, r.Committer, r.Opener} {
+		if l != "" && strings.EqualFold(l, r.Reviewer) {
+			return fmt.Sprintf("%s WITHOUT independent review: review by the same account as the author (AI review attestation): the review %s is by %s and %s; "+
+				"it carries a Reviewed-by line (an attestation, not identity proof)", verb, r.URL, shown(r.Reviewer), who)
+		}
+	}
 	return fmt.Sprintf("%s WITHOUT independent review: the review %s is by %s and %s, "+
 		"so a different reviewer cannot be shown; it carries a Reviewed-by line (an attestation, not identity proof)",
 		verb, r.URL, shown(r.Reviewer), who)

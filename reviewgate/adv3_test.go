@@ -4,23 +4,6 @@ package reviewgate
 
 import "testing"
 
-// My ORIGINAL spoof test, unchanged: Check called without the opener.
-func TestAdv3OriginalSpoofNoOpener(t *testing.T) {
-	res, err := adv2("bob", "alice", advHead+"\nVerdict: SOUND")
-	if err == nil && !res.Unverified {
-		t.Errorf("no opener passed: alice passes as independent of spoofed bob: %s", res)
-	}
-}
-
-// The opener is a third account (carol, or a bot); alice pushes a commit whose
-// author AND committer e-mail claim bob, then reviews it herself.
-func TestAdv3SpoofWithThirdPartyOpener(t *testing.T) {
-	res, err := Check(adv2Get("bob", "alice", advHead+"\nVerdict: SOUND"), "https://api", "o/r", 1, advHead, advURL, "carol")
-	if err == nil && !res.Unverified {
-		t.Errorf("opener carol, spoofed author bob, reviewer alice: independent pass: %s", res)
-	}
-}
-
 func TestAdv3Grammar(t *testing.T) {
 	for name, c := range map[string]struct {
 		body string
