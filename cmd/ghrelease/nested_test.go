@@ -39,7 +39,7 @@ func nestedRun(t *testing.T, tag string, files map[string]string, tags map[strin
 	}
 	install(t, s)
 	var out, errb bytes.Buffer
-	full := append([]string{"-token-file", withToken(t, "t"), "-no-backfill"}, args...)
+	full := append([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-no-backfill"}, args...)
 	code := run(append(full, "o/r", "3", tag), &out, &errb)
 	return code, s, out.String(), errb.String()
 }
@@ -116,7 +116,7 @@ func TestNestedGoModReadFailureIsNotAnAbsence(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "-no-backfill", "o/r", "3", "media/v0.2.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-no-backfill", "o/r", "3", "media/v0.2.0"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
 	if tagged(s) || !strings.Contains(errb.String(), "could not read media/go.mod") || strings.Contains(errb.String(), "no go.mod at") {
@@ -132,7 +132,7 @@ func TestNestedGoModThatIsADirectoryIsAbsent(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	run([]string{"-token-file", withToken(t, "t"), "-no-backfill", "o/r", "3", "media/v0.2.0"}, &out, &errb)
+	run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-no-backfill", "o/r", "3", "media/v0.2.0"}, &out, &errb)
 	if tagged(s) || !strings.Contains(errb.String(), "no go.mod at media/go.mod") {
 		t.Errorf("tagged %v, stderr %q", tagged(s), errb.String())
 	}
@@ -228,7 +228,7 @@ func TestNestedWithNotesFileSendsNoPreviousTag(t *testing.T) {
 	_, s, _, errs := nestedRun(t, "media/v0.2.0", map[string]string{"media/go.mod": "module github.com/o/r/media\n"},
 		map[string][]string{"media/v": {"media/v0.1.0"}}, "-notes-file", p)
 	rel := s.bodies["POST /repos/o/r/releases"]
-	if !strings.Contains(rel, `"body":"my notes"`) || strings.Contains(rel, "previous_tag_name") {
+	if !strings.Contains(rel, `\n\nmy notes"`) || strings.Contains(rel, "previous_tag_name") {
 		t.Errorf("release %q (%s)", rel, errs)
 	}
 }
@@ -240,7 +240,7 @@ func TestNestedExistingTagIsNotMoved(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "media/v0.2.0"}, &out, &errb); code != 1 || s.ran != 0 ||
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "media/v0.2.0"}, &out, &errb); code != 1 || s.ran != 0 ||
 		!strings.Contains(errb.String(), "not moved") {
 		t.Errorf("exit %d, merged %d, stderr %q", code, s.ran, errb.String())
 	}
@@ -252,7 +252,7 @@ func TestNestedTagShapeIsRefusedAtTheCommandLine(t *testing.T) {
 		s := &stub{}
 		install(t, s)
 		var out, errb bytes.Buffer
-		code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", tag}, &out, &errb)
+		code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", tag}, &out, &errb)
 		if code != 2 || len(s.calls) != 0 || !strings.Contains(errb.String(), "not a version tag") {
 			t.Errorf("%q: exit %d, calls %v, stderr %q", tag, code, s.calls, errb.String())
 		}
@@ -281,7 +281,7 @@ func TestNestedDryRun(t *testing.T) {
 	}}
 	install(t, s)
 	var o, e bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "-dry-run", "o/r", "3", "media/v0.2.0"}, &o, &e); code != 0 ||
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-dry-run", "o/r", "3", "media/v0.2.0"}, &o, &e); code != 0 ||
 		!strings.Contains(e.String(), "could not read media's go.mod") {
 		t.Errorf("exit %d, stderr %q", code, e.String())
 	}
@@ -303,7 +303,7 @@ func TestNestedReleaseOnly(t *testing.T) {
 		}}
 		install(t, s)
 		var out, errb bytes.Buffer
-		args := append([]string{"-token-file", withToken(t, "t"), "-release-only", "o/r"}, c.args...)
+		args := append([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-release-only", "o/r"}, c.args...)
 		if code := run(args, &out, &errb); code != 0 {
 			t.Fatalf("%v: exit %d: %s", c.args, code, errb.String())
 		}

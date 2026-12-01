@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const issuesHelp = "Usage: ghmerge [flags]\n      --issues-waiver string   merge anyway\n"
+const issuesHelp = "Usage: ghmerge [flags]\n      --issues-waiver string   merge anyway\n      --no-review string\n"
 
 func TestIssuesWaiverIsPassedToGhmerge(t *testing.T) {
 	g := newWaiveMain()
@@ -14,7 +14,7 @@ func TestIssuesWaiverIsPassedToGhmerge(t *testing.T) {
 	if code, _, errs := waiveScenario(t, g, "--issues-waiver", "tracking issue"); code != 0 {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
-	if got := strings.Join(g.mergeFlags, "|"); got != "--issues-waiver|tracking issue" {
+	if got := strings.Join(g.mergeFlags, "|"); got != "--issues-waiver|tracking issue|--no-review|"+testWhy {
 		t.Errorf("ghmerge got %q", got)
 	}
 }

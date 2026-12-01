@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,26 @@ import (
 	"testing"
 	"time"
 )
+
+// stampServer is httptest.NewServer for a fake GitHub that is not about the
+// review gate: it accepts the public stamp of a --no-review waiver, which the
+// default test command line carries (see try), without the fake having to know
+// of it and without showing it to the fake's own record of writes. Any other
+// request goes to h unchanged. review_test.go reads the stamp back itself.
+func stampServer(h http.Handler) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/comments") {
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), "WITHOUT review evidence") {
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprint(w, `{}`)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
+		}
+		h.ServeHTTP(w, r)
+	}))
+}
 
 // green is a pull request GitHub says is mergeable.
 func green() map[string]any {
@@ -41,7 +62,7 @@ func green() map[string]any {
 func server(t *testing.T, prBody map[string]any, runs []map[string]any, sts ...map[string]any) (merged *bool, deleted *bool) {
 	t.Helper()
 	m, d := false, false
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
@@ -111,7 +132,17 @@ func withToken(t *testing.T) string {
 func try(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errb bytes.Buffer
-	code := run(append([]string{"-token-file", withToken(t)}, args...), &out, &errb)
+	// These tests are about everything but the review gate, which review_test.go
+	// owns: they waive it, in the open, unless they say something about it.
+	about := false
+	for _, a := range args {
+		about = about || strings.HasSuffix(a, "review")
+	}
+	pre := []string{"-token-file", withToken(t)}
+	if !about {
+		pre = append(pre, "--no-review", "the test is about something else")
+	}
+	code := run(append(pre, args...), &out, &errb)
 	return code, out.String(), errb.String()
 }
 
@@ -287,7 +318,7 @@ func refusing(t *testing.T, code int, only string) {
 // where GitHub names a burst limit. See ghauth.WhyRefused.
 func refusingWith(t *testing.T, code int, only, body string) {
 	t.Helper()
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if only != "" && !strings.Contains(r.URL.Path, only) {
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/commits"):
@@ -336,7 +367,7 @@ func TestWhatGitHubRefusesIsReported(t *testing.T) {
 // thing as not done when it is.
 func TestABranchLeftBehindIsNotAFailure(t *testing.T) {
 	runs := []map[string]any{{"name": "test", "status": "completed", "conclusion": "success"}}
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
@@ -376,7 +407,7 @@ func TestTheDefaultTokenIsUnderTheHome(t *testing.T) {
 	t.Cleanup(func() { userHomeDir = was })
 	userHomeDir = func() (string, error) { return "", fmt.Errorf("no home here") }
 	var out, errb bytes.Buffer
-	if code := run([]string{"go-gitsafe/gitsafe", "1"}, &out, &errb); code == 0 {
+	if code := run([]string{"--no-review", "x", "go-gitsafe/gitsafe", "1"}, &out, &errb); code == 0 {
 		t.Error("a missing home directory was accepted")
 	}
 	if !strings.Contains(errb.String(), "no home here") {
@@ -534,7 +565,7 @@ func TestNullMergeableIsWaitedOutNotMergedThrough(t *testing.T) {
 	asked := 0
 	runs := []map[string]any{{"name": "test", "status": "completed", "conclusion": "success"}}
 	merged := false
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
@@ -788,7 +819,7 @@ func TestDifferentNamesAreNotCollapsed(t *testing.T) {
 // that stops at page one merges through it.
 func TestASecondPageIsRead(t *testing.T) {
 	merged := false
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
@@ -970,7 +1001,7 @@ func TestWaitingOutARefusalGitHubSaidToWaitOut(t *testing.T) {
 				at = frozen.Add(c.soon)
 			}
 			refusals, merged := 0, false
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case isStackedList(r):
 					fmt.Fprint(w, "[]")
@@ -1051,7 +1082,7 @@ func TestWaitingOutARefusalGitHubSaidToWaitOut(t *testing.T) {
 func TestAResetAlreadyPassedStillWaitsAMinute(t *testing.T) {
 	frozen := time.Date(2026, 11, 1, 11, 0, 0, 0, time.UTC)
 	refusals := 0
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
@@ -1115,7 +1146,7 @@ func TestAHostClockAnHourOffDoesNotChangeTheWait(t *testing.T) {
 	reset := githubsClock.Add(10*time.Minute + 15*time.Second)
 
 	refusals := 0
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
@@ -1217,7 +1248,7 @@ func TestAVanishedForkIsNotDeletedFromHere(t *testing.T) {
 // removal of a branch that is still standing.
 func TestAnAbsentBranchIsNotReportedAsDeleted(t *testing.T) {
 	runs := []map[string]any{{"name": "test", "status": "completed", "conclusion": "success"}}
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
@@ -1330,7 +1361,7 @@ func TestADispensationIsNotTransferredBetweenSuites(t *testing.T) {
 // cannot use.
 func TestTheGreenPathAsksForNoWorkflowRuns(t *testing.T) {
 	asked := false
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.Contains(r.URL.Path, "/actions/runs"):
 			asked = true

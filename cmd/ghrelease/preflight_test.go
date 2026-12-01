@@ -66,6 +66,9 @@ func (g *budgetGH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /repos/o/r/actions/runs":
 		g.pollsServed++
 		fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[%s]}`, run1("ci", "completed", "success"))
+	case "POST /repos/o/r/issues/3/comments":
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{}`)
 	case "POST /repos/o/r/git/refs":
 		g.tagged++
 		w.WriteHeader(http.StatusCreated)
@@ -101,7 +104,7 @@ func budgetRun(t *testing.T, g *budgetGH, args ...string) (code int, out, errs s
 	}
 	sleep, now = clk.sleep, clk.now
 	var o, e bytes.Buffer
-	full := append([]string{"-token-file", withToken(t, "t"), "-no-backfill"}, args...)
+	full := append([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-no-backfill"}, args...)
 	full = append(full, "o/r", "3", "v1.0.0")
 	code = run(full, &o, &e)
 	return code, o.String(), e.String()

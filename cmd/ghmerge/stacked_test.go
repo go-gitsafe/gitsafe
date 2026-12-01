@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,7 +36,7 @@ func newStackFake(t *testing.T, stacked ...int) *stackFake {
 		f.base[n] = "a-branch"
 	}
 	runs := []map[string]any{{"name": "test", "status": "completed", "conclusion": "success"}}
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
 		case isStackedList(r):
@@ -213,7 +212,7 @@ func TestAnUnknownNewBaseKeepsTheBranch(t *testing.T) {
 
 func TestACanceledReadBackIsNamed(t *testing.T) {
 	// the pull request closed itself between the PATCH and the read-back
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
 			fmt.Fprint(w, `{}`)
 			return
@@ -234,7 +233,7 @@ func TestACanceledReadBackIsNamed(t *testing.T) {
 }
 
 func TestRetargetReadBackFailure(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
 			fmt.Fprint(w, `{}`)
 			return
@@ -257,7 +256,7 @@ func TestStackedRetargetThroughCobra(t *testing.T) {
 	c := RootCmd()
 	c.SetOut(&out)
 	c.SetErr(&errb)
-	c.SetArgs([]string{"--token-file", withToken(t), "go-gitsafe/gitsafe", "1"})
+	c.SetArgs([]string{"--token-file", withToken(t), "--no-review", "stacked test", "go-gitsafe/gitsafe", "1"})
 	if err := c.Execute(); err != nil {
 		t.Fatalf("%v: %s", err, errb.String())
 	}
@@ -273,7 +272,7 @@ func TestStackedRetargetThroughCobra(t *testing.T) {
 	c = RootCmd()
 	c.SetOut(&out)
 	c.SetErr(&errb)
-	c.SetArgs([]string{"--token-file", withToken(t), "go-gitsafe/gitsafe", "1"})
+	c.SetArgs([]string{"--token-file", withToken(t), "--no-review", "stacked test", "go-gitsafe/gitsafe", "1"})
 	err := c.Execute()
 	if st, ok := err.(cliflags.Status); !ok || int(st) != exitRetargetFailed {
 		t.Errorf("err = %#v, want status %d", err, exitRetargetFailed)

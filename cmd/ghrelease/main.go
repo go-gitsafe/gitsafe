@@ -72,6 +72,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/ghauth"
 	"github.com/go-gitsafe/gitsafe/ghbudget"
 	"github.com/go-gitsafe/gitsafe/relver"
+	"github.com/go-gitsafe/gitsafe/reviewgate"
 	"github.com/go-gitsafe/gitsafe/waiver"
 	"github.com/spf13/cobra"
 )
@@ -131,6 +132,11 @@ type options struct {
 	// issuesWaiver is passed to ghmerge's issues gate (see package issuegate).
 	issuesWaiver    string
 	issuesWaiverSet bool
+	// review and noReview: the REVIEW GATE (package reviewgate), passed to ghmerge
+	// and, for a pull request that is already merged, applied here. One of the two
+	// is required unless -dry-run, which merges and tags nothing.
+	review, noReview       string
+	reviewSet, noReviewSet bool
 }
 
 // errMergedIssuesOpen is ghmerge's exit status 3: the pull request WAS merged,
@@ -151,6 +157,8 @@ func RootCmd() *cobra.Command {
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.issuesWaiverSet = cmd.Flags().Changed("issues-waiver")
+			o.reviewSet = cmd.Flags().Changed("review")
+			o.noReviewSet = cmd.Flags().Changed("no-review")
 			if code := execute(args, o, cmd.OutOrStdout(), cmd.ErrOrStderr()); code != 0 {
 				return cliflags.Status(code)
 			}
@@ -181,6 +189,14 @@ func RootCmd() *cobra.Command {
 		"Without it a waived check that also failed to start on the default branch merges but is not tagged")
 	f.StringVar(&o.issuesWaiver, "issues-waiver", "", "passed to ghmerge: merge although the body mentions an open issue without Closes/Fixes/Resolves or Refs in front of it; "+
 		"the reason is recorded as a comment on the pull request; an empty reason is refused")
+	f.StringVar(&o.review, "review", "", "the REVIEW GATE: the URL of a review or comment on THIS pull request (https://github.com/o/r/pull/N#pullrequestreview-ID, "+
+		"#issuecomment-ID or #discussion_rID) that holds the pull request's full 40-character head SHA, read from the API, and a line "+
+		"`Verdict: MERGE|MERGE-OK|SOUND|APPROVE` (DEFECT or BLOCK refuse; prose is never read), by someone other than the head commit's author; the same account with a line "+
+		"\"Reviewed-by: <N> agent(s), <model(s)>\" is stamped WITHOUT independent review (AI reviewers post under the author's own account: that line is an ATTESTATION, not proof of identity). "+
+		"Passed to ghmerge; for a pull request already merged it is checked here before the tag. An unreadable review is UNREAD: exit status 5, never a pass. "+
+		"One of --review and --no-review is required (except with --dry-run): the default is to refuse")
+	f.StringVar(&o.noReview, "no-review", "", "the REVIEW GATE, waived: tag although no review is cited; the reason is stamped in the release notes "+
+		"and as a comment on the pull request; an empty reason is refused; opposite of --review")
 	c.AddCommand(backfillCmd())
 	return c
 }
@@ -223,6 +239,28 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 				"ghrelease: install a current one: GOBIN=~/.local/bin go install github.com/go-gitsafe/gitsafe/cmd/ghmerge@latest\n")
 			return 1
 		}
+	}
+	stamp := ""
+	switch {
+	case o.reviewSet && o.noReviewSet:
+		fmt.Fprintf(stderr, "ghrelease: --review and --no-review are opposites; give one\n")
+		return 2
+	case o.reviewSet && strings.TrimSpace(o.review) == "":
+		fmt.Fprintf(stderr, "ghrelease: --review needs the URL of a review; there is no default and an empty one is refused\n")
+		return 2
+	case o.noReviewSet:
+		why, err := reviewgate.Waiver(o.noReview)
+		if err != nil {
+			fmt.Fprintf(stderr, "ghrelease: %v\n", err)
+			return 2
+		}
+		o.noReview = why
+		stamp = reviewgate.Stamp("Tagged", why) + fmt.Sprintf(" (merge of %s#%d)", repo, number)
+	case !o.reviewSet && !o.dry:
+		// ⛔ THE REVIEW GATE fails closed, before any network call
+		// (go-fleettools/fleettools#398).
+		fmt.Fprintf(stderr, "ghrelease: refusing to merge %s#%d — %s\n", repo, number, reviewgate.Missing("ghrelease"))
+		return 1
 	}
 	var mw *mainWaiver
 	switch {
@@ -360,6 +398,28 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	err = nil
 	if already {
 		fmt.Fprintf(stdout, "%s#%d is already merged\n", repo, number)
+		// ghmerge is not run for it, so the review it would have asked for is
+		// asked here, before the merge commit is tagged.
+		if o.reviewSet {
+			code, res := checkReview(token, repo, number, o.review, stdout, stderr)
+			if code != 0 {
+				fmt.Fprintf(stderr, "ghrelease: nothing was tagged\n")
+				return code
+			}
+			if res.Unverified {
+				stamp = reviewgate.StampUnverified("Tagged", res) + fmt.Sprintf(" (merge of %s#%d)", repo, number)
+			}
+		}
+		// ⛔ A waiver is stamped on the pull request too, before the tag: the stamp in
+		// the release notes is lost if the release call fails, and the resume
+		// (-release-only) republishes without one. The record must outlive that.
+		if stamp != "" {
+			if err := commentPR(token, repo, number, stamp); err != nil {
+				fmt.Fprintf(stderr, "ghrelease: the review waiver stamp could not be posted on %s#%d: %v\n", repo, number, err)
+				fmt.Fprintf(stderr, "ghrelease: nothing was tagged\n")
+				return 1
+			}
+		}
 	} else {
 		// A FRESH merge only: the resume above spends none of the budget the
 		// preflight guards, and must keep working when it is low (preflight.go).
@@ -367,6 +427,14 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, pout)
 		fmt.Fprint(stderr, perr)
 		if refuse {
+			return 1
+		}
+		// Only a fresh merge runs ghmerge, so only it needs one that has the review
+		// gate: an older one would answer "unknown flag" and merge nothing, and the
+		// rerun that tags an already merged pull request must keep working.
+		if out, err := ghmergeHelp(); err != nil || !strings.Contains(out, "--no-review") {
+			fmt.Fprintf(stderr, "ghrelease: the ghmerge on PATH has no review gate (--review), so nothing was merged.\n"+
+				"ghrelease: install a current one: GOBIN=~/.local/bin go install github.com/go-gitsafe/gitsafe/cmd/ghmerge@latest\n")
 			return 1
 		}
 		err = runMerge(repo, number, mergeFlags(o), stdout, stderr)
@@ -378,6 +446,9 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		// release goes ahead; the exit status says the job is not finished.
 		issuesOpen = true
 		fmt.Fprintf(stderr, "ghrelease: the pull request is merged; tagging goes ahead, but the run will exit 1 for the issue above\n")
+	} else if errors.Is(err, errReviewUnread) {
+		fmt.Fprintf(stderr, "ghrelease: not tagging, because the merge did not happen (the review was UNREAD)\n")
+		return reviewgate.ExitUnread
 	} else if err != nil {
 		// ghmerge has already said why on stderr. Saying it twice would bury
 		// its reason under this one.
@@ -423,7 +494,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	// The release is part of the job: a tag without one leaves the
 	// repository's Releases page, and its Latest badge, on the previous
 	// version (go-gitsafe/gitsafe#59: three times on 2026-10-26).
-	if err := createRelease(token, repo, tag, notes, !lower && (dir == "" || o.makeLatest), nestedPrev(dir, prev)); err != nil {
+	if err := createRelease(token, repo, tag, notes, !lower && (dir == "" || o.makeLatest), nestedPrev(dir, prev), stamp); err != nil {
 		return releaseMissing(stderr, repo, tag, err)
 	}
 	fmt.Fprintf(stdout, "released %s\n", tag)
@@ -502,7 +573,7 @@ func resumeRelease(args []string, tokenFile string, notes *string, makeLatest bo
 	}
 	// An existing tag: Latest only if it is the newest (GitHub's "legacy"); never
 	// for a nested module's, unless --make-latest.
-	if err := createRelease(token, repo, tag, notes, dir == "" || makeLatest, ""); err != nil {
+	if err := createRelease(token, repo, tag, notes, dir == "" || makeLatest, "", ""); err != nil {
 		return releaseMissing(stderr, repo, tag, err)
 	}
 	fmt.Fprintf(stdout, "released %s (existing tag, not moved)\n", tag)
@@ -519,7 +590,10 @@ func resumeRelease(args []string, tokenFile string, notes *string, makeLatest bo
 // previous, when not empty, is the previous_tag_name of the generated notes: for
 // a nested module, the highest tag of ITS line, so the notes are not a diff
 // against the root module's last tag.
-func createRelease(token, repo, tag string, notes *string, mayBeLatest bool, previous string) error {
+//
+// stamp, when not empty, is the public record of a waived review gate: it opens
+// the notes, whether they are the caller's or GitHub's generated ones.
+func createRelease(token, repo, tag string, notes *string, mayBeLatest bool, previous, stamp string) error {
 	body := map[string]any{"tag_name": tag, "name": tag, "make_latest": "legacy"}
 	if previous != "" && notes == nil {
 		body["previous_tag_name"] = previous
@@ -529,8 +603,14 @@ func createRelease(token, repo, tag string, notes *string, mayBeLatest bool, pre
 	}
 	if notes != nil {
 		body["body"] = *notes
+		if stamp != "" {
+			body["body"] = stamp + "\n\n" + *notes
+		}
 	} else {
 		body["generate_release_notes"] = true
+		if stamp != "" {
+			body["body"] = stamp // GitHub puts the generated notes after it
+		}
 	}
 	resp, err := api(token, http.MethodPost, fmt.Sprintf("%s/repos/%s/releases", apiBase, repo), body)
 	if err != nil {
@@ -634,7 +714,58 @@ func execMerge(repo string, number int, flags []string, stdout, stderr io.Writer
 	if errors.As(err, &ee) && ee.ExitCode() == 3 {
 		return errMergedIssuesOpen
 	}
+	if errors.As(err, &ee) && ee.ExitCode() == reviewgate.ExitUnread {
+		return errReviewUnread
+	}
 	return err
+}
+
+// errReviewUnread is ghmerge's exit status 5: the review could not be read. It
+// is not a refusal of the review, so it keeps its own status.
+var errReviewUnread = errors.New("the review could not be read")
+
+// checkReview applies the review gate to a pull request that is already merged,
+// with the head SHA GitHub reports now. It returns the exit status: 0, 1 for a
+// refused review, 5 (UNREAD) for one that could not be read.
+func checkReview(token, repo string, number int, raw string, stdout, stderr io.Writer) (int, reviewgate.Result) {
+	get := getJSON(token)
+	var pr struct {
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Head struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if err := get(fmt.Sprintf("%s/repos/%s/pulls/%d", apiBase, repo, number), &pr); err != nil {
+		fmt.Fprintf(stderr, "ghrelease: UNREAD: the pull request's head: %v\n", err)
+		return reviewgate.ExitUnread, reviewgate.Result{}
+	}
+	res, err := reviewgate.Check(get, apiBase, repo, number, pr.Head.SHA, raw, pr.User.Login)
+	switch {
+	case reviewgate.IsUnread(err):
+		fmt.Fprintf(stderr, "ghrelease: %v\n", err)
+		return reviewgate.ExitUnread, reviewgate.Result{}
+	case err != nil:
+		fmt.Fprintf(stderr, "ghrelease: %v\n", err)
+		return 1, reviewgate.Result{}
+	}
+	fmt.Fprintf(stdout, "%s#%d: %s\n", repo, number, res)
+	return 0, res
+}
+
+// commentPR posts text as a comment on the pull request (REST "Create an issue
+// comment").
+func commentPR(token, repo string, number int, text string) error {
+	resp, err := api(token, http.MethodPost, fmt.Sprintf("%s/repos/%s/issues/%d/comments", apiBase, repo, number), map[string]any{"body": text})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		return refused("GitHub refused the comment", resp)
+	}
+	return nil
 }
 
 // mergeArgs is ghmerge's whole command line. ghrelease IS the release: the tag
@@ -658,6 +789,12 @@ func mergeFlags(o options) []string {
 	}
 	if o.issuesWaiverSet {
 		f = append(f, "--issues-waiver", o.issuesWaiver)
+	}
+	if o.reviewSet {
+		f = append(f, "--review", o.review)
+	}
+	if o.noReviewSet {
+		f = append(f, "--no-review", o.noReview)
 	}
 	return f
 }

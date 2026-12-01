@@ -60,6 +60,9 @@ func (g *fakeMain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.polls++
 		runs := g.script[i]
 		fmt.Fprintf(w, `{"total_count":%d,"workflow_runs":[%s]}`, len(runs), strings.Join(runs, ","))
+	case "POST /repos/o/r/issues/3/comments":
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{}`)
 	case "POST /repos/o/r/git/refs":
 		g.tagged = append(g.tagged, r.URL.Path)
 		w.WriteHeader(http.StatusCreated)
@@ -98,7 +101,7 @@ func scenario(t *testing.T, script [][]string, args ...string) (code int, g *fak
 	runMerge = func(string, int, []string, io.Writer, io.Writer) error { return nil }
 	sleep, now = clk.sleep, clk.now
 	var o, e bytes.Buffer
-	full := append([]string{"-token-file", withToken(t, "t"), "-no-backfill"}, args...)
+	full := append([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-no-backfill"}, args...)
 	full = append(full, "o/r", "3", "v1.0.0")
 	code = run(full, &o, &e)
 	return code, g, o.String(), e.String()
@@ -296,7 +299,7 @@ func TestARefusedListingIsNotTagged(t *testing.T) {
 
 func TestNegativeWaitIsAUsageError(t *testing.T) {
 	var o, e bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "-wait-main", "-1s", "o/r", "3", "v1.0.0"}, &o, &e); code != 2 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-wait-main", "-1s", "o/r", "3", "v1.0.0"}, &o, &e); code != 2 {
 		t.Errorf("exit %d, want 2", code)
 	}
 }

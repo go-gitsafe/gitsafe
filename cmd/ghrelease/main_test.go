@@ -76,6 +76,10 @@ func install(t *testing.T, s *stub) {
 			}
 			return reply(http.StatusOK, `{"commit":{"message":"x"}}`), nil
 		}
+		// The stamp of a waiver on an already merged pull request (review gate).
+		if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/repos/o/r/issues/") && strings.HasSuffix(req.URL.Path, "/comments") {
+			return reply(http.StatusCreated, `{}`), nil
+		}
 		return reply(http.StatusNotFound, "{}"), nil
 	}
 	runMerge = func(string, int, []string, io.Writer, io.Writer) error { s.ran++; return s.merged }
@@ -146,7 +150,7 @@ func TestATagThatExistsIsNotMovedAndNothingIsMerged(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
 	if s.ran != 0 {
@@ -163,7 +167,7 @@ func TestARefusedMergeIsNotTagged(t *testing.T) {
 	s := &stub{merged: errors.New("exit status 1")}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
 	if !strings.Contains(errb.String(), "not tagging") {
@@ -184,7 +188,7 @@ func TestAMergeThatWorksIsTaggedAtItsMergeCommit(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 	if !strings.Contains(out.String(), "cafebabe") {
@@ -216,11 +220,11 @@ func TestNotesFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "-notes-file", notes, "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-notes-file", notes, "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 	rel := s.bodies["POST /repos/o/r/releases"]
-	if !strings.Contains(rel, `"body":"Hand-written notes."`) || strings.Contains(rel, "generate_release_notes") {
+	if !strings.Contains(rel, `\n\nHand-written notes."`) || strings.Contains(rel, "generate_release_notes") {
 		t.Errorf("release request %q", rel)
 	}
 }
@@ -237,7 +241,7 @@ func TestReleaseMissingAfterTheTagAndItsResume(t *testing.T) {
 	install(t, s)
 	tok := withToken(t, "t")
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", tok, "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", tok, "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if !strings.Contains(errb.String(), "tag created, release missing") || !strings.Contains(errb.String(), "ghrelease -release-only o/r v1.0.0") {
@@ -265,6 +269,18 @@ func TestReleaseMissingAfterTheTagAndItsResume(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "not moved") {
 		t.Errorf("stdout = %q", out.String())
+	}
+
+	// The resume's own release call fails: loud, exit 1, tag untouched.
+	install(t, &stub{byPath: map[string]*http.Response{
+		"GET /repos/o/r/git/ref/tags/v1.0.0": reply(http.StatusOK, `{}`),
+		"POST /repos/o/r/releases":           reply(http.StatusUnprocessableEntity, `{"message":"Validation Failed"}`),
+	}})
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"-token-file", tok, "-release-only", "o/r", "v1.0.0"}, &out, &errb); code != 1 ||
+		!strings.Contains(errb.String(), "release missing") || strings.Contains(out.String(), "released") {
+		t.Errorf("resume whose release fails: exit %d, out %q, err %q", code, out.String(), errb.String())
 	}
 
 	// A tag that does not exist is not created by the resume.
@@ -304,7 +320,7 @@ func TestAMergeWhoseCommitCannotBeFound(t *testing.T) {
 			}}
 			install(t, s)
 			var out, errb bytes.Buffer
-			if got := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); got != 1 {
+			if got := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); got != 1 {
 				t.Fatalf("exit %d, want 1", got)
 			}
 			if !strings.Contains(errb.String(), "merged, but") {
@@ -324,7 +340,7 @@ func TestATagGitHubRefuses(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
 	if !strings.Contains(errb.String(), "refused the tag") {
@@ -336,7 +352,7 @@ func TestGitHubThatCannotBeReached(t *testing.T) {
 	s := &stub{doErr: errors.New("no network")}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
 	if strings.Contains(errb.String(), "secret") {
@@ -350,7 +366,7 @@ func TestAStrangeAnswerLookingForTheTag(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
 	if !strings.Contains(errb.String(), "looking for the tag") {
@@ -362,7 +378,7 @@ func TestDryRunMergesNothing(t *testing.T) {
 	s := &stub{}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "-dry-run", "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-dry-run", "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 	if s.ran != 0 {
@@ -406,7 +422,7 @@ func TestABurstLimitIsNotADeadCredential(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
 	e := errb.String()
@@ -432,7 +448,7 @@ func TestADryRunOnAnAlreadyMergedRequestNamesTheCommitItWouldTag(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "-dry-run", "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-dry-run", "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 	if s.ran != 0 {
@@ -455,7 +471,7 @@ func TestADryRunOnAnOpenRequestSaysTheMergeCommitDoesNotExistYet(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "-dry-run", "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-dry-run", "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 	if !strings.Contains(out.String(), "would merge") ||
@@ -477,7 +493,7 @@ func TestADryRunThatCannotReadTheRequestSaysSoAndStillWorks(t *testing.T) {
 	s := &stub{} // 404 everywhere: the tag is free, the request unreadable
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "-dry-run", "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-dry-run", "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 	if !strings.Contains(out.String(), "would merge") {
@@ -504,7 +520,7 @@ func TestTheRefusalNamesTheCommitTheTagPointsAt(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if s.ran != 0 {
@@ -535,7 +551,7 @@ func TestAnAnnotatedTagIsResolvedToItsCommit(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if !strings.Contains(errb.String(), "abc1234") || !strings.Contains(errb.String(), "the commit the annotation wraps") {
@@ -576,7 +592,7 @@ func TestADescriptionThatCannotBeReadDoesNotSoftenTheRefusal(t *testing.T) {
 			s := &stub{byPath: tc.paths}
 			install(t, s)
 			var out, errb bytes.Buffer
-			if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+			if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 				t.Fatalf("exit %d, want 1 — a description that failed must not change the verdict", code)
 			}
 			if s.ran != 0 {
@@ -596,7 +612,7 @@ func TestAnUnreadableCommitIsNamedAsUnreadable(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb)
+	run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb)
 	if !strings.Contains(errb.String(), "could not be read") {
 		t.Errorf("it should say the commit is unknown rather than imply there is none:\n%s", errb.String())
 	}
