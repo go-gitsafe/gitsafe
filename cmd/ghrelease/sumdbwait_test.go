@@ -62,6 +62,15 @@ func TestModulePathOfATag(t *testing.T) {
 	}
 }
 
+// A tag that names no module is never a pass, and nothing is asked.
+func TestSumdbWaitOfAnUnshapedTagIsUnverified(t *testing.T) {
+	calls := stubSumdb(t, sumdb.Result{Status: sumdb.StatusVerified})
+	var o, e strings.Builder
+	if code := sumdbWait("o/r", "nonsense", time.Minute, &o, &e); code != exitSumdbUnverified || len(*calls) != 0 || !strings.Contains(e.String(), "NOT verified on sumdb") {
+		t.Fatalf("exit %d calls %d err %q", code, len(*calls), e.String())
+	}
+}
+
 func TestSumdbVerifiedExitsZeroAndAsksTheDerivedModule(t *testing.T) {
 	calls := stubSumdb(t, sumdb.Result{Status: sumdb.StatusVerified})
 	code, g, out, errs := scenario(t, green)
