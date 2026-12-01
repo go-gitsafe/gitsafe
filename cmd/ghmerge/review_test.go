@@ -1,0 +1,250 @@
+package main
+
+// The review gate (go-fleettools/fleettools#398): the unit rules are in package
+// reviewgate; these tests are about what ghmerge does with them, against a fake
+// GitHub that records every write.
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+const (
+	reviewHead = "0123456789abcdef0123456789abcdef01234567"
+	reviewRepo = "go-gitsafe/gitsafe"
+	reviewURL  = "https://github.com/go-gitsafe/gitsafe/pull/1#pullrequestreview-11"
+)
+
+type reviewFake struct {
+	reviewer, body string
+	reviewStatus   int // 0: 200
+	stampStatus    int // 0: 201
+	mergeStatus    int // 0: 200
+	requests       []string
+	comments       []string
+	merged         bool
+}
+
+func (f *reviewFake) serve(t *testing.T) {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+		p := strings.TrimPrefix(r.URL.Path, "/repos/"+reviewRepo)
+		switch {
+		case isStackedList(r):
+			fmt.Fprint(w, "[]")
+		case r.Method == http.MethodPost && p == "/issues/1/comments":
+			b, _ := io.ReadAll(r.Body)
+			f.comments = append(f.comments, string(b))
+			if f.stampStatus != 0 {
+				w.WriteHeader(f.stampStatus)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{}`)
+		case p == "/pulls/1":
+			pr := green()
+			pr["head"].(map[string]any)["sha"] = reviewHead
+			_ = json.NewEncoder(w).Encode(pr)
+		case p == "/commits/"+reviewHead:
+			fmt.Fprint(w, `{"author":{"login":"alice"}}`)
+		case p == "/pulls/1/reviews/11":
+			if f.reviewStatus != 0 {
+				w.WriteHeader(f.reviewStatus)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"user": map[string]any{"login": f.reviewer}, "body": f.body, "state": "COMMENTED"})
+		case strings.HasSuffix(p, "/commits"):
+			fmt.Fprint(w, "[]")
+		case strings.HasSuffix(p, "/merge"):
+			if f.mergeStatus != 0 {
+				w.WriteHeader(f.mergeStatus)
+				fmt.Fprint(w, `{"message":"no"}`)
+				return
+			}
+			f.merged = true
+			fmt.Fprint(w, `{"merged":true}`)
+		case strings.Contains(p, "/check-runs"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []map[string]any{green2()}})
+		case strings.HasSuffix(p, "/status"):
+			fmt.Fprint(w, `{"statuses":[]}`)
+		case strings.Contains(p, "/git/refs/heads/"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("the fake GitHub was asked for %s %q", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(s.Close)
+	was := apiBase
+	apiBase = s.URL
+	t.Cleanup(func() { apiBase = was })
+}
+
+// green2 is one passing check run.
+func green2() map[string]any {
+	return map[string]any{"id": 1, "name": "test", "status": "completed", "conclusion": "success",
+		"started_at": "2026-12-01T10:00:00Z"}
+}
+
+func reviewRun(t *testing.T, f *reviewFake, args ...string) (int, string, string) {
+	t.Helper()
+	f.serve(t)
+	var out, errb bytes.Buffer
+	code := run(append([]string{"-token-file", withToken(t)}, append(args, reviewRepo, "1")...), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestAGoodReviewMergesAndPostsNothing(t *testing.T) {
+	f := &reviewFake{reviewer: "bob", body: "head " + reviewHead + " SOUND"}
+	code, out, errb := reviewRun(t, f, "--review", reviewURL)
+	if code != 0 || !f.merged {
+		t.Fatalf("code %d merged %v: %s", code, f.merged, errb)
+	}
+	if len(f.comments) != 0 {
+		t.Errorf("a review needs no stamp, got %q", f.comments)
+	}
+	if !strings.Contains(out, "by bob, not the head author alice") {
+		t.Errorf("the pass is not said:\n%s", out)
+	}
+}
+
+func TestAnAttestedSelfReviewMerges(t *testing.T) {
+	f := &reviewFake{reviewer: "alice", body: "MERGE " + reviewHead + "\nReviewed-by: 2 agents, claude-opus-4, claude-sonnet-5"}
+	code, out, errb := reviewRun(t, f, "--review", reviewURL)
+	if code != 0 || !f.merged || !strings.Contains(out, "attestation, not identity proof") {
+		t.Fatalf("code %d merged %v out %q err %q", code, f.merged, out, errb)
+	}
+}
+
+func TestEveryBadReviewRefusesAndNothingIsWritten(t *testing.T) {
+	for name, c := range map[string]struct{ reviewer, body, want string }{
+		"wrong sha":     {"bob", "SOUND " + strings.Repeat("a", 40), "does not hold the full head SHA"},
+		"short sha":     {"bob", "SOUND " + reviewHead[:10], "abbreviation"},
+		"no verdict":    {"bob", reviewHead + " looks fine to me", "no verdict word"},
+		"block":         {"bob", reviewHead + " BLOCK", "its verdict is BLOCK"},
+		"defect":        {"bob", reviewHead + " MERGE DEFECT", "its verdict is DEFECT"},
+		"self review":   {"alice", "SOUND " + reviewHead, "self-review"},
+		"not attesting": {"alice", "SOUND " + reviewHead + "\nReviewed-by: me", "self-review"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &reviewFake{reviewer: c.reviewer, body: c.body}
+			code, _, errb := reviewRun(t, f, "--review", reviewURL)
+			if code != 1 || f.merged || len(f.comments) != 0 || !strings.Contains(errb, c.want) {
+				t.Errorf("code %d merged %v comments %q stderr %q, want exit 1 and %q", code, f.merged, f.comments, errb, c.want)
+			}
+		})
+	}
+}
+
+func TestAnUnreadableReviewIsStatusFiveAndNeverAPass(t *testing.T) {
+	for _, st := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusInternalServerError} {
+		f := &reviewFake{reviewStatus: st}
+		code, _, errb := reviewRun(t, f, "--review", reviewURL)
+		if code != 5 || f.merged || !strings.Contains(errb, "UNREAD") {
+			t.Errorf("status %d: code %d merged %v stderr %q", st, code, f.merged, errb)
+		}
+	}
+}
+
+func TestAReviewOnAnotherPullRequestRefusesWithoutAskingForIt(t *testing.T) {
+	f := &reviewFake{}
+	code, _, errb := reviewRun(t, f, "--review", "https://github.com/go-gitsafe/gitsafe/pull/2#pullrequestreview-11")
+	if code != 1 || f.merged || !strings.Contains(errb, "proves nothing here") {
+		t.Errorf("code %d merged %v stderr %q", code, f.merged, errb)
+	}
+	for _, r := range f.requests {
+		if strings.Contains(r, "reviews") {
+			t.Errorf("it read %s", r)
+		}
+	}
+}
+
+func TestNeitherFlagRefusesBeforeAnyRequest(t *testing.T) {
+	f := &reviewFake{}
+	code, _, errb := reviewRun(t, f)
+	if code != 1 || f.merged || !strings.Contains(errb, "fails closed") {
+		t.Errorf("code %d merged %v stderr %q", code, f.merged, errb)
+	}
+	if len(f.requests) != 0 {
+		t.Errorf("it asked GitHub before refusing: %q", f.requests)
+	}
+}
+
+func TestMisuseOfTheReviewFlagsIsStatusTwo(t *testing.T) {
+	for name, args := range map[string][]string{
+		"both":            {"--review", reviewURL, "--no-review", "why"},
+		"empty waiver":    {"--no-review", "  "},
+		"empty review":    {"--review", " "},
+		"empty, not set":  {"--no-review", ""},
+		"empty and given": {"--review", "", "--no-review", "x"},
+	} {
+		f := &reviewFake{}
+		if code, _, _ := reviewRun(t, f, args...); code != 2 || f.merged || len(f.requests) != 0 {
+			t.Errorf("%s: code %d requests %q", name, code, f.requests)
+		}
+	}
+}
+
+func TestTheWaiverIsStampedInPublicBeforeTheMerge(t *testing.T) {
+	f := &reviewFake{}
+	code, out, errb := reviewRun(t, f, "--no-review", "docs only,\n a typo")
+	if code != 0 || !f.merged {
+		t.Fatalf("code %d merged %v: %s", code, f.merged, errb)
+	}
+	if len(f.comments) != 1 || !strings.Contains(f.comments[0], "WITHOUT review evidence (--no-review): docs only, a typo") ||
+		!strings.Contains(f.comments[0], "head "+reviewHead) {
+		t.Fatalf("stamp = %q", f.comments)
+	}
+	stamp, merge := -1, -1
+	for i, r := range f.requests {
+		switch {
+		case strings.HasPrefix(r, "POST") && strings.HasSuffix(r, "/comments"):
+			stamp = i
+		case strings.HasPrefix(r, "PUT") && strings.HasSuffix(r, "/merge"):
+			merge = i
+		}
+	}
+	if stamp < 0 || merge < 0 || stamp > merge {
+		t.Errorf("the stamp must come first: %q", f.requests)
+	}
+	if !strings.Contains(out, "review gate WAIVED") {
+		t.Errorf("stdout = %q", out)
+	}
+}
+
+func TestAWaiverThatCannotBeStampedDoesNotMerge(t *testing.T) {
+	f := &reviewFake{stampStatus: http.StatusForbidden}
+	code, _, errb := reviewRun(t, f, "--no-review", "why")
+	if code != 1 || f.merged || !strings.Contains(errb, "could not be posted") {
+		t.Errorf("code %d merged %v stderr %q", code, f.merged, errb)
+	}
+}
+
+func TestTheStampIsCorrectedWhenTheMergeFails(t *testing.T) {
+	f := &reviewFake{mergeStatus: http.StatusMethodNotAllowed}
+	code, _, _ := reviewRun(t, f, "--no-review", "why")
+	if code != 1 || f.merged || len(f.comments) != 2 || !strings.Contains(f.comments[1], "did NOT happen") {
+		t.Errorf("code %d merged %v comments %q", code, f.merged, f.comments)
+	}
+}
+
+func TestTheReviewFlagsAreDocumented(t *testing.T) {
+	var out bytes.Buffer
+	c := RootCmd()
+	c.SetOut(&out)
+	c.SetArgs([]string{"--help"})
+	_ = c.Execute()
+	for _, w := range []string{"--review", "--no-review", "Reviewed-by", "ATTESTATION, not proof of identity", "40-character", "exit status 5"} {
+		if !strings.Contains(out.String(), w) {
+			t.Errorf("--help lacks %q", w)
+		}
+	}
+}

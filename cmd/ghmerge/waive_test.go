@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -57,7 +56,7 @@ func (f *waiveFake) serve(t *testing.T) {
 	t.Helper()
 	body := green()
 	body["head"].(map[string]any)["sha"] = headSHA
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
 		case r.Method == http.MethodPut && strings.HasSuffix(p, "/merge"):

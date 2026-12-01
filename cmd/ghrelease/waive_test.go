@@ -36,6 +36,7 @@ type waiveMain struct {
 	// reached GitHub; ran counts execs of ghmerge; open makes the pull request
 	// not merged on its first read (so ghmerge IS run), merged otherwise.
 	help     string
+	helpErr  error
 	requests int
 	ran      int
 	open     bool
@@ -44,7 +45,7 @@ type waiveMain struct {
 	mergeErr error
 }
 
-const newHelp = "Usage: ghmerge [flags]\n      --waive stringArray   waive this check\n"
+const newHelp = "Usage: ghmerge [flags]\n      --waive stringArray   waive this check\n      --no-review string\n"
 
 func jobJSON(name, conclusion string, runner string) string {
 	return fmt.Sprintf(`{"id":1,"name":%q,"status":"completed","conclusion":%q,"runner_id":%s,"runner_name":null,"steps":[]}`, name, conclusion, runner)
@@ -141,10 +142,10 @@ func waiveScenario(t *testing.T, g *waiveMain, args ...string) (code int, out, e
 	}
 	oldHelp := ghmergeHelp
 	t.Cleanup(func() { ghmergeHelp = oldHelp })
-	ghmergeHelp = func() (string, error) { return g.help, nil }
+	ghmergeHelp = func() (string, error) { return g.help, g.helpErr }
 	sleep, now = clk.sleep, clk.now
 	var o, e bytes.Buffer
-	full := append([]string{"-token-file", withToken(t, "t"), "-no-backfill"}, args...)
+	full := append(append([]string{"-token-file", withToken(t, "t"), "-no-backfill"}, reviewFlags(args)...), args...)
 	full = append(full, "o/r", "3", "v1.0.0")
 	code = run(full, &o, &e)
 	return code, o.String(), e.String()
@@ -160,7 +161,7 @@ func TestWaiveIsPassedToGhmerge(t *testing.T) {
 	if code, _, errs := waiveScenario(t, g, waiveFlags("--waive", "other")...); code != 0 {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
-	want := "--waive test (macos) --waive other --evidence " + prEvidence
+	want := "--waive test (macos) --waive other --evidence " + prEvidence + " --no-review " + testWhy
 	if got := strings.Join(g.mergeFlags, " "); got != want {
 		t.Errorf("ghmerge got %q, want %q", got, want)
 	}
@@ -172,7 +173,7 @@ func TestWaiveIsPassedToGhmerge(t *testing.T) {
 func TestNoWaiverPassesNothingToGhmerge(t *testing.T) {
 	g := newWaiveMain()
 	g.script = [][]string{{run1("ci", "completed", "success")}}
-	if code, _, errs := waiveScenario(t, g); code != 0 || len(g.mergeFlags) != 0 {
+	if code, _, errs := waiveScenario(t, g); code != 0 || strings.Join(g.mergeFlags, " ") != "--no-review "+testWhy {
 		t.Errorf("exit %d, flags %q: %s", code, g.mergeFlags, errs)
 	}
 }
@@ -361,16 +362,18 @@ func TestAGhmergeThatCannotBeRunIsRefusedToo(t *testing.T) {
 	t.Cleanup(func() { ghmergeHelp = old })
 	ghmergeHelp = func() (string, error) { return "", fmt.Errorf("executable file not found") }
 	var o, e bytes.Buffer
-	code := run([]string{"-token-file", withToken(t, "t"), "--waive", "x", "--evidence", prEvidence, "o/r", "3", "v1.0.0"}, &o, &e)
+	code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "--waive", "x", "--evidence", prEvidence, "o/r", "3", "v1.0.0"}, &o, &e)
 	if code != 1 || g.requests != 0 || !strings.Contains(e.String(), "executable file not found") {
 		t.Errorf("exit %d, %d request(s):\n%s", code, g.requests, e.String())
 	}
 }
 
-// Without a waiver ghmerge's help is never asked: an old ghmerge still works.
-func TestHelpIsNotAskedWithoutAWaiver(t *testing.T) {
+// A pull request that is already merged runs no ghmerge, so an old one still
+// works for the rerun that tags it.
+func TestHelpIsNotAskedForAnAlreadyMergedPullRequest(t *testing.T) {
 	g := newWaiveMain()
 	g.script = [][]string{{run1("ci", "completed", "success")}}
+	g.open = false
 	g.help = ""
 	if code, _, errs := waiveScenario(t, g); code != 0 {
 		t.Errorf("exit %d: %s", code, errs)

@@ -38,7 +38,7 @@ func TestAMergeCommitOfAnotherPullRequestIsNotTagged(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d, want 1; stdout %q", code, out.String())
 	}
 	if posted(s, "git/refs") || posted(s, "releases") {
@@ -74,7 +74,7 @@ func TestAStaleMergeCommitIsReadAgain(t *testing.T) {
 		return inner(r)
 	}
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 	if !strings.Contains(out.String(), "tagged v1.0.0 at cafebab") {
@@ -114,7 +114,7 @@ func TestACommitNamedByItsMessageIsOwn(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 }
@@ -129,7 +129,7 @@ func TestAnUnverifiableMergeCommitIsNotTagged(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if posted(s, "git/refs") || !strings.Contains(errb.String(), "could not verify") {
@@ -175,7 +175,7 @@ func TestEveryUnreadableVerificationRefuses(t *testing.T) {
 				return inner(r)
 			}
 			var out, errb bytes.Buffer
-			if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
+			if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code != 1 {
 				t.Fatalf("exit %d, want 1; stdout %q", code, out.String())
 			}
 			if posted(s, "git/refs") {

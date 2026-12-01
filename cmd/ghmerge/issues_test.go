@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +30,7 @@ func newHub(body string) *hub {
 
 func (h *hub) serve(t *testing.T) {
 	t.Helper()
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if r.Method != http.MethodGet {
 			h.writes = append(h.writes, r.Method+" "+p)
@@ -232,7 +231,7 @@ func TestIssueReadFailureRefusesBeforeMerging(t *testing.T) {
 	h.serve(t)
 	// 500 for the issue: not a 404, so the gate cannot know and must not guess.
 	srv := apiBase
-	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	bad := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/issues/") {
 			w.WriteHeader(http.StatusBadGateway)
 			return

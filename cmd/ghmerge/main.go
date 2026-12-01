@@ -43,6 +43,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/cliflags"
 	"github.com/go-gitsafe/gitsafe/ghauth"
 	"github.com/go-gitsafe/gitsafe/issuegate"
+	"github.com/go-gitsafe/gitsafe/reviewgate"
 	"github.com/go-gitsafe/gitsafe/waiver"
 	"github.com/spf13/cobra"
 )
@@ -114,6 +115,13 @@ type options struct {
 	// reason is refused. See release.go.
 	noRelease    string
 	noReleaseSet bool
+	// review and noReview: the REVIEW GATE, see package reviewgate. One of the
+	// two is required; the *Set flags say a flag was given, so an EMPTY value is
+	// refused rather than read as "not given".
+	review      string
+	reviewSet   bool
+	noReview    string
+	noReviewSet bool
 }
 
 // RootCmd returns the command, for tests to drive with SetArgs/SetOut/SetErr.
@@ -126,6 +134,8 @@ func RootCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.issuesWaiverSet = cmd.Flags().Changed("issues-waiver")
 			o.noReleaseSet = cmd.Flags().Changed("no-release")
+			o.reviewSet = cmd.Flags().Changed("review")
+			o.noReviewSet = cmd.Flags().Changed("no-review")
 			if code := execute(args, o, cmd.OutOrStdout(), cmd.ErrOrStderr()); code != 0 {
 				return cliflags.Status(code)
 			}
@@ -148,6 +158,14 @@ func RootCmd() *cobra.Command {
 	f.StringVar(&o.noRelease, "no-release", "", "merge although this pull request changes Go code (a non-test .go file, go.mod, go.sum) in a module that has vX.Y.Z tags, "+
 		"which `ghrelease OWNER/REPO N vX.Y.Z` would merge AND tag; for a series whose later pull request carries the tag. "+
 		"The reason is printed. There is no default and an empty reason is refused")
+	f.StringVar(&o.review, "review", "", "REVIEW EVIDENCE, required unless --no-review is given (the default fails closed): the URL of a review or comment on THIS pull request "+
+		"(https://github.com/OWNER/REPO/pull/N#pullrequestreview-ID, #issuecomment-ID or #discussion_rID). Its body must hold the pull request's FULL 40-character head SHA "+
+		"(as GitHub reports it, never retyped) and a verdict word in upper case: MERGE, MERGE-OK, SOUND or APPROVE; DEFECT or BLOCK anywhere refuses. "+
+		"Its author must differ from the author of the head commit, OR its body must carry the line `Reviewed-by: <N> agent(s), <model(s)>` "+
+		"(AI reviewers post under the author's own account): an ATTESTATION, not proof of identity. "+
+		"A review that cannot be read is UNREAD: refused, exit status 5, never a pass")
+	f.StringVar(&o.noReview, "no-review", "", "merge without review evidence; the reason is posted as a comment on the pull request. "+
+		"There is no default, an empty reason is refused, and it cannot be combined with --review")
 	return c
 }
 
@@ -174,11 +192,33 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "ghmerge: %v\n", err)
 		return 2
 	}
+	reviewWhy := ""
+	switch {
+	case o.reviewSet && o.noReviewSet:
+		fmt.Fprintf(stderr, "ghmerge: --review and --no-review are opposites; give one\n")
+		return 2
+	case o.reviewSet && strings.TrimSpace(o.review) == "":
+		fmt.Fprintf(stderr, "ghmerge: --review needs the URL of a review; there is no default and an empty one is refused\n")
+		return 2
+	case o.noReviewSet:
+		why, err := reviewgate.Waiver(o.noReview)
+		if err != nil {
+			fmt.Fprintf(stderr, "ghmerge: %v\n", err)
+			return 2
+		}
+		reviewWhy = why
+	}
 	repo, number, err := target(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "ghmerge: %v\n", err)
 		fmt.Fprintf(stderr, "usage: ghmerge [flags] [owner/repo] <number>\n")
 		return 2
+	}
+	// ⛔ THE REVIEW GATE fails closed, before any network call: neither flag is a
+	// refusal, never a default (go-fleettools/fleettools#398).
+	if !o.reviewSet && !o.noReviewSet {
+		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %s\n", repo, number, reviewgate.Missing("ghmerge"))
+		return 1
 	}
 	path := *tokenFile
 	if path == "" {
@@ -207,6 +247,22 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	if pr.State != "open" {
 		fmt.Fprintf(stderr, "ghmerge: %s#%d is %s\n", repo, number, pr.State)
 		return 1
+	}
+	// ⛔ THE REVIEW GATE, read-only and before anything is written: the review
+	// must name THIS head commit, so it is judged against the SHA GitHub reports
+	// now. An unreadable review is not a verdict: exit status 5, never a pass.
+	if o.reviewSet {
+		res, err := reviewgate.Check(func(u string, into any) error { return get(token, u, into) },
+			apiBase, repo, number, pr.Head.SHA, o.review)
+		switch {
+		case reviewgate.IsUnread(err):
+			fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %v\n", repo, number, err)
+			return reviewgate.ExitUnread
+		case err != nil:
+			fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %v\n", repo, number, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%s#%d: %s\n", repo, number, res)
 	}
 	// ⛔ THE RELEASE GATE, read-only and before anything is written. See release.go.
 	if o.noReleaseSet {
@@ -347,9 +403,18 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "%s#%d: issues gate WAIVED for %s; stamp posted\n", repo, number, issueNames(verdict.Unclassed))
 	}
+	if o.noReviewSet {
+		// Public, and before the merge, like every waiver here.
+		stamp := reviewgate.Stamp("Merged", reviewWhy) + " (head " + pr.Head.SHA + ")"
+		if err := comment(token, repo, number, stamp); err != nil {
+			fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — the review waiver stamp could not be posted: %v\n", repo, number, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%s#%d: review gate WAIVED (--no-review): %s; stamp posted\n", repo, number, reviewWhy)
+	}
 	mergeSHA, err := merge(token, repo, number, *squash)
 	if err != nil {
-		if len(waived) > 0 {
+		if len(waived) > 0 || o.noReviewSet {
 			// The stamp above says "Merged"; correct the record if it did not.
 			_ = comment(token, repo, number, "The merge stamped above did NOT happen: "+err.Error())
 		}

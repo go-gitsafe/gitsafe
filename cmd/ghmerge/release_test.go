@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -354,7 +353,7 @@ func (g *ghGate) serve(t *testing.T) {
 	t.Helper()
 	g.t = t
 	g.asked = map[string]int{}
-	s := httptest.NewServer(http.HandlerFunc(g.handler))
+	s := stampServer(http.HandlerFunc(g.handler))
 	t.Cleanup(s.Close)
 	was := apiBase
 	apiBase = s.URL
@@ -633,7 +632,7 @@ func TestGateEndToEnd(t *testing.T) {
 	body["head"].(map[string]any)["sha"] = "abc"
 	// One server for everything: the gate's reads, then the merge it must not reach.
 	merged := false
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := stampServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			merged = true

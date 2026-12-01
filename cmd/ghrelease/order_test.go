@@ -29,7 +29,7 @@ func orderRun(t *testing.T, tag string, tags []string, args ...string) (int, *st
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	full := append([]string{"-token-file", withToken(t, "t"), "-no-backfill"}, args...)
+	full := append([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-no-backfill"}, args...)
 	code := run(append(full, "o/r", "3", tag), &out, &errb)
 	return code, s, out.String(), errb.String()
 }
@@ -177,7 +177,7 @@ func TestAHundredTagsAreListedInOneRequest(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	code := run([]string{"-token-file", withToken(t, "t"), "-no-backfill", "o/r", "3", "v0.120.0"}, &out, &errb)
+	code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-no-backfill", "o/r", "3", "v0.120.0"}, &out, &errb)
 	if code != 0 || !tagged(s) {
 		t.Fatalf("exit %d, tagged %v: %s", code, tagged(s), errb.String())
 	}
@@ -213,7 +213,7 @@ func TestAnUnreadableTagListIsNotTagged(t *testing.T) {
 	}}
 	install(t, s)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "o/r", "3", "v1.0.0"}, &out, &errb); code == 0 || s.ran != 0 || tagged(s) {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "o/r", "3", "v1.0.0"}, &out, &errb); code == 0 || s.ran != 0 || tagged(s) {
 		t.Errorf("exit %d, merged %d, stderr %q", code, s.ran, errb.String())
 	}
 }

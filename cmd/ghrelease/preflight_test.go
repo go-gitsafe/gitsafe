@@ -101,7 +101,7 @@ func budgetRun(t *testing.T, g *budgetGH, args ...string) (code int, out, errs s
 	}
 	sleep, now = clk.sleep, clk.now
 	var o, e bytes.Buffer
-	full := append([]string{"-token-file", withToken(t, "t"), "-no-backfill"}, args...)
+	full := append([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-no-backfill"}, args...)
 	full = append(full, "o/r", "3", "v1.0.0")
 	code = run(full, &o, &e)
 	return code, o.String(), e.String()

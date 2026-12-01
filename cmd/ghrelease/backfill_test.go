@@ -109,7 +109,7 @@ func TestAReleaseCatchesUpTheRepositorysOlderTags(t *testing.T) {
 	f.released["o/r"] = map[string]bool{"v0.2.0": true}
 	installFake(t, f)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "-backfill-max", "1", "o/r", "3", "v0.4.0"}, &out, &errb); code != 0 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-backfill-max", "1", "o/r", "3", "v0.4.0"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 	got := f.created["o/r"]
@@ -134,7 +134,7 @@ func TestNoBackfillTurnsItOff(t *testing.T) {
 	f.tags["o/r"] = []tagInfo{{"v0.1.0", day(1)}, {"v0.2.0", day(26)}}
 	installFake(t, f)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-token-file", withToken(t, "t"), "-no-backfill", "o/r", "3", "v0.2.0"}, &out, &errb); code != 0 {
+	if code := run([]string{"-token-file", withToken(t, "t"), "--no-review", "the test is not about review", "-no-backfill", "o/r", "3", "v0.2.0"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 	if len(f.created["o/r"]) != 1 || f.graphqlN != 0 {
