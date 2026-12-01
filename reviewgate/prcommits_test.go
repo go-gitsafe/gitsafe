@@ -120,7 +120,15 @@ func TestTheCommitListIsPaginatedAndBounded(t *testing.T) {
 		t.Errorf("a commit on page 2: err = %v", err)
 	}
 	// Never a short page: more than the bound is UNREAD, not a pass.
-	endless := func(int) ([]any, error) { return full, nil }
+	// Past the bound the list is read no further: erroring there turns a removed
+	// bound into a failing test instead of an endless loop.
+	endless := func(p int) ([]any, error) {
+		if p > maxCommitPages {
+			t.Errorf("page %d read past the bound of %d", p, maxCommitPages)
+			return nil, errors.New("past the bound")
+		}
+		return full, nil
+	}
 	if _, err := checkPR("bob", good, endless); !IsUnread(err) {
 		t.Errorf("endless list: err = %v, want UNREAD", err)
 	}
