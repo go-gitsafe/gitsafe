@@ -205,7 +205,7 @@ func TestReview204PreflightNamesTheDatabase(t *testing.T) {
 		{config{sumdb: "off"}, StatusNotPublic, "GOSUMDB=off"},
 		{config{sumdb: ""}, StatusNotPublic, "GOSUMDB"},
 		{config{sumdb: "sum.golang.org", nosumdb: "github.com/o"}, StatusNotPublic, "GONOSUMDB"},
-		{config{sumdb: "other.example+abc https://x.example"}, StatusNotPublic, "GOSUMDB=other.example+abc"},
+		{config{sumdb: "other.example+abc https://x.example"}, StatusNotPublic, "another database (other.example)"},
 	} {
 		rig(t, c.cfg)
 		r := Preflight(rigCtx, mods)

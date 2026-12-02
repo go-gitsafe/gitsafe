@@ -143,6 +143,9 @@ func realGo(t *testing.T, gosumdb, goproxy string) {
 		t.Skip("no go command on PATH")
 	}
 	rig(t, config{sumdb: gosumdb})
+	oldDB := publicDatabase
+	publicDatabase = "sumwait.test" // the signed test database stands in for the public one
+	t.Cleanup(func() { publicDatabase = oldDB })
 	goCmd = "go"
 	goTimeout = time.Minute
 	for k, v := range map[string]string{

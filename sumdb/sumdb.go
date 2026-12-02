@@ -106,6 +106,9 @@ var (
 	now      = time.Now
 	sleep    = time.Sleep
 	goEnv    = readGoEnv
+	// publicDatabase is the database name a verdict is about; a variable only so
+	// the hermetic real-go tests can stand a signed test database in for it.
+	publicDatabase = PublicDatabase
 	goCmd    = "go"
 	cacheDir = os.UserCacheDir
 	// goTimeout bounds ONE go call (a download included).
@@ -247,7 +250,7 @@ func Wait(ctx context.Context, mods []module.Version, o Options) Result {
 	// The package is exported: a Path such as "-modfile=x" must never reach go's
 	// argv as a flag, whoever built the list.
 	for _, m := range mods {
-		if _, err := parseArg(m.Path + "@" + m.Version); err != nil || strings.HasPrefix(m.Path, "-") {
+		if _, err := parseArg(m.Path + "@" + m.Version); err != nil || strings.HasPrefix(m.Path, "-") || m.Path == mainModule || strings.HasPrefix(m.Path, mainModule+"/") {
 			return unreadf("module %s@%s refused: not a canonical module@version", m.Path, m.Version)
 		}
 	}
@@ -275,11 +278,6 @@ func Preflight(_ context.Context, mods []module.Version) Result {
 	}
 	if why, st := refusal(cfg, mods); why != "" {
 		return Result{Status: st, Message: why}
-	}
-	if f := strings.Fields(cfg.sumdb); len(f) > 0 {
-		if name, _, _ := strings.Cut(f[0], "+"); name != PublicDatabase {
-			return Result{Status: StatusNotPublic, Message: fmt.Sprintf("GOSUMDB=%s names another database than %s: a verdict about it is not one about the public database", excerpt([]byte(cfg.sumdb)), PublicDatabase)}
-		}
 	}
 	return Result{Status: StatusVerified}
 }
@@ -443,10 +441,32 @@ func refusal(cfg config, mods []module.Version) (string, Status) {
 	// it is not a reason to refuse.
 	for _, m := range mods {
 		if module.MatchPrefixPatterns(cfg.nosumdb, m.Path) {
-			return fmt.Sprintf("%s matches GONOSUMDB/GOPRIVATE (%s): the go command will not consult the checksum database for it, so there is nothing to wait for", m.Path, cfg.nosumdb), StatusNotPublic
+			// The message reaches PUBLIC release notes (ghrelease stamps it): the
+			// variable NAMES and the one glob that matched, bounded and on one
+			// line, never the whole list (other hosts, other organisations).
+			return fmt.Sprintf("%s matches GONOSUMDB/GOPRIVATE (glob %q): the go command will not consult the checksum database for it, so there is nothing to wait for", m.Path, matchingGlob(cfg.nosumdb, m.Path)), StatusNotPublic
+		}
+	}
+	// A verdict about another database is not one about the public database.
+	// Said here, not only in Preflight: Wait is exported. Only the NAME is
+	// published, never the key or the URL that follow it.
+	if f := strings.Fields(cfg.sumdb); len(f) > 0 {
+		if name, _, _ := strings.Cut(f[0], "+"); name != publicDatabase {
+			return fmt.Sprintf("GOSUMDB names another database (%s) than %s: a verdict about it is not one about the public database", excerpt([]byte(name)), publicDatabase), StatusNotPublic
 		}
 	}
 	return "", StatusVerified
+}
+
+// matchingGlob is the first element of a GONOSUMDB-style list that matches
+// path, folded by excerpt (bounded, one line, printable ASCII).
+func matchingGlob(list, path string) string {
+	for _, g := range strings.Split(list, ",") {
+		if module.MatchPrefixPatterns(g, path) {
+			return excerpt([]byte(g))
+		}
+	}
+	return ""
 }
 
 // answer is one reading of the go command about one module.
@@ -640,10 +660,18 @@ func newRunner(cfg config, server string) (*runner, error) {
 	return &runner{dir: dir, bin: bin, env: pinnedEnv(cfg, server)}, nil
 }
 
+// mainModule is the module path of the scratch go.mod each go call runs in; Wait
+// refuses paths at or under it.
+const mainModule = "sumwait.invalid"
+
 // noMatch is a GONOSUMDB/GOPRIVATE value that matches no real module path
 // (".invalid" is reserved, RFC 2606): it stands in for an EMPTY value, which
 // cmd/go would read as unset.
-const noMatch = "sumwait.invalid"
+//
+// The value holds a ':' on purpose: module.CheckPath refuses it in a path
+// element, so no module path (Wait validates them) can have it as a prefix, which
+// "sumwait.invalid" (a valid path, the run's own main module) could.
+const noMatch = "sumwait:pin"
 
 // pinnedEnv is the environment of every round: the process's, then the
 // snapshot read at the start, with GOENV=off so the GOENV file is never read
@@ -694,7 +722,7 @@ func (r *runner) check(ctx context.Context, m module.Version) (answer, string, s
 	// (fetch.go:884), and a cached zip would not be hashed again: neither
 	// survives from one call to the next.
 	os.Remove(filepath.Join(r.dir, "go.sum"))
-	if err := os.WriteFile(filepath.Join(r.dir, "go.mod"), []byte("module sumwait.invalid\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(r.dir, "go.mod"), []byte("module "+mainModule+"\n"), 0o600); err != nil {
 		return unread, err.Error(), ""
 	}
 	cache, err := os.MkdirTemp(r.dir, "modcache-")
