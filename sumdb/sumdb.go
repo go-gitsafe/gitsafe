@@ -101,14 +101,15 @@ const (
 	maxOutput = 256 << 10
 )
 
+// publicDatabase is the database name a verdict is about; a variable only so
+// the hermetic real-go tests can stand a signed test database in for it.
+var publicDatabase = PublicDatabase
+
 // The seams, replaced by tests and by nothing in main.
 var (
 	now      = time.Now
 	sleep    = time.Sleep
 	goEnv    = readGoEnv
-	// publicDatabase is the database name a verdict is about; a variable only so
-	// the hermetic real-go tests can stand a signed test database in for it.
-	publicDatabase = PublicDatabase
 	goCmd    = "go"
 	cacheDir = os.UserCacheDir
 	// goTimeout bounds ONE go call (a download included).
