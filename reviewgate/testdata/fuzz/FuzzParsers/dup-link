@@ -1,0 +1,2 @@
+go test fuzz v1
+string("https://github.com/o/r/pull/7#issuecomment-1 https://github.com/o/r/pull/7#issuecomment-1")

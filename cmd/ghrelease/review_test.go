@@ -45,6 +45,7 @@ type reviewGitHub struct {
 	releaseCode        int      // 0: 201
 	tagged, releaseReq bool
 	asked              []string
+	agents             map[string]string // issue comment id -> body of a per-agent verdict
 }
 
 func (g *reviewGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -108,7 +109,36 @@ func (g *reviewGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprint(w, `{}`)
 	default:
+		if id, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/issues/comments/"); ok && g.agents[id] != "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"issue_url": "https://api.github.com/repos/o/r/issues/3",
+				"user": map[string]any{"login": g.reviewer}, "body": g.agents[id]})
+			return
+		}
 		http.NotFound(w, r)
+	}
+}
+
+// Linked per-agent verdicts: the release stamp, in the notes and on the pull
+// request, says reviewed by N agents and never WITHOUT independent review.
+func TestPerAgentVerdictsAreStampedAsAgentsOnARelease(t *testing.T) {
+	pr := "https://github.com/o/r/pull/3"
+	g := &reviewGitHub{reviewer: "alice",
+		body: "Verdict: SOUND\n" + reviewHead + "\n" + pr + "#issuecomment-21\n" + pr + "#issuecomment-22\nReviewed-by: 2 agents, m",
+		agents: map[string]string{
+			"21": reviewHead + "\nReviewer-agent: a1 (m)\nVerdict: MERGE-OK",
+			"22": reviewHead + "\nReviewer-agent: a2 (m)\nVerdict: SOUND",
+		}}
+	code, _, errs := reviewScenario(t, g, nil, "--review", reviewLink)
+	if code != 0 || !g.tagged || len(g.notes) != 1 || len(g.comments) != 1 {
+		t.Fatalf("exit %d tagged %v notes %q comments %q: %s", code, g.tagged, g.notes, g.comments, errs)
+	}
+	want := "Tagged after review: the review " + reviewLink + " is reviewed by 2 independent adversarial AI agents (` m `): verdicts " +
+		pr + "#issuecomment-21 " + pr + "#issuecomment-22, each bound to 0123456; all comments posted from the same GitHub account (alice), " +
+		"so agent independence is attested by the per-agent comments, not proven by identity (merge of o/r#3)"
+	for _, s := range []string{g.notes[0], g.comments[0]} {
+		if s != want {
+			t.Errorf("stamp %q", s)
+		}
 	}
 }
 

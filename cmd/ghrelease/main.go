@@ -199,7 +199,7 @@ func RootCmd() *cobra.Command {
 	f.StringVar(&o.review, "review", "", "the REVIEW GATE: the URL of a review or comment on THIS pull request (https://github.com/o/r/pull/N#pullrequestreview-ID, "+
 		"#issuecomment-ID or #discussion_rID) that holds the pull request's full 40-character head SHA, read from the API, and a line "+
 		"`Verdict: MERGE|MERGE-OK|SOUND|APPROVE` (DEFECT or BLOCK refuse; prose is never read), by someone other than the head commit's author; the same account with a line "+
-		"\"Reviewed-by: <N> agent(s), <model(s)>\" is stamped WITHOUT independent review (AI reviewers post under the author's own account: that line is an ATTESTATION, not proof of identity). "+
+		"\"Reviewed-by: <N> agent(s), <model(s)>\" is stamped WITHOUT independent review (AI reviewers post under the author's own account: that line is an ATTESTATION, not proof of identity; with 2 to 10 linked per-agent verdict comments see ghmerge --help: stamped as reviewed by N agents). "+
 		"Passed to ghmerge; for a pull request already merged it is checked here before the tag. An unreadable review is UNREAD: exit status 5, never a pass. "+
 		"One of --review and --no-review is required (except with --dry-run): the default is to refuse")
 	f.StringVar(&o.noReview, "no-review", "", "the REVIEW GATE, waived: tag although no review is cited; the reason is stamped in the release notes "+
