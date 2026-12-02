@@ -201,7 +201,8 @@ func TestReview204PreflightNamesTheDatabase(t *testing.T) {
 		in   string
 	}{
 		{config{sumdb: "sum.golang.org"}, StatusVerified, ""},
-		{config{sumdb: "sum.golang.org+033de0ae+Ac4zctda0e5eza"}, StatusVerified, ""},
+		{config{sumdb: publicKey}, StatusVerified, ""},
+		{config{sumdb: "sum.golang.org+033de0ae+Ac4zctda0e5eza"}, StatusNotPublic, "another database (sum.golang.org)"},
 		{config{sumdb: "off"}, StatusNotPublic, "GOSUMDB=off"},
 		{config{sumdb: ""}, StatusNotPublic, "GOSUMDB"},
 		{config{sumdb: "sum.golang.org", nosumdb: "github.com/o"}, StatusNotPublic, "GONOSUMDB"},

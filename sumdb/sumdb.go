@@ -81,6 +81,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -101,9 +102,15 @@ const (
 	maxOutput = 256 << 10
 )
 
-// publicDatabase is the database name a verdict is about; a variable only so
-// the hermetic real-go tests can stand a signed test database in for it.
-var publicDatabase = PublicDatabase
+// publicKey is the verifier key cmd/go ships for the public database
+// (cmd/go/internal/modfetch/key.go:8, Go 1.27.4).
+const publicKey = "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8"
+
+// publicGOSUMDB lists the whole GOSUMDB values (fields joined by one space)
+// that mean the public database: the bare default and go's own key, with no
+// URL. A variable only so the hermetic real-go tests can stand a signed test
+// database (key and URL) in for it.
+var publicGOSUMDB = []string{PublicDatabase, publicKey}
 
 // The seams, replaced by tests and by nothing in main.
 var (
@@ -328,6 +335,9 @@ type config struct {
 	// runs with GOENV=off and exactly these values: a `go env -w` by another
 	// session between rounds cannot change what a later round does.
 	pinned string
+	// server is set by wait when Options.Server replaces GOSUMDB for the go calls
+	// (the pin then names the public database by construction).
+	server bool
 }
 
 // pinnedVars are the variables that touch module fetching or verification and
@@ -450,11 +460,12 @@ func refusal(cfg config, mods []module.Version) (string, Status) {
 	}
 	// A verdict about another database is not one about the public database.
 	// Said here, not only in Preflight: Wait is exported. Only the NAME is
-	// published, never the key or the URL that follow it.
-	if f := strings.Fields(cfg.sumdb); len(f) > 0 {
-		if name, _, _ := strings.Cut(f[0], "+"); name != publicDatabase {
-			return fmt.Sprintf("GOSUMDB names another database (%s) than %s: a verdict about it is not one about the public database", excerpt([]byte(name)), publicDatabase), StatusNotPublic
-		}
+	// published, never the key or the URL that follow it. A GOSUMDB naming the
+	// public database with another key or URL is another database too: go trusts
+	// what that key signs.
+	if !cfg.server && !slices.Contains(publicGOSUMDB, strings.Join(strings.Fields(cfg.sumdb), " ")) {
+		name, _, _ := strings.Cut(strings.Fields(cfg.sumdb)[0], "+")
+		return fmt.Sprintf("GOSUMDB names another database (%[2]s), key or URL than the default %[1]s: a verdict about it is not one about the public database", PublicDatabase, excerpt([]byte(name))), StatusNotPublic
 	}
 	return "", StatusVerified
 }
@@ -764,7 +775,7 @@ func wait(parent context.Context, out io.Writer, mods []module.Version, timeout,
 	}
 	snapshot := cfg
 	if server != "" {
-		cfg.sumdb = "sum.golang.org " + server
+		cfg.sumdb, cfg.server = "sum.golang.org "+server, true
 	}
 	if why, st := refusal(cfg, mods); why != "" {
 		return Result{Status: st, Message: why}
