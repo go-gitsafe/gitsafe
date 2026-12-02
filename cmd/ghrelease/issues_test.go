@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/go-gitsafe/gitsafe/sumdb"
 )
 
 const issuesHelp = "Usage: ghmerge [flags]\n      --issues-waiver string   merge anyway\n      --no-review string\n"
@@ -45,6 +47,22 @@ func TestMergedButIssueOpenStillTagsAndExitsNonZero(t *testing.T) {
 	code, _, errs := waiveScenario(t, g)
 	if code != 1 || !g.tagged() || !strings.Contains(errs, "the run will exit 1") {
 		t.Errorf("exit %d, tagged %v: %s", code, g.tagged(), errs)
+	}
+}
+
+// Review #204 S5: open issues must not mask a sumdb verdict (6, 7).
+func TestOpenIssuesDoNotMaskASumdbVerdict(t *testing.T) {
+	for _, c := range []struct {
+		st   sumdb.Status
+		want int
+	}{{sumdb.StatusAbsent, 6}, {sumdb.StatusMismatch, 7}, {sumdb.StatusVerified, 1}} {
+		stubSumdb(t, sumdb.Result{Status: c.st, Message: "because"})
+		g := newWaiveMain()
+		g.script = [][]string{{run1("ci", "completed", "success")}}
+		g.mergeErr = errMergedIssuesOpen
+		if code, _, errs := waiveScenario(t, g); code != c.want {
+			t.Errorf("%s: exit %d, want %d: %s", c.st, code, c.want, errs)
+		}
 	}
 }
 

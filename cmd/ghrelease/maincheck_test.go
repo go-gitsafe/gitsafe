@@ -26,6 +26,7 @@ type fakeMain struct {
 	queries []url.Values
 	tagged  []string
 	release []string
+	notes   []string // the JSON body of each release created
 	prCalls int
 }
 
@@ -69,6 +70,8 @@ func (g *fakeMain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{}`)
 	case "POST /repos/o/r/releases":
 		g.release = append(g.release, r.URL.Path)
+		body, _ := io.ReadAll(r.Body)
+		g.notes = append(g.notes, string(body))
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprint(w, `{}`)
 	default:

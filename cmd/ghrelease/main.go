@@ -73,6 +73,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/ghbudget"
 	"github.com/go-gitsafe/gitsafe/relver"
 	"github.com/go-gitsafe/gitsafe/reviewgate"
+	"github.com/go-gitsafe/gitsafe/sumdb"
 	"github.com/go-gitsafe/gitsafe/waiver"
 	"github.com/spf13/cobra"
 )
@@ -137,6 +138,11 @@ type options struct {
 	// is required unless -dry-run, which merges and tags nothing.
 	review, noReview       string
 	reviewSet, noReviewSet bool
+	// waitSumdb and noSumdb: after the release, wait for the checksum database to
+	// know the tag (sumdbwait.go). noSumdb opts out, with a stamped reason.
+	waitSumdb  time.Duration
+	noSumdb    string
+	noSumdbSet bool
 }
 
 // errMergedIssuesOpen is ghmerge's exit status 3: the pull request WAS merged,
@@ -159,6 +165,7 @@ func RootCmd() *cobra.Command {
 			o.issuesWaiverSet = cmd.Flags().Changed("issues-waiver")
 			o.reviewSet = cmd.Flags().Changed("review")
 			o.noReviewSet = cmd.Flags().Changed("no-review")
+			o.noSumdbSet = cmd.Flags().Changed("no-sumdb")
 			if code := execute(args, o, cmd.OutOrStdout(), cmd.ErrOrStderr()); code != 0 {
 				return cliflags.Status(code)
 			}
@@ -197,6 +204,11 @@ func RootCmd() *cobra.Command {
 		"One of --review and --no-review is required (except with --dry-run): the default is to refuse")
 	f.StringVar(&o.noReview, "no-review", "", "the REVIEW GATE, waived: tag although no review is cited; the reason is stamped in the release notes "+
 		"and as a comment on the pull request; an empty reason is refused; opposite of --review")
+	f.DurationVar(&o.waitSumdb, "wait-sumdb", defaultWaitSumdb, "after the release, wait up to this long for sum.golang.org to know the new tag, asking as a consumer does "+
+		"(the real go command, package sumdb); must be above 0. Not verified in time or unreadable: the release stands, the run prints "+
+		"\"released, NOT yet verified on sumdb\" and exits 6 (7 if the database and the proxy disagree); an environment that opts out (GOPRIVATE/GONOSUMDB match, GOSUMDB=off or another database) is stamped in the release notes and exits 6, never 0 (--no-sumdb <reason> opts out on purpose). "+
+		"Not done with --release-only")
+	f.StringVar(&o.noSumdb, "no-sumdb", "", "do not wait for the checksum database; the reason is required (an empty one is refused) and is stamped in the release notes")
 	c.AddCommand(backfillCmd())
 	return c
 }
@@ -215,7 +227,9 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		notes = &s
 	}
 	if *releaseOnly {
-		return resumeRelease(args, *tokenFile, notes, o.makeLatest, stdout, stderr)
+		code := resumeRelease(args, *tokenFile, notes, o.makeLatest, stdout, stderr)
+		fmt.Fprintf(stdout, "--release-only: the wait for the checksum database was skipped; nothing says the tag is verified on sumdb\n")
+		return code
 	}
 	if o.waitMain < 0 {
 		fmt.Fprintf(stderr, "ghrelease: -wait-main %s: want a duration of 0 or more\n", o.waitMain)
@@ -226,6 +240,25 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "ghrelease: %v\n", err)
 		fmt.Fprintf(stderr, "usage: ghrelease [flags] [owner/repo] <pr-number> <tag>\n")
 		return 2
+	}
+	sumdbStamp, inheritedWhy := "", ""
+	if o.noSumdbSet {
+		why, err := sumdb.Waiver("--no-sumdb", o.noSumdb)
+		if err != nil {
+			fmt.Fprintf(stderr, "ghrelease: %v\n", err)
+			return 2
+		}
+		sumdbStamp, _ = sumdb.Stamp("Released", "--no-sumdb", why)
+	} else if o.waitSumdb <= 0 || o.waitSumdb > sumdb.MaxDeadline {
+		// Refused before anything is merged or tagged: sumdb.Wait would refuse it
+		// too, but as UNREAD, after the release.
+		fmt.Fprintf(stderr, "ghrelease: --wait-sumdb %s: want a duration in (0, %s] (to not wait, give --no-sumdb <reason>)\n", o.waitSumdb, sumdb.MaxDeadline)
+		return 2
+	} else if why := inheritedOptOut(repo, tag); why != "" {
+		// An opt-out nobody typed (GOSUMDB=off, a GOPRIVATE match, another
+		// database): stamped like --no-sumdb, and never exit 0 as verified.
+		inheritedWhy = why
+		sumdbStamp, _ = sumdb.Stamp("Released", "inherited environment, not --no-sumdb", why)
 	}
 	dir, _, _ := relver.SplitTag(tag) // "" for the root module; target has checked the shape
 	if o.issuesWaiverSet {
@@ -386,6 +419,13 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		} else {
 			fmt.Fprintf(stdout, "-wait-main 0: it would NOT wait for CI on the default branch\n")
 		}
+		if o.noSumdbSet {
+			fmt.Fprintf(stdout, "--no-sumdb: it would NOT wait for the checksum database, and would stamp the reason in the release notes\n")
+		} else if inheritedWhy != "" {
+			fmt.Fprintf(stdout, "the environment opts out of the checksum database (%s): it would NOT wait, stamp that in the release notes and exit %d\n", inheritedWhy, exitSumdbUnverified)
+		} else {
+			fmt.Fprintf(stdout, "after the release it would wait up to %s for the checksum database to know the tag (--wait-sumdb)\n", o.waitSumdb)
+		}
 		return 0
 	}
 
@@ -494,7 +534,14 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	// The release is part of the job: a tag without one leaves the
 	// repository's Releases page, and its Latest badge, on the previous
 	// version (go-gitsafe/gitsafe#59: three times on 2026-10-26).
-	if err := createRelease(token, repo, tag, notes, !lower && (dir == "" || o.makeLatest), nestedPrev(dir, prev), stamp); err != nil {
+	relStamp := stamp
+	if sumdbStamp != "" {
+		if relStamp != "" {
+			relStamp += "\n\n"
+		}
+		relStamp += sumdbStamp
+	}
+	if err := createRelease(token, repo, tag, notes, !lower && (dir == "" || o.makeLatest), nestedPrev(dir, prev), relStamp); err != nil {
 		return releaseMissing(stderr, repo, tag, err)
 	}
 	fmt.Fprintf(stdout, "released %s\n", tag)
@@ -507,10 +554,22 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "ghrelease: %s is released; catching up older tags stopped: %v\n", tag, err)
 		}
 	}
-	if issuesOpen {
+	// The release stands whatever follows. The checksum database lags the tag; a
+	// consumer's go get fails until it knows it, so ask, as a consumer does.
+	code := 0
+	if o.noSumdbSet {
+		fmt.Fprintf(stdout, "not waiting for the checksum database (--no-sumdb, stamped in the release notes)\n")
+	} else if inheritedWhy != "" {
+		fmt.Fprintf(stderr, "ghrelease: released, NOT verified on sumdb (%s): the environment opts out of the checksum database; stamped in the release notes (--no-sumdb <reason> says it on purpose)\n", inheritedWhy)
+		code = exitSumdbUnverified
+	} else {
+		code = sumdbWait(repo, tag, o.waitSumdb, stdout, stderr)
+	}
+	// Open issues say 1, but never over a sumdb verdict (6, 7) that is worse news.
+	if issuesOpen && code == 0 {
 		return 1
 	}
-	return 0
+	return code
 }
 
 // releaseMissing says, loudly, that the tag exists and its release does not,
