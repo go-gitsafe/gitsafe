@@ -80,7 +80,8 @@ func (f *reviewFake) serve(t *testing.T) {
 				"user": map[string]any{"login": f.reviewer}, "body": f.body, "state": "COMMENTED"})
 		case strings.HasPrefix(p, "/issues/comments/") && f.agents[strings.TrimPrefix(p, "/issues/comments/")] != "":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"user": map[string]any{"login": "alice"}, "body": f.agents[strings.TrimPrefix(p, "/issues/comments/")]})
+				"issue_url": "https://api.github.com/repos/" + reviewRepo + "/issues/1",
+				"user":      map[string]any{"login": "alice"}, "body": f.agents[strings.TrimPrefix(p, "/issues/comments/")]})
 		case strings.HasSuffix(p, "/commits"):
 			fmt.Fprint(w, "[]")
 		case strings.HasSuffix(p, "/merge"):
@@ -169,11 +170,11 @@ func TestPerAgentVerdictsAreStampedAsAgents(t *testing.T) {
 	if code != 0 || !f.merged {
 		t.Fatalf("code %d merged %v: %s", code, f.merged, errb)
 	}
-	if !strings.Contains(out, "reviewed by 2 independent adversarial AI agents (m)") || strings.Contains(out, "NOT independent") ||
+	if !strings.Contains(out, "reviewed by 2 independent adversarial AI agents (` m `)") || strings.Contains(out, "NOT independent") ||
 		strings.Contains(out, "not independent of the head author") {
 		t.Errorf("out = %q", out)
 	}
-	if len(f.comments) != 1 || !strings.Contains(f.comments[0], "reviewed by 2 independent adversarial AI agents (m)") ||
+	if len(f.comments) != 1 || !strings.Contains(f.comments[0], "reviewed by 2 independent adversarial AI agents (` m `)") ||
 		strings.Contains(f.comments[0], "WITHOUT independent review") || !strings.Contains(f.comments[0], "head "+reviewHead) {
 		t.Errorf("stamp = %q", f.comments)
 	}

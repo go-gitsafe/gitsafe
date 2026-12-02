@@ -164,9 +164,10 @@ func RootCmd() *cobra.Command {
 		"DEFECT or BLOCK anywhere refuses, and so does a review that is not APPROVED or COMMENTED (a PENDING one is private). "+
 		"Its author must differ from the author of the head commit. If they are the same account (AI reviewers post under the author's), a `Reviewed-by: <N> agent(s), <model(s)>` line "+
 		"turns the refusal into a WAIVER stamped on the pull request as merged WITHOUT independent review: an ATTESTATION, not proof of identity. "+
-		"If that summary links at least 2 (at most 10 are read; more are ignored) per-agent verdict comments of THIS pull request, each readable, bound to the full head SHA, with an approving `Verdict:` line "+
-		"and its own `Reviewer-agent: <id> (<model>)` line with distinct ids, the output and the stamp say it was reviewed by N independent adversarial AI agents (attested by those comments, not proven by identity) "+
-		"instead of NOT independent; a linked comment with DEFECT, BLOCK or another non-approving verdict refuses; any other doubt keeps the NOT independent wording. "+
+		"If that summary links 2 to 10 per-agent verdict comments of THIS pull request, all by the summary's own account, each readable, named by the API as on this pull request, bound to the full head SHA, with an approving `Verdict:` line "+
+		"and its own `Reviewer-agent: <id> (<model>)` line (id and model in [A-Za-z0-9._:-], at most 64 characters; distinct ids), the output and the stamp say it was reviewed by N independent adversarial AI agents (attested by those comments, not proven by identity) "+
+		"instead of NOT independent. The first 10 linked comments are always read and a DEFECT, BLOCK or other non-approving verdict in any of them refuses, whatever the order, the account or the SHA; "+
+		"with more than 10 links nothing is upgraded; any other doubt (including an unreadable comment, which is ignored) keeps the NOT independent wording. "+
 		"The merge is bound to the reviewed head: the request carries its SHA and the merge is refused if the head moved. "+
 		"A review that cannot be read is UNREAD: refused, exit status 5, never a pass")
 	f.StringVar(&o.noReview, "no-review", "", "merge without review evidence; the reason is posted as a comment on the pull request. "+

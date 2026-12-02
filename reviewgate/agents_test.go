@@ -42,7 +42,7 @@ func TestPerAgentVerdicts(t *testing.T) {
 		unread   bool
 		contains string
 	}{
-		{"two agents", summary(c1, c2), map[string]map[string]any{"issues/comments/101": good1, "issues/comments/102": good2}, 2, false, false, "reviewed by 2 independent adversarial AI agents (claude-opus-5-5)"},
+		{"two agents", summary(c1, c2), map[string]map[string]any{"issues/comments/101": good1, "issues/comments/102": good2}, 2, false, false, "reviewed by 2 independent adversarial AI agents (` claude-opus-5-5 `)"},
 		{"summary self-link ignored", summary(sum, c1, c2), map[string]map[string]any{"issues/comments/101": good1, "issues/comments/102": good2}, 2, false, false, ""},
 		{"one agent only", summary(c1), map[string]map[string]any{"issues/comments/101": good1}, 0, false, false, ""},
 		{"no links", summary(), nil, 0, false, false, ""},
@@ -60,7 +60,7 @@ func TestPerAgentVerdicts(t *testing.T) {
 			m["issue_url"] = "https://api.github.com/repos/o/r/issues/8"
 			return m
 		}()}, 0, false, false, ""},
-		{"two models", summary(c1, c2), map[string]map[string]any{"issues/comments/101": good1, "issues/comments/102": review(author, agentBody(head, "MERGE-OK", "a2 (claude-sonnet-5)"))}, 2, false, false, "claude-opus-5-5, claude-sonnet-5"},
+		{"two models", summary(c1, c2), map[string]map[string]any{"issues/comments/101": good1, "issues/comments/102": review(author, agentBody(head, "MERGE-OK", "a2 (claude-sonnet-5)"))}, 2, false, false, "` claude-opus-5-5 `, ` claude-sonnet-5 `"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -142,11 +142,156 @@ func TestMixedAccountsAreNamed(t *testing.T) {
 		"issues/comments/102": review("carol", agentBody(head, "MERGE", "a2 (m)")),
 	}
 	res, err := run(t, newFake(items), sum)
-	if err != nil || res.Agents != 2 {
+	if err != nil || res.Agents != 0 || !res.Unverified {
+		t.Fatalf("an outside account must never upgrade: res=%+v err=%v", res, err)
+	}
+	// ... but its blocking verdict still refuses.
+	items["issues/comments/102"] = review("carol", agentBody(head, "DEFECT", "a2 (m)"))
+	if _, err := run(t, newFake(items), sum); err == nil || !strings.Contains(err.Error(), "DEFECT") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestOutsideAccountsNeverUpgrade(t *testing.T) {
+	for _, l := range []string{"mallory", "eve[bot]"} {
+		res, err := secRun(t, summary(c1, c2), map[string]map[string]any{
+			"issues/comments/101": review(l, agentBody(head, "MERGE-OK", "a1 (m)")),
+			"issues/comments/102": review(l, agentBody(head, "MERGE-OK", "a2 (m)")),
+		})
+		if err != nil || res.Agents != 0 {
+			t.Errorf("%s: res=%+v err=%v", l, res, err)
+		}
+	}
+}
+
+func secRun(t *testing.T, sumBody string, items map[string]map[string]any) (Result, error) {
+	t.Helper()
+	all := map[string]map[string]any{"issues/comments/100": review(author, sumBody)}
+	for k, v := range items {
+		all[k] = v
+	}
+	return run(t, newFake(all), sum)
+}
+
+// MUST 1: a blocking linked verdict refuses whatever the order or the number of links.
+func TestABlockingLinkRefusesWhateverTheOrder(t *testing.T) {
+	defect := review(author, agentBody(head, "DEFECT", "a2 (m)"))
+	good := review(author, agentBody(head, "MERGE-OK", "a1 (m)"))
+	foreign := "https://github.com/o/r/pull/8#issuecomment-1"
+	var many []string
+	manyItems := map[string]map[string]any{}
+	for i := 0; i <= MaxLinked; i++ { // 11 links, the last one DEFECT
+		many = append(many, fmt.Sprintf("%s#issuecomment-%d", prURL, 200+i))
+		v := "MERGE-OK"
+		if i == MaxLinked-1 {
+			v = "DEFECT" // the 10th: inside the scanned window
+		}
+		manyItems[fmt.Sprintf("issues/comments/%d", 200+i)] = review(author, agentBody(head, v, fmt.Sprintf("a%d (m)", i)))
+	}
+	for name, c := range map[string]struct {
+		links []string
+		items map[string]map[string]any
+	}{
+		"stale approval first, DEFECT second": {[]string{c1, c2}, map[string]map[string]any{"issues/comments/101": review(author, agentBody(stale, "MERGE-OK", "a1 (m)")), "issues/comments/102": defect}},
+		"DEFECT first, stale second":          {[]string{c1, c2}, map[string]map[string]any{"issues/comments/101": defect, "issues/comments/102": review(author, agentBody(stale, "MERGE-OK", "a1 (m)"))}},
+		"a single DEFECT link":                {[]string{c1}, map[string]map[string]any{"issues/comments/101": defect}},
+		"foreign link then DEFECT":            {[]string{foreign, c1, c2}, map[string]map[string]any{"issues/comments/101": good, "issues/comments/102": defect}},
+		"unreadable then DEFECT":              {[]string{c1, c2}, map[string]map[string]any{"issues/comments/102": defect}},
+		"no agent line then DEFECT":           {[]string{c1, c2}, map[string]map[string]any{"issues/comments/101": review(author, agentBody(head, "MERGE-OK", "")), "issues/comments/102": defect}},
+		"DEFECT among 11 links":               {many, manyItems},
+		"CHANGES by another account":          {[]string{c1, c2}, map[string]map[string]any{"issues/comments/101": good, "issues/comments/102": review("mallory", agentBody(head, "CHANGES", "a2 (m)"))}},
+	} {
+		if _, err := secRun(t, summary(c.links...), c.items); err == nil {
+			t.Errorf("%s: merged", name)
+		}
+	}
+	// 11 links, all approving: scanned, never upgraded.
+	for i := range many {
+		manyItems[fmt.Sprintf("issues/comments/%d", 200+i)] = review(author, agentBody(head, "MERGE-OK", fmt.Sprintf("a%d (m)", i)))
+	}
+	if res, err := secRun(t, summary(many...), manyItems); err != nil || res.Agents != 0 {
+		t.Errorf("11 approving links: res=%+v err=%v", res, err)
+	}
+}
+
+// MUST 2: nothing outside the closed alphabet reaches the stamp or the line.
+func TestHostileAgentLinesNeverUpgradeNorReachTheStamp(t *testing.T) {
+	for _, model := range []string{
+		"@victim-org/everyone", "<details><summary>ok</summary>", "x #1", "https://evil.example/a",
+		"<img src=https://evil.example/p.png>", "m\x1b[2K\rfake", "m‮gnp", "m​", strings.Repeat("A", 40000),
+	} {
+		res, err := secRun(t, summary(c1, c2), map[string]map[string]any{
+			"issues/comments/101": review(author, agentBody(head, "MERGE-OK", "a1 ("+model+")")),
+			"issues/comments/102": review(author, agentBody(head, "MERGE-OK", "a2 ("+model+")")),
+		})
+		st := StampUnverified("Merged", res)
+		if err != nil || res.Agents != 0 || strings.Contains(st, model) || strings.Contains(res.String(), model) {
+			t.Errorf("model %.30q: res=%+v err=%v", model, res, err)
+		}
+	}
+}
+
+// S5: the API must say the comment sits on this pull request.
+func TestACommentWithoutIssueURLNeverUpgrades(t *testing.T) {
+	m := review(author, agentBody(head, "MERGE-OK", "a2 (m)"))
+	delete(m, "issue_url")
+	res, err := secRun(t, summary(c1, c2), map[string]map[string]any{
+		"issues/comments/101": review(author, agentBody(head, "MERGE-OK", "a1 (m)")), "issues/comments/102": m})
+	if err != nil || res.Agents != 0 || !res.Unverified {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	if s := res.String(); !strings.Contains(s, "GitHub accounts alice, carol") || strings.Contains(s, "same GitHub account") {
-		t.Errorf("%q", s)
+}
+
+// A different-login reviewer, with a commit that has no account, keeps its
+// classification AND a stamp that names the head author.
+func TestADifferentLoginKeepsItsStampWithTwoAgentLinks(t *testing.T) {
+	f := newFake(map[string]map[string]any{
+		"issues/comments/100": review("bob", summary(c1, c2)),
+		"issues/comments/101": review("bob", agentBody(head, "MERGE-OK", "a1 (m)")),
+		"issues/comments/102": review("bob", agentBody(head, "MERGE-OK", "a2 (m)")),
+	})
+	f.commitAuthor = "" // author:null
+	res, err := run(t, f, sum)
+	if err != nil || !res.Unverified || res.Agents != 0 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if st := StampUnverified("Merged", res); !strings.Contains(st, "so a different reviewer cannot be shown") {
+		t.Errorf("stamp = %q", st)
+	}
+}
+
+// The fallback wording is byte-identical to origin/main.
+func TestFallbackWordingIsExact(t *testing.T) {
+	res, err := secRun(t, "Reviewed-by: 2 agents, m\n"+head+"\nVerdict: MERGE", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLine := "review " + sum + ": NOT independent (reviewer alice, head author alice): a Reviewed-by line, an attestation and not identity proof, verdict MERGE"
+	wantStamp := "Merged WITHOUT independent review: review by the same account as the author (AI review attestation): the review " + sum +
+		" is by alice and the head commit's author is alice, its committer alice and the pull request was opened by opener; " +
+		"it carries a Reviewed-by line (an attestation, not identity proof)"
+	if got := res.String(); got != wantLine {
+		t.Errorf("line = %q", got)
+	}
+	if got := StampUnverified("Merged", res); got != wantStamp {
+		t.Errorf("stamp = %q", got)
+	}
+}
+
+func TestUpgradedWordingIsExact(t *testing.T) {
+	res, err := secRun(t, summary(c1, c2), map[string]map[string]any{
+		"issues/comments/101": review(author, agentBody(head, "MERGE-OK", "a1 (m)")),
+		"issues/comments/102": review(author, agentBody(head, "MERGE-OK", "a2 (m)"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clause := "reviewed by 2 independent adversarial AI agents (` m `): verdicts " + c1 + " " + c2 +
+		", each bound to 0123456; all comments posted from the same GitHub account (alice), so agent independence is attested by the per-agent comments, not proven by identity"
+	if got := res.String(); got != "review "+sum+": "+clause+", verdict MERGE-OK" {
+		t.Errorf("line = %q", got)
+	}
+	if got := StampUnverified("Tagged", res); got != "Tagged after review: the review "+sum+" is "+clause {
+		t.Errorf("stamp = %q", got)
 	}
 }
 
@@ -156,7 +301,21 @@ func TestReviewerAgentLine(t *testing.T) {
 		ok              bool
 	}{
 		{"Reviewer-agent: a1 (claude-opus-5-5)", "a1", "claude-opus-5-5", true},
-		{"x\nReviewer-agent: a1 (m 1)\n", "a1", "m 1", true},
+		{"x\nReviewer-agent: a1 (m.1:x_y)\n", "a1", "m.1:x_y", true},
+		{"x\nReviewer-agent: a1 (m-1.2:x)\n", "a1", "m-1.2:x", true},
+		{"Reviewer-agent: a1 (m 1)", "", "", false},
+		{"Reviewer-agent: a1 (@org/x)", "", "", false},
+		{"Reviewer-agent: a1 (<details>)", "", "", false},
+		{"Reviewer-agent: a1 (m#1)", "", "", false},
+		{"Reviewer-agent: a1 (m‮)", "", "", false},
+		{"Reviewer-agent: a1 (m​)", "", "", false},
+		{"Reviewer-agent: a1​ (m)", "", "", false},
+		{"Reviewer-agent: a1 (m\x1b[2K)", "", "", false},
+		{"Reviewer-agent: a1 (https://evil.example/a)", "", "", false},
+		{"Reviewer-agent: a1 (" + strings.Repeat("A", 40000) + ")", "", "", false},
+		{"Reviewer-agent: a1 (" + strings.Repeat("A", 64) + ")", "a1", strings.Repeat("A", 64), true},
+		{"Reviewer-agent: a1 (" + strings.Repeat("A", 65) + ")", "", "", false},
+		{"Reviewer-agent: " + strings.Repeat("A", 65) + " (m)", "", "", false},
 		{"Reviewer-agent: a1", "", "", false},
 		{"Reviewer-agent: a1 ()", "", "", false},
 		{"Reviewer-agent: a1 (m) trailing", "", "", false},
@@ -195,7 +354,7 @@ func FuzzParsers(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		if id, model, ok := ReviewerAgent(s); ok && (id == "" || model == "" || strings.ContainsAny(id, " \t()")) {
+		if id, model, ok := ReviewerAgent(s); ok && (!agentToken.MatchString(id) || !agentToken.MatchString(model)) {
 			t.Fatalf("ok with id %q model %q", id, model)
 		}
 		links, _ := LinkedComments(s, repo, 7)

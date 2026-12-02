@@ -109,11 +109,11 @@ type Result struct {
 	// Reviewed-by line stands in for it. The caller must stamp it (StampUnverified).
 	Unverified bool
 	// Agents > 0: the unverified review is backed by that many distinct per-agent
-	// verdict comments (see agents.go); Model, Verdicts (their URLs), Logins (the
-	// accounts that posted them) and HeadSHA complete the sentence.
-	Agents           int
-	Model, HeadSHA   string
-	Verdicts, Logins []string
+	// verdict comments (see agents.go); Model (code spans), Verdicts (their
+	// canonical URLs) and HeadSHA complete the sentence.
+	Agents         int
+	Model, HeadSHA string
+	Verdicts       []string
 }
 
 func (r Result) String() string {
@@ -379,6 +379,11 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw, opener
 	case attestation.MatchString(it.Body):
 		res.Attested, res.Unverified = true, true
 		res.HeadSHA = headSHA
+		// Only the same-account case (the fleet's agents): a different login keeps
+		// its classification and its stamp, which names the head author.
+		if !same {
+			break
+		}
 		if res, err = upgrade(get, api, repo, number, headSHA, raw, it.Body, res); err != nil {
 			return Result{}, err
 		}

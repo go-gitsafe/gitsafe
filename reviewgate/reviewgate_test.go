@@ -73,7 +73,8 @@ func getter(t *testing.T) func(string, any) error {
 }
 
 func review(user, body string) map[string]any {
-	return map[string]any{"user": map[string]any{"login": user}, "body": body, "state": "COMMENTED"}
+	return map[string]any{"user": map[string]any{"login": user}, "body": body, "state": "COMMENTED",
+		"issue_url": "https://api.github.com/repos/o/r/issues/7"}
 }
 
 func run(t *testing.T, f *fake, url string) (Result, error) {
