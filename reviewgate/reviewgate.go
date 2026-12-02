@@ -76,6 +76,9 @@ import (
 	"github.com/go-gitsafe/gitsafe/waiver"
 )
 
+// errNoVerdict: a body with no `Verdict:` line at all (as opposed to a blocking one).
+var errNoVerdict = errors.New("it holds no line `Verdict: MERGE|MERGE-OK|SOUND|APPROVE` (upper case, alone on its line)")
+
 // ExitUnread is the exit status for a review that could not be read. It is
 // distinct from refusal (1) and misuse (2), and from ghmerge's 3 and 4.
 const ExitUnread = 5
@@ -105,10 +108,19 @@ type Result struct {
 	// Unverified: independence from the head author could not be shown, and a
 	// Reviewed-by line stands in for it. The caller must stamp it (StampUnverified).
 	Unverified bool
+	// Agents > 0: the unverified review is backed by that many distinct per-agent
+	// verdict comments (see agents.go); Model, Verdicts (their URLs), Logins (the
+	// accounts that posted them) and HeadSHA complete the sentence.
+	Agents           int
+	Model, HeadSHA   string
+	Verdicts, Logins []string
 }
 
 func (r Result) String() string {
 	who := "by " + r.Reviewer + ", not the head author " + r.HeadAuthor
+	if r.Unverified && r.Agents > 0 {
+		return fmt.Sprintf("review %s: %s, verdict %s", r.URL, r.agentsClause(), r.Word)
+	}
 	if r.Unverified {
 		who = "NOT independent (reviewer " + shown(r.Reviewer) + ", head author " + shown(r.HeadAuthor) +
 			"): a Reviewed-by line, an attestation and not identity proof"
@@ -126,6 +138,9 @@ func shown(login string) string {
 // StampUnverified is the public record of a review whose independence could not
 // be shown, for a pass with Unverified set. verb is "Merged" or "Tagged".
 func StampUnverified(verb string, r Result) string {
+	if r.Agents > 0 {
+		return fmt.Sprintf("%s after review: the review %s is %s", verb, r.URL, r.agentsClause())
+	}
 	who := "the head commit's author is " + shown(r.HeadAuthor)
 	if r.Committer != "" {
 		who += ", its committer " + r.Committer
@@ -363,6 +378,10 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw, opener
 	case independent:
 	case attestation.MatchString(it.Body):
 		res.Attested, res.Unverified = true, true
+		res.HeadSHA = headSHA
+		if res, err = upgrade(get, api, repo, number, headSHA, raw, it.Body, res); err != nil {
+			return Result{}, err
+		}
 	case !same:
 		return Result{}, fmt.Errorf("review %s: a commit of the pull request, or the reviewer, has no GitHub account, so \"not the author\" cannot be shown; "+
 			"add a `Reviewed-by: <N> agent(s), <model(s)>` line (it is then stamped WITHOUT independent review)", raw)
@@ -443,7 +462,7 @@ func verdict(body string) (string, error) {
 		}
 	}
 	if word == "" {
-		return "", errors.New("it holds no line `Verdict: MERGE|MERGE-OK|SOUND|APPROVE` (upper case, alone on its line)")
+		return "", errNoVerdict
 	}
 	return word, nil
 }

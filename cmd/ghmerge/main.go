@@ -164,6 +164,9 @@ func RootCmd() *cobra.Command {
 		"DEFECT or BLOCK anywhere refuses, and so does a review that is not APPROVED or COMMENTED (a PENDING one is private). "+
 		"Its author must differ from the author of the head commit. If they are the same account (AI reviewers post under the author's), a `Reviewed-by: <N> agent(s), <model(s)>` line "+
 		"turns the refusal into a WAIVER stamped on the pull request as merged WITHOUT independent review: an ATTESTATION, not proof of identity. "+
+		"If that summary links at least 2 (at most 10 are read; more are ignored) per-agent verdict comments of THIS pull request, each readable, bound to the full head SHA, with an approving `Verdict:` line "+
+		"and its own `Reviewer-agent: <id> (<model>)` line with distinct ids, the output and the stamp say it was reviewed by N independent adversarial AI agents (attested by those comments, not proven by identity) "+
+		"instead of NOT independent; a linked comment with DEFECT, BLOCK or another non-approving verdict refuses; any other doubt keeps the NOT independent wording. "+
 		"The merge is bound to the reviewed head: the request carries its SHA and the merge is refused if the head moved. "+
 		"A review that cannot be read is UNREAD: refused, exit status 5, never a pass")
 	f.StringVar(&o.noReview, "no-review", "", "merge without review evidence; the reason is posted as a comment on the pull request. "+
@@ -249,6 +252,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	// status 5, never a pass.
 	reviewed := pr.Head.SHA // the one commit the merge below may merge
 	unverified := ""
+	byAgents := false // the unverified review is backed by per-agent verdict comments
 	if o.reviewSet {
 		res, err := reviewgate.Check(func(u string, into any) error { return get(token, u, into) },
 			apiBase, repo, number, pr.Head.SHA, o.review, pr.User.Login)
@@ -263,6 +267,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s#%d: %s\n", repo, number, res)
 		if res.Unverified {
 			unverified = reviewgate.StampUnverified("Merged", res)
+			byAgents = res.Agents > 0
 		}
 	}
 	if pr.Merged {
@@ -433,7 +438,11 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — the stamp of the review without independence could not be posted: %v\n", repo, number, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "%s#%d: the review is not independent of the head author; stamp posted\n", repo, number)
+		if byAgents {
+			fmt.Fprintf(stdout, "%s#%d: the review rests on independent per-agent verdict comments, attested not proven; stamp posted\n", repo, number)
+		} else {
+			fmt.Fprintf(stdout, "%s#%d: the review is not independent of the head author; stamp posted\n", repo, number)
+		}
 	}
 	// The merge carries the reviewed SHA: GitHub itself refuses (409) a head that moved.
 	mergeSHA, err := merge(token, repo, number, *squash, reviewed)

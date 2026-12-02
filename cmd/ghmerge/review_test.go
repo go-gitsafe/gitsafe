@@ -31,8 +31,9 @@ type reviewFake struct {
 	requests       []string
 	comments       []string
 	merged         bool
-	alreadyMerged  bool   // the pull request is merged before ghmerge looks
-	mergeBody      string // the body of the merge request
+	alreadyMerged  bool              // the pull request is merged before ghmerge looks
+	mergeBody      string            // the body of the merge request
+	agents         map[string]string // issue comment id -> body of a per-agent verdict
 }
 
 func (f *reviewFake) serve(t *testing.T) {
@@ -77,6 +78,9 @@ func (f *reviewFake) serve(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"user": map[string]any{"login": f.reviewer}, "body": f.body, "state": "COMMENTED"})
+		case strings.HasPrefix(p, "/issues/comments/") && f.agents[strings.TrimPrefix(p, "/issues/comments/")] != "":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"user": map[string]any{"login": "alice"}, "body": f.agents[strings.TrimPrefix(p, "/issues/comments/")]})
 		case strings.HasSuffix(p, "/commits"):
 			fmt.Fprint(w, "[]")
 		case strings.HasSuffix(p, "/merge"):
@@ -147,6 +151,30 @@ func TestAnAttestedSelfReviewIsStampedWithoutIndependence(t *testing.T) {
 	}
 	if len(f.comments) != 1 || !strings.Contains(f.comments[0], "Merged WITHOUT independent review") ||
 		!strings.Contains(f.comments[0], "head "+reviewHead) {
+		t.Errorf("stamp = %q", f.comments)
+	}
+}
+
+// The summary links two per-agent verdicts bound to the head: the line and the
+// stamp say so and never claim a self-review.
+func TestPerAgentVerdictsAreStampedAsAgents(t *testing.T) {
+	pr := "https://github.com/go-gitsafe/gitsafe/pull/1"
+	f := &reviewFake{reviewer: "alice",
+		body: "Verdict: MERGE\n" + reviewHead + "\n" + pr + "#issuecomment-21\n" + pr + "#issuecomment-22\nReviewed-by: 2 agents, m",
+		agents: map[string]string{
+			"21": reviewHead + "\nReviewer-agent: a1 (m)\nVerdict: MERGE-OK",
+			"22": reviewHead + "\nReviewer-agent: a2 (m)\nVerdict: SOUND",
+		}}
+	code, out, errb := reviewRun(t, f, "--review", reviewURL)
+	if code != 0 || !f.merged {
+		t.Fatalf("code %d merged %v: %s", code, f.merged, errb)
+	}
+	if !strings.Contains(out, "reviewed by 2 independent adversarial AI agents (m)") || strings.Contains(out, "NOT independent") ||
+		strings.Contains(out, "not independent of the head author") {
+		t.Errorf("out = %q", out)
+	}
+	if len(f.comments) != 1 || !strings.Contains(f.comments[0], "reviewed by 2 independent adversarial AI agents (m)") ||
+		strings.Contains(f.comments[0], "WITHOUT independent review") || !strings.Contains(f.comments[0], "head "+reviewHead) {
 		t.Errorf("stamp = %q", f.comments)
 	}
 }
