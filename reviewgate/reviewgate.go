@@ -76,6 +76,11 @@ import (
 	"github.com/go-gitsafe/gitsafe/waiver"
 )
 
+// isDefect says err is the refusal of a `Verdict: DEFECT` line, the one blocking
+// word a later verdict on the head may supersede (see supersedable). BLOCK and
+// every other word are never superseded.
+func isDefect(err error) bool { return err != nil && err.Error() == "its verdict is DEFECT" }
+
 // errNoVerdict: a body with no `Verdict:` line at all (as opposed to a blocking one).
 var errNoVerdict = errors.New("it holds no line `Verdict: MERGE|MERGE-OK|SOUND|APPROVE` (upper case, alone on its line)")
 
@@ -114,9 +119,20 @@ type Result struct {
 	Agents         int
 	Model, HeadSHA string
 	Verdicts       []string
+	// Superseded: canonical URLs of linked DEFECT comments that were bound to an
+	// older head and answered by this review (same Reviewer-agent, current head).
+	Superseded []string
 }
 
 func (r Result) String() string {
+	s := r.base()
+	if len(r.Superseded) > 0 {
+		s += "; superseded stale DEFECT " + strings.Join(r.Superseded, " ")
+	}
+	return s
+}
+
+func (r Result) base() string {
 	who := "by " + r.Reviewer + ", not the head author " + r.HeadAuthor
 	if r.Unverified && r.Agents > 0 {
 		return fmt.Sprintf("review %s: %s, verdict %s", r.URL, r.agentsClause(), r.Word)
@@ -138,6 +154,14 @@ func shown(login string) string {
 // StampUnverified is the public record of a review whose independence could not
 // be shown, for a pass with Unverified set. verb is "Merged" or "Tagged".
 func StampUnverified(verb string, r Result) string {
+	s := stampUnverified(verb, r)
+	if len(r.Superseded) > 0 {
+		s += "; superseded stale DEFECT " + strings.Join(r.Superseded, " ") + " (bound to an older head, same Reviewer-agent, answered by a verdict on the head)"
+	}
+	return s
+}
+
+func stampUnverified(verb string, r Result) string {
 	if r.Agents > 0 {
 		return fmt.Sprintf("%s after review: the review %s is %s", verb, r.URL, r.agentsClause())
 	}
@@ -426,6 +450,39 @@ func sha(body, head string) error {
 // the plain line.
 func verdict(body string) (string, error) {
 	var word string
+	for _, rest := range verdictRests(body) {
+		if blocking[rest] {
+			return "", fmt.Errorf("its verdict is %s", rest)
+		}
+		if !approving[rest] {
+			return "", fmt.Errorf("its verdict line %q is not one of MERGE, MERGE-OK, SOUND, APPROVE", "Verdict:"+rest)
+		}
+		if word == "" {
+			word = rest
+		}
+	}
+	if word == "" {
+		return "", errNoVerdict
+	}
+	return word, nil
+}
+
+// onlyDefect says every Verdict line of body is a DEFECT: a comment that also
+// carries a BLOCK (or any other word) is never superseded, whatever its order.
+func onlyDefect(body string) bool {
+	rests := verdictRests(body)
+	for _, rest := range rests {
+		if rest != "DEFECT" {
+			return false
+		}
+	}
+	return len(rests) > 0
+}
+
+// verdictRests returns the value of each `Verdict:` line of body that is the
+// reviewer's own (not fenced, indented or in an HTML comment), in order.
+func verdictRests(body string) []string {
+	var rests []string
 	var fence string // the opening fence run while inside a fenced code block
 	body = htmlComment.ReplaceAllString(body, "")
 	if i := strings.Index(body, "<!--"); i >= 0 {
@@ -455,19 +512,7 @@ func verdict(body string) (string, error) {
 		if !ok {
 			continue
 		}
-		rest = strings.Trim(rest, " \t")
-		if blocking[rest] {
-			return "", fmt.Errorf("its verdict is %s", rest)
-		}
-		if !approving[rest] {
-			return "", fmt.Errorf("its verdict line %q is not one of MERGE, MERGE-OK, SOUND, APPROVE", "Verdict:"+rest)
-		}
-		if word == "" {
-			word = rest
-		}
+		rests = append(rests, strings.Trim(rest, " \t"))
 	}
-	if word == "" {
-		return "", errNoVerdict
-	}
-	return word, nil
+	return rests
 }
