@@ -28,7 +28,9 @@ func noVerify(args []string) bool {
 var userHomeDir = os.UserHomeDir
 
 // guardedHooksDir is the directory git must read hooks from.
-var guardedHooksDir = func() string {
+var guardedHooksDir = defaultGuardedHooksDir
+
+func defaultGuardedHooksDir() string {
 	home, err := userHomeDir()
 	if err != nil {
 		return ""

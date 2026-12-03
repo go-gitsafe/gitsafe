@@ -8,6 +8,15 @@ import (
 	"testing"
 )
 
+// TestMain makes git "read" the guarded hooks directory in every scope, so the
+// older tests do not depend on the machine's own core.hooksPath (a CI runner
+// has none). The tests of the refusal itself set their own.
+func TestMain(m *testing.M) {
+	guardedHooksDir = func() string { return "/g" }
+	hooksPathReader = func(string) (string, bool) { return "/g", true }
+	os.Exit(m.Run())
+}
+
 func TestNoVerifyIsRefusedAndOtherFlagsAreNot(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -65,14 +74,14 @@ func TestAnUnknownHomeDirectoryIsNeverAMatch(t *testing.T) {
 	old := userHomeDir
 	t.Cleanup(func() { userHomeDir = old })
 	userHomeDir = func() (string, error) { return "/home/u", nil }
-	if got := guardedHooksDir(); got != "/home/u/.config/git/hooks" {
+	if got := defaultGuardedHooksDir(); got != "/home/u/.config/git/hooks" {
 		t.Errorf("guardedHooksDir = %q", got)
 	}
 	if !samePath("~/.config/git/hooks", "/home/u/.config/git/hooks") {
 		t.Error("~ was not expanded")
 	}
 	userHomeDir = func() (string, error) { return "", errors.New("no home") }
-	if got := guardedHooksDir(); got != "" {
+	if got := defaultGuardedHooksDir(); got != "" {
 		t.Errorf("guardedHooksDir with no home = %q, want empty", got)
 	}
 	// Without the error check, "~/x" would become "/x" and match this.
