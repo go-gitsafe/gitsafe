@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-gitsafe/gitsafe/amendmerged"
 	"github.com/go-gitsafe/gitsafe/bgstatus"
@@ -90,7 +91,7 @@ are printed through the redactor, the same way the guards print.`,
 		},
 	}
 	home, _ := os.UserHomeDir()
-	c.Flags().StringVar(&dir, "transcripts", filepath.Join(home, ".claude", "projects"),
+	c.PersistentFlags().StringVar(&dir, "transcripts", filepath.Join(home, ".claude", "projects"),
 		"directory of Claude Code transcripts to read")
 	c.Flags().StringVar(&rule, "rule", "", "only this rule (bypass, secretarg, discard, pipestatus, bgstatus, readback, sigpipe, literaltick, literaltick-legacy, ghbyhand, waiveenv, sshweak, testrun, chainedgate, shellwork, stalebase, amendmerged, volatile, and the counting-only eqword and eqword-intended)")
 	c.Flags().BoolVar(&escaped, "escaped", false,
@@ -102,7 +103,76 @@ are printed through the redactor, the same way the guards print.`,
 	c.Flags().BoolVar(&full, "full", false,
 		"print each example command whole, newlines and all, instead of one "+
 			"truncated line -- a reconstruction of a long command is not the command")
+	c.AddCommand(refusalsCmd(&dir))
 	return c
+}
+
+// refusalsCmd is `guardscan refusals`: what the hooks DID refuse, by message,
+// and how often the very next Bash call was refused too.
+func refusalsCmd(dir *string) *cobra.Command {
+	var since time.Duration
+	var examples int
+	c := &cobra.Command{
+		Use:   "refusals",
+		Short: "Count the Bash calls a hook actually refused, by message, and what the retry cost",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			refs, files, err := Refusals(*dir, time.Now().Add(-since), maxLine)
+			if err != nil {
+				fmt.Fprintf(stderr, "guardscan: %v\n", err)
+				return cliflags.Status(1)
+			}
+			// ⛔ NO TRANSCRIPT READ IS NOT "NO REFUSALS".
+			if files == 0 {
+				fmt.Fprintf(stderr, "guardscan: no transcript under %s touched in the last %s: nothing was measured\n", *dir, since)
+				return cliflags.Status(1)
+			}
+			r := redact.New()
+			checks := rules(*dir, os.Getenv("HOME"), os.Getenv("TMPDIR"))
+			now := func(command string) []string {
+				var names []string
+				for name, check := range checks {
+					if !countingOnly[name] && check(command).Found {
+						names = append(names, name)
+					}
+				}
+				sort.Strings(names)
+				return names
+			}
+			rows := groupRefusals(refs, now)
+			one := 0
+			for _, row := range rows {
+				one += row.OneTurn
+			}
+			fmt.Fprintf(stdout, "read %d transcript(s) touched in the last %s: %d refused Bash call(s), %d followed by a call that passed, %d by another refusal\n",
+				files, since, len(refs), one, len(refs)-one)
+			for _, row := range rows {
+				fmt.Fprintf(stdout, "\n%5d  %s  (retry also refused: %d)\n", row.N, row.Head, row.N-row.OneTurn)
+				if len(row.CurrentBy) > 0 {
+					fmt.Fprintf(stdout, "       rules matching these commands today: %s\n", joinCounts(row.CurrentBy))
+				}
+				for i, command := range sortedKeys(row.Examples) {
+					if i >= examples {
+						break
+					}
+					fmt.Fprintf(stdout, "       %s\n", oneLine(r.String(command)))
+				}
+			}
+			return nil
+		},
+	}
+	c.Flags().DurationVar(&since, "since", 7*24*time.Hour, "only refusals in this window")
+	c.Flags().IntVar(&examples, "examples", 2, "distinct commands to show per message")
+	return c
+}
+
+func joinCounts(m map[string]int) string {
+	parts := make([]string, 0, len(m))
+	for _, k := range sortedKeys(m) {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, m[k]))
+	}
+	return strings.Join(parts, " ")
 }
 
 // countingOnly are the rows that count and that guard-bash does not run: their

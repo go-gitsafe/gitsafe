@@ -181,8 +181,8 @@ func run(stdin io.Reader, stdout io.Writer) int {
 	// escape, for the reason above. See [readback].
 	if f := readback.Check(p.ToolInput.Command); f.Found() {
 		return deny(stdout, fmt.Sprintf(
-			"Refused: %s.\n\n%s\n\n%s",
-			f.Why(), f.String(), readback.Advice))
+			"Refused: %s.\n\n%s\n\nCopy this line instead:\n  %s\n\n%s",
+			f.Why(), f.String(), f.Fix(), readback.Advice))
 	}
 	// ⛔ `git checkout -b work origin/main` reads as "branch from main" and
 	// branches from whatever this clone last fetched. On 2026-11-07 one session

@@ -52,6 +52,19 @@ const Advice = "Read the file on the NEXT turn, not on this line. To see the out
 // Found reports whether this finding is a refusal.
 func (f Finding) Found() bool { return f.Writer != "" }
 
+// Fix is the corrected command line for THIS finding, ready to copy.
+//
+// ⛔ MEASURED: 2041 readback refusals in a week, 261 retried and refused again.
+// The generic advice made the operator compose the line; the line is already
+// known: the writer, `&&`, and the reader behind `brief`, which keeps the
+// writer's failure and the reader's output on one line.
+func (f Finding) Fix() string {
+	if !f.Found() {
+		return ""
+	}
+	return strings.TrimSpace(f.Writer) + " && brief -n 20 -- " + strings.TrimSpace(f.Reader)
+}
+
 // Why names the act, for a caller that prints it.
 func (f Finding) Why() string {
 	return "a command line exits with its LAST statement's status, so a line that reads back " +
