@@ -65,7 +65,10 @@ func (f Finding) Fix() string {
 	// ⛔ Only when the line IS writer + reader and nothing else: any other
 	// statement (a `cd`, a `go vet` between them) would be dropped by a copy,
 	// and a piped reader would be refused again. Then no line is offered.
-	if !f.Found() || !f.whole {
+	if !f.Found() {
+		return ""
+	}
+	if !f.whole {
 		return ""
 	}
 	return strings.TrimSpace(f.Writer) + " && brief -n 20 -- " + strings.TrimSpace(f.Reader)

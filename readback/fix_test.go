@@ -19,6 +19,12 @@ func TestFixIsTheCorrectedLine(t *testing.T) {
 	}
 }
 
+func TestFixNeedsAFinding(t *testing.T) {
+	if got := (Finding{whole: true, Reader: "cat f"}).Fix(); got != "" {
+		t.Errorf("a finding with no writer offered %q", got)
+	}
+}
+
 // ⛔ A copied line that drops a statement runs the command somewhere else, or
 // skips a step: offer none unless the line is exactly writer + plain reader.
 func TestFixIsWithheldWhenACopyWouldChangeTheCommand(t *testing.T) {
