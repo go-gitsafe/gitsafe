@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,8 +106,10 @@ func TestRefusalsErrorsOnAnUnreadableRootOrFile(t *testing.T) {
 		f.Close()
 		t.Skip("file readable despite mode 000 (running as root)")
 	}
-	if _, _, err := Refusals(dir, time.Time{}, 1<<20); err == nil {
-		t.Error("an unreadable transcript was skipped silently")
+	// The OPEN error itself, not a later read error on a nil file.
+	_, _, err := Refusals(dir, time.Time{}, 1<<20)
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("an unreadable transcript: err = %v, want a permission error", err)
 	}
 }
 

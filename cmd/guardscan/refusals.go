@@ -43,13 +43,13 @@ type bashCall struct {
 // refused today and was not then is not a refusal that cost anything.
 func Refusals(dir string, cutoff time.Time, maxLine int) (refs []Refusal, files int, err error) {
 	err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			if path == dir {
-				return err // a root that cannot be read is not an empty machine
-			}
-			return nil
+		if path == dir && err != nil {
+			return err // a root that cannot be read is not an empty machine
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
+		// An unreadable subtree reaches here as its directory entry, so IsDir
+		// skips it and the rest is still measured; d is nil only for the root,
+		// which returned above.
+		if d == nil || d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 			return nil
 		}
 		if info, e := d.Info(); e != nil || info.ModTime().Before(cutoff) {
