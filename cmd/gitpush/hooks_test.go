@@ -90,6 +90,41 @@ func TestAnUnknownHomeDirectoryIsNeverAMatch(t *testing.T) {
 	}
 }
 
+// TestTheRealReaderAsksGit drives defaultHooksPathReader against real git
+// configuration files, so that "unset" and "set" are told apart by git itself.
+func TestTheRealReaderAsksGit(t *testing.T) {
+	dir := t.TempDir()
+	global := dir + "/gitconfig"
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	t.Chdir(dir)
+	for _, scope := range []string{"", "global", "local"} {
+		if v, ok := defaultHooksPathReader(scope); ok || v != "" {
+			t.Errorf("unset, scope %q: got %q, %v", scope, v, ok)
+		}
+	}
+	if err := os.WriteFile(global, []byte("[core]\n\thooksPath = /g\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"", "global"} {
+		if v, ok := defaultHooksPathReader(scope); !ok || v != "/g" {
+			t.Errorf("global set, scope %q: got %q, %v", scope, v, ok)
+		}
+	}
+	if v, ok := defaultHooksPathReader("local"); ok || v != "" {
+		t.Errorf("global only, scope local: got %q, %v", v, ok)
+	}
+	if out, err := exec.Command("git", "config", "--local", "core.hooksPath", "").CombinedOutput(); err != nil {
+		t.Fatalf("git config: %v %s", err, out)
+	}
+	if v, ok := defaultHooksPathReader("local"); ok || v != "" {
+		t.Errorf("empty value must read as unset: got %q, %v", v, ok)
+	}
+}
+
 // inEmptyRepo runs a gitpush with a repository that has no remote, so that
 // a push that got past the hook refusals stops harmlessly at "cannot read the
 // URL", and returns what it said on stderr.

@@ -40,7 +40,9 @@ func defaultGuardedHooksDir() string {
 
 // hooksPathReader answers `git config --get [--global|--local] core.hooksPath`
 // for a scope ("" is the effective value); ok is false when it is unset.
-var hooksPathReader = func(scope string) (string, bool) {
+var hooksPathReader = defaultHooksPathReader
+
+func defaultHooksPathReader(scope string) (string, bool) {
 	args := []string{"config", "--get"}
 	if scope != "" {
 		args = append(args, "--"+scope)
