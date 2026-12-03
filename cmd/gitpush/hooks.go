@@ -24,9 +24,12 @@ func noVerify(args []string) bool {
 	return false
 }
 
+// userHomeDir is a var so a test can make the home directory unknown.
+var userHomeDir = os.UserHomeDir
+
 // guardedHooksDir is the directory git must read hooks from.
 var guardedHooksDir = func() string {
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return ""
 	}
@@ -50,7 +53,7 @@ var hooksPathReader = func(scope string) (string, bool) {
 // samePath compares a configured value, with ~ expanded, to the guarded dir.
 func samePath(value, guarded string) bool {
 	if value == "~" || strings.HasPrefix(value, "~/") {
-		home, err := os.UserHomeDir()
+		home, err := userHomeDir()
 		if err != nil {
 			return false
 		}

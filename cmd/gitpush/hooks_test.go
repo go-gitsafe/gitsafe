@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -51,7 +54,74 @@ func TestHooksPathProblem(t *testing.T) {
 			t.Errorf("%s: problem %q, want %q", c.name, got, c.bad)
 		}
 	}
+	// "." == "." would pass every comparison: only the empty-dir check refuses.
+	fakeHooks(t, map[string]string{"global": ".", "": "."})
 	if hooksPathProblem("") == "" {
 		t.Error("an unknown guarded dir was accepted")
+	}
+}
+
+func TestAnUnknownHomeDirectoryIsNeverAMatch(t *testing.T) {
+	old := userHomeDir
+	t.Cleanup(func() { userHomeDir = old })
+	userHomeDir = func() (string, error) { return "/home/u", nil }
+	if got := guardedHooksDir(); got != "/home/u/.config/git/hooks" {
+		t.Errorf("guardedHooksDir = %q", got)
+	}
+	if !samePath("~/.config/git/hooks", "/home/u/.config/git/hooks") {
+		t.Error("~ was not expanded")
+	}
+	userHomeDir = func() (string, error) { return "", errors.New("no home") }
+	if got := guardedHooksDir(); got != "" {
+		t.Errorf("guardedHooksDir with no home = %q, want empty", got)
+	}
+	if samePath("~/x", "~/x") || samePath("~/x", "x") {
+		t.Error("a ~ path matched although the home directory is unknown")
+	}
+}
+
+// inEmptyRepo runs a gitpush with a repository that has no remote, so that
+// a push that got past the hook refusals stops harmlessly at "cannot read the
+// URL", and returns what it said on stderr.
+func inEmptyRepo(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	t.Chdir(dir)
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	code := run(args, os.Stdout, f)
+	b, _ := os.ReadFile(f.Name())
+	return code, string(b)
+}
+
+func TestRunRefusesNoVerifyBeforeAnythingElse(t *testing.T) {
+	fakeHooks(t, map[string]string{"global": "/g", "": "/g"})
+	old := guardedHooksDir
+	guardedHooksDir = func() string { return "/g" }
+	t.Cleanup(func() { guardedHooksDir = old })
+	code, said := inEmptyRepo(t, "--no-verify", "origin", "main")
+	if code != 1 || !strings.Contains(said, "--no-verify") {
+		t.Fatalf("code %d, said %q", code, said)
+	}
+	code, said = inEmptyRepo(t, "origin", "main")
+	if code != 1 || strings.Contains(said, "--no-verify") || !strings.Contains(said, "cannot read the URL") {
+		t.Fatalf("a push without the flag was judged as one with it, or stopped elsewhere: code %d, said %q", code, said)
+	}
+}
+
+func TestRunRefusesAForeignHooksPath(t *testing.T) {
+	old := guardedHooksDir
+	guardedHooksDir = func() string { return "/g" }
+	t.Cleanup(func() { guardedHooksDir = old })
+	fakeHooks(t, map[string]string{"global": "/g", "local": "/elsewhere", "": "/elsewhere"})
+	code, said := inEmptyRepo(t, "origin", "main")
+	if code != 1 || !strings.Contains(said, "core.hooksPath") {
+		t.Fatalf("code %d, said %q", code, said)
 	}
 }
