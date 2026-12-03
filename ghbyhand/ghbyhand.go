@@ -526,7 +526,7 @@ func checkAPI(st string, words []string) Finding {
 		return Finding{
 			Match:   short(st),
 			Act:     "read the GitHub API (`gh api` GET)",
-			Instead: "ghget " + p + " [--paginate] [--field a.b.c]",
+			Instead: ghgetLine(p, words),
 			Read:    true,
 		}
 	}

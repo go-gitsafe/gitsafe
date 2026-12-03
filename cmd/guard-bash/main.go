@@ -180,9 +180,13 @@ func run(stdin io.Reader, stdout io.Writer) int {
 	// statement's whatever the flag says, so this rule does not read it. No
 	// escape, for the reason above. See [readback].
 	if f := readback.Check(p.ToolInput.Command); f.Found() {
+		copyLine := ""
+		if fix := f.Fix(); fix != "" {
+			copyLine = "Copy this line instead:\n  " + fix + "\n\n"
+		}
 		return deny(stdout, fmt.Sprintf(
-			"Refused: %s.\n\n%s\n\n%s",
-			f.Why(), f.String(), readback.Advice))
+			"Refused: %s.\n\n%s\n\n%s%s",
+			f.Why(), f.String(), copyLine, readback.Advice))
 	}
 	// ⛔ `git checkout -b work origin/main` reads as "branch from main" and
 	// branches from whatever this clone last fetched. On 2026-11-07 one session

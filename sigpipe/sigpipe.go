@@ -96,9 +96,10 @@ type Finding struct {
 // Advice is what to do instead. A guard that says no without saying what to do
 // gets worked around.
 const Advice = "Let it finish and read the file afterwards: " +
-	"`cmd > /tmp/out.txt 2>&1; head -5 /tmp/out.txt` — which also keeps the " +
-	"command's own exit status, and keeps the rest of the output for when five " +
-	"lines turn out not to be the answer. " +
+	"`brief -n 5 --head -- cmd` — it runs the command to the end, shows five " +
+	"lines and exits with the command's own status; for more, redirect to a " +
+	"durable file (`> ~/Documents/VCS/GIT/localhost/out-<topic>.txt 2>&1`) and " +
+	"read it with the Read tool on the NEXT call. " +
 	"`GITSAFE_ALLOW_SIGPIPE=1` in front of one command is the escape, for a " +
 	"producer that is MEANT to be sampled rather than finished."
 

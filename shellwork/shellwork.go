@@ -137,10 +137,9 @@ func Check(cmd string) Finding {
 		stages := shellcmd.Stages(st)
 		if len(stages) > 1 {
 			return Finding{
-				Kind:  "a pipeline",
-				Match: strings.TrimSpace(st),
-				Instead: "redirect and read the file instead -- `cmd > /tmp/out.txt 2>&1` " +
-					"then read it -- which also keeps the command's own exit status",
+				Kind:    "a pipeline",
+				Match:   strings.TrimSpace(st),
+				Instead: pipelineInstead(stages),
 			}
 		}
 		for _, stage := range stages {
@@ -174,6 +173,69 @@ func Check(cmd string) Finding {
 		}
 	}
 	return Finding{}
+}
+
+// pipelineInstead builds the corrected command for a pipeline, ready to copy.
+//
+// ⛔ MEASURED: 4945 refusals in one week (guardscan refusals), 1144 of them
+// retried and refused again. The old text said `cmd > /tmp/out.txt 2>&1` then
+// "read it": /tmp is refused by the volatile rule, and "then read it" on the
+// same line is refused by readback. The advice produced the next refusal.
+// So: `head`/`tail` of one command is `brief`, and anything else is a redirect
+// to a durable directory read on the NEXT turn with the Read tool.
+func pipelineInstead(stages []string) string {
+	const durable = "~/Documents/VCS/GIT/localhost/out-<topic>.txt"
+	if len(stages) == 2 {
+		if n, head, ok := headTail(stages[1]); ok {
+			cmd := strings.TrimSpace(stages[0])
+			flag := ""
+			if head {
+				flag = " --head"
+			}
+			return "this is `brief`: `brief -n " + n + flag + " -- " + cmd + "` prints the " +
+				map[bool]string{true: "first", false: "last"}[head] + " " + n +
+				" lines and exits with the command's own status"
+		}
+	}
+	left := strings.TrimSpace(stages[0])
+	return "redirect to a durable file: `" + left + " > " + durable + " 2>&1`, then read it " +
+		"in your NEXT call with the Read tool (filter with Read offset/limit, or a Go program; " +
+		"keep it out of the volatile dirs, and do not read it on the same line)"
+}
+
+// headTail parses `head`/`tail` with a plain count: -n N, -nN, -N, or none (10).
+func headTail(stage string) (n string, head, ok bool) {
+	w := strings.Fields(stage)
+	if len(w) == 0 || (base(w[0]) != "head" && base(w[0]) != "tail") {
+		return "", false, false
+	}
+	head = base(w[0]) == "head"
+	n = "10"
+	rest := w[1:]
+	switch {
+	case len(rest) == 0:
+	case len(rest) == 1 && isCount(strings.TrimPrefix(rest[0], "-n")) && strings.HasPrefix(rest[0], "-n"):
+		n = strings.TrimPrefix(rest[0], "-n")
+	case len(rest) == 1 && strings.HasPrefix(rest[0], "-") && isCount(rest[0][1:]):
+		n = rest[0][1:]
+	case len(rest) == 2 && rest[0] == "-n" && isCount(rest[1]):
+		n = rest[1]
+	default:
+		return "", false, false
+	}
+	return n, head, true
+}
+
+func isCount(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // inStage looks for an interpreter doing the work.

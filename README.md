@@ -1312,10 +1312,18 @@ it.
 The rule above ends by advising *run the command on its own and read its status*,
 and `shellwork` further down says it in the shape people actually type:
 
-    redirect and read the file instead -- `cmd > /tmp/out.txt 2>&1`
-    which also keeps the command's own exit status
+    `head`/`tail` pipeline  ->  brief -n N [--head] -- <cmd>      (the exact line)
+    any other pipeline      ->  redirect to a durable file, Read it on the NEXT call
 
-The advice is right and the shape is wrong, and `guard-bash` taught it to itself:
+Measured with `guardscan refusals` (168 h of transcripts, 14092 refused Bash
+calls, 2589 followed by another refusal): the old advice named `/tmp`, which the
+volatile rule refuses, so 1144 of 4945 pipeline refusals were retried and refused
+again. A refusal now prints the corrected command; no rule was relaxed.
+`guardscan refusals [--since 168h] [--examples] [--transcripts DIR]` prints the
+cost per message (count, retry chain); an unreadable root or transcript is an
+error, never "no refusals".
+
+The earlier advice was right in principle and wrong in shape, and `guard-bash` taught it to itself:
 
     mutsweep -dir . -- go test ./... > $L 2>&1; echo "mutsweep rc=$?" >> $L
 
