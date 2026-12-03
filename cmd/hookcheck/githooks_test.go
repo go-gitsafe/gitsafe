@@ -329,7 +329,7 @@ func TestAnOlderBuildThatAnswersTheSameIsUndeterminedNotGreen(t *testing.T) {
 	if code := run([]string{"-git", "-hooks-dir", hooks, "-from", src}, &out, &errb); code != exitUndetermined {
 		t.Fatalf("code = %d, want %d\n%s%s", code, exitUndetermined, out.String(), errb.String())
 	}
-	if !strings.Contains(out.String(), "is right on all 4") {
+	if !strings.Contains(out.String(), "is right on all 5") {
 		t.Errorf("the rows are still reported:\n%s", out.String())
 	}
 	for _, want := range []string{"UNDETERMINED", "v0.45.0", "v0.59.0", "not a pass", "staletools -releases"} {

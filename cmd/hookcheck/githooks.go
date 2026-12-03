@@ -75,6 +75,10 @@ type gitCase struct {
 	refs string
 }
 
+// budgetRefuses names the row on which the stub budgetgate refuses; on every
+// other pre-push row it allows.
+const budgetRefuses = "budgetgate refuses an otherwise ordinary push"
+
 var gitCases = []gitCase{
 	{"pre-push", "a credential in the remote URL", "refuse", "small",
 		[]string{"origin", "https://" + ghp + "@github.com/go-gitsafe/probe.git"},
@@ -89,6 +93,9 @@ var gitCases = []gitCase{
 		[]string{"origin", "https://github.com/go-gitsafe/probe.git"},
 		"refs/heads/probe %HEAD% refs/heads/probe " + zeros + "\n"},
 	{"pre-push", "an ordinary branch, small files", "allow", "small",
+		[]string{"origin", "https://github.com/go-gitsafe/probe.git"},
+		"refs/heads/probe %HEAD% refs/heads/probe " + zeros + "\n"},
+	{"pre-push", budgetRefuses, "refuse", "small",
 		[]string{"origin", "https://github.com/go-gitsafe/probe.git"},
 		"refs/heads/probe %HEAD% refs/heads/probe " + zeros + "\n"},
 	{"post-checkout", "a credential in the remote URL", "refuse", "cred",
@@ -186,6 +193,22 @@ func askGit(hook string, c gitCase, dir, head string) string {
 	cmd := exec.Command(hook, c.args...)
 	cmd.Dir = dir
 	cmd.Env = cleanEnv()
+	if c.hook == "pre-push" {
+		// The guard runs `budgetgate pre-push` last. The real one judges the probe
+		// repository by rules of its own (and may not be installed on the machine
+		// that runs this), so a stub answers in its place: allowing by default,
+		// refusing on the row that asks for it. What is probed is that the guard
+		// obeys the answer.
+		code := "0"
+		if c.name == budgetRefuses {
+			code = "1"
+		}
+		stub := filepath.Join(filepath.Dir(dir), "stub-budgetgate-"+code)
+		if os.MkdirAll(stub, 0o755) == nil &&
+			os.WriteFile(filepath.Join(stub, "budgetgate"), []byte("#!/bin/sh\ncat >/dev/null\nexit "+code+"\n"), 0o755) == nil {
+			cmd.Env = append(cmd.Env, "PATH="+stub+string(os.PathListSeparator)+os.Getenv("PATH"))
+		}
+	}
 	cmd.Stdin = strings.NewReader(strings.ReplaceAll(c.refs, "%HEAD%", head))
 	err := cmd.Run()
 	var ee *exec.ExitError

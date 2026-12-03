@@ -67,8 +67,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if code := judgeMutationTemps(args, refs, stderr); code != 0 {
 		return code
 	}
+	if code := judgeBudget(args, refs, stdout, stderr); code != 0 {
+		return code
+	}
 	return chain(args, bytes.NewReader(refs), stdout, stderr)
 }
+
+// judgeBudget is a var so the tests of the older judges need no budgetgate.
+var judgeBudget = judgeBudgetgate
+
+func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
 
 // judgeBranchDeletes refuses a ref update that deletes a branch (a zero new
 // sha on refs/heads/...), whatever spelling asked for it: --delete, -d, a
