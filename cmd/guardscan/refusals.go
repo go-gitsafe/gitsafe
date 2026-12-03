@@ -42,14 +42,24 @@ type bashCall struct {
 // refused today and was not then is not a refusal that cost anything.
 func Refusals(dir string, cutoff time.Time, maxLine int) (refs []Refusal, files int, err error) {
 	err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
+		if err != nil {
+			if path == dir {
+				return err // a root that cannot be read is not an empty machine
+			}
+			return nil
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 			return nil
 		}
 		if info, e := d.Info(); e != nil || info.ModTime().Before(cutoff) {
 			return nil
 		}
 		files++
-		refs = append(refs, refusalsIn(path, cutoff, maxLine)...)
+		more, e := refusalsIn(path, cutoff, maxLine)
+		if e != nil {
+			return e
+		}
+		refs = append(refs, more...)
 		return nil
 	})
 	return refs, files, err
@@ -74,10 +84,10 @@ type tLine struct {
 	} `json:"message"`
 }
 
-func refusalsIn(path string, cutoff time.Time, maxLine int) []Refusal {
+func refusalsIn(path string, cutoff time.Time, maxLine int) ([]Refusal, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer f.Close()
 
@@ -135,7 +145,7 @@ func refusalsIn(path string, cutoff time.Time, maxLine int) []Refusal {
 		}
 		out = append(out, Refusal{File: path, Time: c.ts, Command: c.command, Head: c.head, Turns: turns})
 	}
-	return out
+	return out, nil
 }
 
 func resultText(raw json.RawMessage) string {

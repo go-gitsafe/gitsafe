@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -61,5 +62,62 @@ func TestRefusalsSkipsOldFiles(t *testing.T) {
 	_, files, _ := Refusals(dir, time.Now().Add(-time.Hour), 1<<20)
 	if files != 0 {
 		t.Errorf("read %d files, want 0", files)
+	}
+}
+
+func TestRefusalsReadsArrayContentAndOrdersByCount(t *testing.T) {
+	dir := t.TempDir()
+	arr := `{"timestamp":"2026-12-03T10:00:00Z","message":{"content":[{"type":"tool_result","tool_use_id":%q,"is_error":true,"content":[{"type":"text","text":"PreToolUse:Bash hook error: Refused: %s."}]}]}}`
+	lines := []string{
+		useLine("1", "a", "2026-12-03T10:00:00Z"), fmt.Sprintf(arr, "1", "rare"),
+		useLine("2", "b", "2026-12-03T10:00:01Z"), fmt.Sprintf(arr, "2", "common"),
+		useLine("3", "c", "2026-12-03T10:00:02Z"), fmt.Sprintf(arr, "3", "common"),
+	}
+	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refs, _, err := Refusals(dir, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), 1<<20)
+	if err != nil || len(refs) != 3 {
+		t.Fatalf("refs=%d err=%v", len(refs), err)
+	}
+	rows := groupRefusals(refs, nil)
+	if len(rows) != 2 || rows[0].Head != "common." || rows[0].N != 2 || rows[1].Head != "rare." {
+		t.Errorf("rows = %+v %+v", rows[0], rows[1])
+	}
+	// equal counts order by head
+	tie := groupRefusals([]Refusal{{Head: "b", Turns: 1}, {Head: "a", Turns: 1}}, nil)
+	if tie[0].Head != "a" {
+		t.Errorf("tie order = %q first", tie[0].Head)
+	}
+}
+
+func TestRefusalsErrorsOnAnUnreadableRootOrFile(t *testing.T) {
+	if _, _, err := Refusals(filepath.Join(t.TempDir(), "missing"), time.Time{}, 1<<20); err == nil {
+		t.Error("a missing root read as an empty machine")
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "s.jsonl")
+	if err := os.WriteFile(p, []byte("x\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.Open(p); err == nil {
+		f.Close()
+		t.Skip("file readable despite mode 000 (running as root)")
+	}
+	if _, _, err := Refusals(dir, time.Time{}, 1<<20); err == nil {
+		t.Error("an unreadable transcript was skipped silently")
+	}
+}
+
+func TestRefusalsCommandSaysNothingWasMeasured(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"refusals", "--transcripts", t.TempDir()}, &out, &errb); code != 1 ||
+		!strings.Contains(errb.String(), "nothing was measured") {
+		t.Errorf("empty dir: exit %d, stderr %q", code, errb.String())
+	}
+	errb.Reset()
+	if code := run([]string{"refusals", "--transcripts", filepath.Join(t.TempDir(), "missing")}, &out, &errb); code != 1 ||
+		!strings.Contains(errb.String(), "guardscan:") {
+		t.Errorf("missing dir: exit %d, stderr %q", code, errb.String())
 	}
 }
