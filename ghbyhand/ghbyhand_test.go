@@ -50,6 +50,8 @@ func TestRefuses(t *testing.T) {
 		{"workflow enable", "gh workflow enable ci.yml -R go-simd/highway", "ghrepo <owner/repo> actions enable"},
 		{"api PATCH enabling issues", "gh api -X PATCH repos/go-simd/highway -F has_issues=true", "ghrepo <owner/repo> issues enable|disable|status"},
 		{"repo edit enabling issues", "gh repo edit go-simd/highway --enable-issues", "issues enable|disable|status"},
+		{"api DELETE of an org runner", "gh api -X DELETE orgs/go-fleettools/actions/runners/207", "ghrunner remove --org"},
+		{"api DELETE of a repo runner", "gh api --method DELETE repos/o/r/actions/runners/7", "ghrunner remove --org"},
 		{"api POST creating a security advisory", "gh api repos/go-authn/krb5/security-advisories -f summary=x", "ghadvisory <owner/repo> --new"},
 		{"api PATCH publishing a security advisory", "gh api -X PATCH repos/o/r/security-advisories/GHSA-aaaa-bbbb-cccc -f state=published", "ghadvisory <owner/repo> publish"},
 		{"pr close", "gh pr close 77 -R go-fft/fft", "ghpr"},
