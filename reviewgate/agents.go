@@ -178,7 +178,7 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		// that stays linked blocks: link only the verdicts of the head).
 		_, verr := verdict(it.Body)
 		why, superseded := "", false
-		if isDefect(verr) {
+		if isDefect(verr) && onlyDefect(it.Body) {
 			here := r.kind == "review" ||
 				(r.kind == "comment" && strings.HasSuffix(it.IssueURL, fmt.Sprintf("/issues/%d", number))) ||
 				(r.kind == "inline" && strings.HasSuffix(it.PullURL, fmt.Sprintf("/pulls/%d", number)))

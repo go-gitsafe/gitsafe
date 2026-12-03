@@ -450,6 +450,39 @@ func sha(body, head string) error {
 // the plain line.
 func verdict(body string) (string, error) {
 	var word string
+	for _, rest := range verdictRests(body) {
+		if blocking[rest] {
+			return "", fmt.Errorf("its verdict is %s", rest)
+		}
+		if !approving[rest] {
+			return "", fmt.Errorf("its verdict line %q is not one of MERGE, MERGE-OK, SOUND, APPROVE", "Verdict:"+rest)
+		}
+		if word == "" {
+			word = rest
+		}
+	}
+	if word == "" {
+		return "", errNoVerdict
+	}
+	return word, nil
+}
+
+// onlyDefect says every Verdict line of body is a DEFECT: a comment that also
+// carries a BLOCK (or any other word) is never superseded, whatever its order.
+func onlyDefect(body string) bool {
+	rests := verdictRests(body)
+	for _, rest := range rests {
+		if rest != "DEFECT" {
+			return false
+		}
+	}
+	return len(rests) > 0
+}
+
+// verdictRests returns the value of each `Verdict:` line of body that is the
+// reviewer's own (not fenced, indented or in an HTML comment), in order.
+func verdictRests(body string) []string {
+	var rests []string
 	var fence string // the opening fence run while inside a fenced code block
 	body = htmlComment.ReplaceAllString(body, "")
 	if i := strings.Index(body, "<!--"); i >= 0 {
@@ -479,19 +512,7 @@ func verdict(body string) (string, error) {
 		if !ok {
 			continue
 		}
-		rest = strings.Trim(rest, " \t")
-		if blocking[rest] {
-			return "", fmt.Errorf("its verdict is %s", rest)
-		}
-		if !approving[rest] {
-			return "", fmt.Errorf("its verdict line %q is not one of MERGE, MERGE-OK, SOUND, APPROVE", "Verdict:"+rest)
-		}
-		if word == "" {
-			word = rest
-		}
+		rests = append(rests, strings.Trim(rest, " \t"))
 	}
-	if word == "" {
-		return "", errNoVerdict
-	}
-	return word, nil
+	return rests
 }

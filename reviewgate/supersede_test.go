@@ -51,6 +51,7 @@ func TestSupersessionStaysRefusedUnlessEveryConditionHolds(t *testing.T) {
 		"same id, another model":            {citing("a1 (m)"), defectOn(old, "a1 (n)"), "differs"},
 		"another account":                   {citing("a1 (m)"), review("mallory", agentBody(old, "DEFECT", "a1 (m)")), "another account"},
 		"a BLOCK is never superseded":       {citing("a1 (m)"), review(author, agentBody(old, "BLOCK", "a1 (m)")), "its verdict is BLOCK"},
+		"a DEFECT then a BLOCK":             {citing("a1 (m)"), review(author, agentBody(old, "DEFECT", "a1 (m)")+"Verdict: BLOCK\n"), "its verdict is DEFECT"},
 		"comment of another pull request": {citing("a1 (m)"), map[string]any{"user": map[string]any{"login": author}, "body": agentBody(old, "DEFECT", "a1 (m)"),
 			"state": "COMMENTED", "issue_url": "https://api.github.com/repos/o/r/issues/9"}, "its verdict is DEFECT"},
 	} {
