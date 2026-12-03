@@ -75,7 +75,8 @@ func TestAnUnknownHomeDirectoryIsNeverAMatch(t *testing.T) {
 	if got := guardedHooksDir(); got != "" {
 		t.Errorf("guardedHooksDir with no home = %q, want empty", got)
 	}
-	if samePath("~/x", "~/x") || samePath("~/x", "x") {
+	// Without the error check, "~/x" would become "/x" and match this.
+	if samePath("~/x", "/x") || samePath("~/x", "~/x") || samePath("~/x", "x") {
 		t.Error("a ~ path matched although the home directory is unknown")
 	}
 }
