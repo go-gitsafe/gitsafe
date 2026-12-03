@@ -17,7 +17,9 @@ func noVerify(args []string) bool {
 		if a == "--" {
 			return false // what follows is a remote or a refspec
 		}
-		if a == "--no-verify" {
+		// git's parse-options accepts any unambiguous prefix of a long option;
+		// "--no-ver" is ambiguous with --no-verbose, "--no-veri" is not.
+		if len(a) >= len("--no-veri") && strings.HasPrefix("--no-verify", a) {
 			return true
 		}
 	}

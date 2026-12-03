@@ -31,6 +31,10 @@ func TestNoVerifyIsRefusedAndOtherFlagsAreNot(t *testing.T) {
 	}{
 		{[]string{"--no-verify", "origin", "main"}, true},
 		{[]string{"origin", "main", "--no-verify"}, true},
+		{[]string{"--no-veri", "origin"}, true},
+		{[]string{"--no-verif", "origin"}, true},
+		{[]string{"--no-ver", "origin"}, false}, // ambiguous with --no-verbose: git rejects it
+		{[]string{"--no-verifyx", "origin"}, false},
 		{[]string{"-u", "origin", "main"}, false},
 		{[]string{"--verify", "origin"}, false},
 		{[]string{"--", "--no-verify"}, false},
