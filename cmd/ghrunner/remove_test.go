@@ -2,12 +2,17 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/go-gitsafe/gitsafe/ghauth"
 )
 
 // fakeOrg serves one runner and records every request. deleted flips on a
@@ -126,5 +131,92 @@ func TestRemoveSubcommandUsage(t *testing.T) {
 		if !strings.Contains(errb.String(), "usage: ghrunner remove") {
 			t.Fatalf("%v: %q", args, errb.String())
 		}
+	}
+}
+
+func withToken(t *testing.T, tok string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if tok == "" {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(home, ghauth.DefaultFile), []byte(tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The subcommand end to end: the token comes from the file, the API is the fake.
+func TestRemoveSubcommandReadsTheTokenFileAndRemoves(t *testing.T) {
+	withToken(t, "tok")
+	f := &fakeOrg{body: runnerJSON("garm-x", "offline", false), delCode: 204}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	old := apiBase
+	apiBase = srv.URL
+	t.Cleanup(func() { apiBase = old })
+	var out, errb bytes.Buffer
+	if code := run([]string{"remove", "--org", "o", "--id", "207", "--name", "garm-x"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %q", code, errb.String())
+	}
+	if f.deletes() != 1 {
+		t.Fatalf("requests %v", f.requests)
+	}
+	// A refusal inside the call is the command's exit status too.
+	var out2, err2 bytes.Buffer
+	if code := run([]string{"remove", "--org", "o", "--id", "207", "--name", "nope"}, &out2, &err2); code != 1 {
+		t.Fatalf("exit %d, want 1: %q", code, err2.String())
+	}
+}
+
+func TestRemoveSubcommandWithoutATokenFileSendsNothing(t *testing.T) {
+	withToken(t, "")
+	f := &fakeOrg{body: runnerJSON("garm-x", "offline", false), delCode: 204}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	old := apiBase
+	apiBase = srv.URL
+	t.Cleanup(func() { apiBase = old })
+	var out, errb bytes.Buffer
+	if code := run([]string{"remove", "--org", "o", "--id", "207"}, &out, &errb); code != 1 {
+		t.Fatalf("exit %d, want 1: %q", code, errb.String())
+	}
+	if len(f.requests) != 0 {
+		t.Fatalf("requests sent without a token: %v", f.requests)
+	}
+}
+
+func TestRemoveOrgRunnerTransportAndRequestErrors(t *testing.T) {
+	var out, errb bytes.Buffer
+	// An org the URL parser refuses: no request is built.
+	if code := removeOrgRunner("http://x", "tok", "bad\x7forg", 1, "", &out, &errb); code != 1 || !strings.Contains(errb.String(), "nothing was deleted") {
+		t.Fatalf("exit %d: %q", code, errb.String())
+	}
+	// A transport that fails on the DELETE only: the GET passed, so the
+	// refusal wording must differ and no success is printed.
+	f := &fakeOrg{body: runnerJSON("garm-x", "offline", false), delCode: 204}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	old := httpDo
+	t.Cleanup(func() { httpDo = old })
+	httpDo = func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodDelete {
+			return nil, errors.New("boom Bearer tok")
+		}
+		return http.DefaultClient.Do(req)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := removeOrgRunner(srv.URL, "tok", "o", 207, "", &out, &errb); code != 1 {
+		t.Fatalf("exit %d: %q", code, errb.String())
+	}
+	if !strings.Contains(errb.String(), "request failed") || strings.Contains(errb.String(), "boom") || out.Len() != 0 {
+		t.Fatalf("stderr %q stdout %q", errb.String(), out.String())
+	}
+	// A transport that fails on every request: the first read refuses.
+	httpDo = func(*http.Request) (*http.Response, error) { return nil, errors.New("down") }
+	errb.Reset()
+	if code := removeOrgRunner(srv.URL, "tok", "o", 207, "", &out, &errb); code != 1 || !strings.Contains(errb.String(), "nothing was deleted") {
+		t.Fatalf("exit %d: %q", code, errb.String())
 	}
 }
