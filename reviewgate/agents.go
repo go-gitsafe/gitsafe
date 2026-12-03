@@ -25,6 +25,12 @@ package reviewgate
 //     closed alphabet of agentToken, with distinct ids. Any other doubt keeps the
 //     plain "NOT independent" classification.
 //
+// Exception to 1 (supersession): a linked DEFECT is skipped, and named in the
+// output, only when it is bound to a full 40-hex SHA other than the head (and
+// names no abbreviation of the head), and BOTH it and the citing review carry
+// an explicit `Reviewer-agent:` line, equal, from the same account. A `Reviewed-by`
+// line names a model, not an agent, and is never an identity. See supersedable.
+//
 // Third-party text reaches a public stamp, so only what the alphabet admits is
 // ever printed, and the models in code spans.
 
@@ -154,7 +160,8 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 	}
 	ids := map[string]bool{}
 	models := map[string]bool{}
-	var urls []string
+	var urls, supersededURLs []string
+	sumID := agentIdentity(body)
 	for _, r := range scan {
 		path := map[string]string{
 			"review":  fmt.Sprintf("pulls/%d/reviews/%d", number, r.id),
@@ -170,6 +177,23 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		// whoever wrote the comment and whatever SHA it names (a round-1 DEFECT
 		// that stays linked blocks: link only the verdicts of the head).
 		_, verr := verdict(it.Body)
+		why, superseded := "", false
+		if isDefect(verr) {
+			here := r.kind == "review" ||
+				(r.kind == "comment" && strings.HasSuffix(it.IssueURL, fmt.Sprintf("/issues/%d", number))) ||
+				(r.kind == "inline" && strings.HasSuffix(it.PullURL, fmt.Sprintf("/pulls/%d", number)))
+			why, superseded = supersedable(it, res.Reviewer, headSHA, sumID)
+			superseded = superseded && here
+		}
+		if superseded {
+			// Named in the output, never counted as an agent verdict.
+			supersededURLs = append(supersededURLs, canonical(repo, number, r))
+			eligible = false
+			continue
+		}
+		if why != "" {
+			verr = fmt.Errorf("%w%s", verr, why) // what is missing, for the operator
+		}
 		if verr != nil && !errors.Is(verr, errNoVerdict) {
 			return Result{}, fmt.Errorf("linked review %s: %w", canonical(repo, number, r), verr)
 		}
@@ -203,6 +227,7 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		models[model] = true
 		urls = append(urls, canonical(repo, number, r))
 	}
+	res.Superseded = supersededURLs
 	if !eligible {
 		return res, nil
 	}
@@ -214,6 +239,51 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 	sort.Strings(ms)
 	res.Agents, res.Model, res.Verdicts = len(ids), strings.Join(ms, ", "), urls
 	return res, nil
+}
+
+// agentIdentity is the lower-cased "id (model)" of the one Reviewer-agent line of
+// body, or "" when there is none (or more than one, or a hostile one). The
+// `Reviewed-by: N agent(s), <model>` line names a model, never an agent, and is
+// not an identity.
+func agentIdentity(body string) string {
+	id, model, ok := ReviewerAgent(body)
+	if !ok {
+		return ""
+	}
+	return strings.ToLower(id + " (" + model + ")")
+}
+
+// supersedable says whether a linked comment whose verdict refused (verr) is a
+// DEFECT superseded by the cited review, which is bound to head and is written
+// by reviewer. ALL must hold: the verdict word is DEFECT (a BLOCK is never
+// superseded); the comment is written by the same account as the cited review;
+// it names at least one full 40-hex SHA and none of its hex runs is the head or
+// an abbreviation of it; both comments carry an explicit `Reviewer-agent:` line
+// and the two are equal. why is a refusal's suffix naming what is missing.
+func supersedable(it item, reviewer, head, citingID string) (why string, ok bool) {
+	full := false
+	for _, run := range hexRuns.FindAllString(strings.ToLower(it.Body), -1) {
+		switch {
+		case run == head, len(run) >= 7 && strings.HasPrefix(head, run):
+			return "", false // bound to (or naming) the current head: it applies
+		case len(run) == 40:
+			full = true
+		}
+	}
+	if !full {
+		return "", false // no full SHA: nothing shows it is about an older head
+	}
+	own := agentIdentity(it.Body)
+	if own == "" || citingID == "" {
+		return " (bound to an older head, but the Reviewer-agent identity is missing on the DEFECT or on the citing review, so it cannot be shown superseded; a `Reviewed-by` line names a model, not an agent)", false
+	}
+	if own != citingID {
+		return " (bound to an older head, but its Reviewer-agent differs from the citing review's: another agent's DEFECT is not superseded)", false
+	}
+	if it.User.Login == "" || !strings.EqualFold(it.User.Login, reviewer) {
+		return " (bound to an older head, but written by another account than the citing review)", false
+	}
+	return "", true
 }
 
 // agentsClause is the shared sentence of the line and the stamp.
