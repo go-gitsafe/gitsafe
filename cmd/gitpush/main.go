@@ -40,6 +40,20 @@ func run(args []string, stdout, stderr *os.File) int {
 		return 0
 	}
 
+	// The guard hook is the floor under every push; neither of these may go
+	// round it. Both refusals are about the hook, so they come before anything
+	// is sent or read.
+	if noVerify(args) {
+		fmt.Fprintln(stderr, "gitpush: refusing --no-verify: it skips the pre-push guards (git-pre-push-guard, budgetgate pre-push).")
+		fmt.Fprintln(stderr, "  Only a stamped waiver is allowed: BUDGETGATE_SKIP=\"<reason>\" gitpush ...")
+		return 1
+	}
+	if why := hooksPathProblem(guardedHooksDir()); why != "" {
+		fmt.Fprintf(stderr, "gitpush: refusing to push -- %s.\n", why)
+		fmt.Fprintln(stderr, "  Fix it:  git config --global core.hooksPath ~/.config/git/hooks   (and git config --local --unset core.hooksPath)")
+		return 1
+	}
+
 	remote := remoteFrom(args)
 	url, err := gitOutput("remote", "get-url", remote)
 	if err != nil {
