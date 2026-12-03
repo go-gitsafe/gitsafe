@@ -596,6 +596,14 @@ func checkAPI(st string, words []string) Finding {
 			Act:     "delete or move a remote branch",
 			Instead: "ghbranch <owner/repo> delete <branch>... [--dry-run] [--force-unlanded]",
 		}
+	case isRunnerPath(path):
+		// DELETE orgs/{o}/actions/runners/{id}: ghrunner remove reads the runner
+		// first and refuses an online, busy or differently named one.
+		return Finding{
+			Match:   short(st),
+			Act:     "remove a self-hosted runner registration",
+			Instead: "ghrunner remove --org <org> --id <runner-id> [--name <name>]",
+		}
 	case isAdvisoryPath(path):
 		// POST creates a draft, PATCH publishes or edits one (fleettools ghadvisory).
 		return Finding{
@@ -632,6 +640,23 @@ func isActionsEnablePath(path string) bool {
 func isRepoPath(path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	return len(parts) == 3 && parts[0] == "repos" && parts[1] != "" && parts[2] != ""
+}
+
+// isRunnerPath reports whether the path is one self-hosted runner of an
+// organization, orgs/O/actions/runners/{numeric id}. Repository runners are
+// not here: ghrunner remove cannot delete them, and registration-token,
+// remove-token and generate-jitconfig are not runner ids.
+func isRunnerPath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) != 5 || parts[0] != "orgs" || parts[2] != "actions" || parts[3] != "runners" {
+		return false
+	}
+	for _, r := range parts[4] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return parts[4] != ""
 }
 
 // isAdvisoryPath reports whether the path is a repository's security-advisory

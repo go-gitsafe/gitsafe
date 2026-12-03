@@ -103,6 +103,7 @@ func RootCmd() *cobra.Command {
 	f.StringVar(&o.group, "group", "Default", "runner group")
 	f.StringVar(&o.work, "work", "_work", "the runner's work directory, relative to its install")
 	f.BoolVar(&o.remove, "remove", false, "unregister instead: config.sh remove on the machine, and the API entry here")
+	c.AddCommand(removeCmd())
 	return c
 }
 

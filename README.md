@@ -672,6 +672,13 @@ go install github.com/go-gitsafe/gitsafe/cmd/prbody@latest
 which -a gitpush ghrelease git-credential-tokenfile   # one path each, the one you meant
 ```
 
+`ghrunner remove --org O --id N [--name X]` deletes an offline, idle organization
+runner registration through the API alone (no `--host`): it reads the runner first,
+refuses (sends no DELETE) unless it is `offline`, not busy and matches `--name`, and
+requires a 404 on the read-back. `gh api -X DELETE orgs/O/actions/runners/N` is
+refused by guard-bash and names this verb. Known edge: a runner literally named
+`remove` given with the single-dash `-name remove` selects the subcommand.
+
 ⛔ **`git-credential-tokenfile` is not optional.** `gitpush` names `tokenfile` as
 its credential helper, and git resolves that to `git-credential-tokenfile` on
 `PATH`. Without it there is nothing to serve the token and the first push fails —
