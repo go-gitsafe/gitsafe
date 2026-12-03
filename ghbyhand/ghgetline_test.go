@@ -11,6 +11,10 @@ func TestGhgetLineIsExact(t *testing.T) {
 		{[]string{"gh", "api", "repos/o/r/pulls", "--paginate"}, "ghget repos/o/r/pulls --paginate [--field a.b.c]"},
 		{[]string{"gh", "api", "repos/o/r", "--jq", ".owner.login"}, "ghget repos/o/r --field owner.login"},
 		{[]string{"gh", "api", "repos/o/r", "--jq='.state'"}, "ghget repos/o/r --field state"},
+		{[]string{"gh", "api", "repos/o/r", "--jq", "."},
+			"ghget repos/o/r (then filter the JSON with a Go program: ghget has no jq)"},
+		{[]string{"gh", "api", "repos/o/r", "--jq", "a.b"},
+			"ghget repos/o/r (then filter the JSON with a Go program: ghget has no jq)"},
 		{[]string{"gh", "api", "repos/o/r/pulls", "-q", ".[] | .number"},
 			"ghget repos/o/r/pulls (then filter the JSON with a Go program: ghget has no jq)"},
 	} {

@@ -17,6 +17,8 @@ func TestPipelineInsteadIsACommandThatPasses(t *testing.T) {
 		{`git log | grep fix`, "> ~/Documents/VCS/GIT/localhost/out-<topic>.txt 2>&1"},
 		{`a | head -5 | sort`, "Read tool"},
 		{`a | tail -f`, "Read tool"},
+		{`a | head -n`, "Read tool"},
+		{`a | head -n x`, "Read tool"},
 	} {
 		f := Check(c.cmd)
 		if !f.Found() || f.Kind != "a pipeline" {
