@@ -123,7 +123,8 @@ func TestRemoveOrgRunnerKeepsTheTokenOutOfOutput(t *testing.T) {
 }
 
 func TestRemoveSubcommandUsage(t *testing.T) {
-	for _, args := range [][]string{{"remove"}, {"remove", "--org", "o"}, {"remove", "--id", "5"}} {
+	for _, args := range [][]string{{"remove"}, {"remove", "--org", "o"}, {"remove", "--id", "5"},
+		{"remove", "--org", "x/../../repos/o/r", "--id", "5"}, {"remove", "--org", "o?x=1", "--id", "5"}} {
 		var out, errb bytes.Buffer
 		if code := run(args, &out, &errb); code != 2 {
 			t.Fatalf("%v: exit %d, want 2 (%q)", args, code, errb.String())

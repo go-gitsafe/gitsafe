@@ -643,16 +643,20 @@ func isRepoPath(path string) bool {
 }
 
 // isRunnerPath reports whether the path is one self-hosted runner of an
-// organization or a repository, {orgs|repos}/.../actions/runners/{id}.
+// organization, orgs/O/actions/runners/{numeric id}. Repository runners are
+// not here: ghrunner remove cannot delete them, and registration-token,
+// remove-token and generate-jitconfig are not runner ids.
 func isRunnerPath(path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	switch {
-	case len(parts) == 5 && parts[0] == "orgs":
-		return parts[3] == "runners" && parts[2] == "actions" && parts[4] != ""
-	case len(parts) == 6 && parts[0] == "repos":
-		return parts[4] == "runners" && parts[3] == "actions" && parts[5] != ""
+	if len(parts) != 5 || parts[0] != "orgs" || parts[2] != "actions" || parts[3] != "runners" {
+		return false
 	}
-	return false
+	for _, r := range parts[4] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return parts[4] != ""
 }
 
 // isAdvisoryPath reports whether the path is a repository's security-advisory

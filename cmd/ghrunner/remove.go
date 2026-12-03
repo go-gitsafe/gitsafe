@@ -27,7 +27,7 @@ func removeCmd() *cobra.Command {
 		Short: "Delete an OFFLINE, idle runner registration through the API (no host)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if org == "" || id <= 0 {
+			if !validOrg(org) || id <= 0 {
 				fmt.Fprintln(cmd.ErrOrStderr(), "usage: ghrunner remove --org ORG --id N [--name NAME]")
 				return cliflags.Status(2)
 			}
@@ -51,6 +51,22 @@ func removeCmd() *cobra.Command {
 
 // apiBase is a variable so a test points it at an httptest server.
 var apiBase = "https://api.github.com"
+
+// validOrg accepts only what a GitHub login can hold, so the name can never
+// add a path segment ("x/../../repos/o/r") to the request.
+func validOrg(org string) bool {
+	if org == "" || len(org) > 39 {
+		return false
+	}
+	for _, r := range org {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 func removeOrgRunner(base, token, org string, id int, name string, stdout, stderr io.Writer) int {
 	path := fmt.Sprintf("/orgs/%s/actions/runners/%d", org, id)
