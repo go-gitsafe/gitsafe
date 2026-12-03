@@ -69,9 +69,9 @@ func TestRefusalsReadsArrayContentAndOrdersByCount(t *testing.T) {
 	dir := t.TempDir()
 	arr := `{"timestamp":"2026-12-03T10:00:00Z","message":{"content":[{"type":"tool_result","tool_use_id":%q,"is_error":true,"content":[{"type":"text","text":"PreToolUse:Bash hook error: Refused: %s."}]}]}}`
 	lines := []string{
-		useLine("1", "a", "2026-12-03T10:00:00Z"), fmt.Sprintf(arr, "1", "rare"),
-		useLine("2", "b", "2026-12-03T10:00:01Z"), fmt.Sprintf(arr, "2", "common"),
-		useLine("3", "c", "2026-12-03T10:00:02Z"), fmt.Sprintf(arr, "3", "common"),
+		useLine("1", "a", "2026-12-03T10:00:00Z"), fmt.Sprintf(arr, "1", "arare"),
+		useLine("2", "b", "2026-12-03T10:00:01Z"), fmt.Sprintf(arr, "2", "zcommon"),
+		useLine("3", "c", "2026-12-03T10:00:02Z"), fmt.Sprintf(arr, "3", "zcommon"),
 	}
 	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestRefusalsReadsArrayContentAndOrdersByCount(t *testing.T) {
 		t.Fatalf("refs=%d err=%v", len(refs), err)
 	}
 	rows := groupRefusals(refs, nil)
-	if len(rows) != 2 || rows[0].Head != "common." || rows[0].N != 2 || rows[1].Head != "rare." {
+	if len(rows) != 2 || rows[0].Head != "zcommon." || rows[0].N != 2 || rows[1].Head != "arare." {
 		t.Errorf("rows = %+v %+v", rows[0], rows[1])
 	}
 	// equal counts order by head
@@ -117,7 +117,7 @@ func TestRefusalsCommandSaysNothingWasMeasured(t *testing.T) {
 	}
 	errb.Reset()
 	if code := run([]string{"refusals", "--transcripts", filepath.Join(t.TempDir(), "missing")}, &out, &errb); code != 1 ||
-		!strings.Contains(errb.String(), "guardscan:") {
+		!strings.Contains(errb.String(), "guardscan:") || strings.Contains(errb.String(), "nothing was measured") {
 		t.Errorf("missing dir: exit %d, stderr %q", code, errb.String())
 	}
 }
