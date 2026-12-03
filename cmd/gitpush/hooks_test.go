@@ -8,10 +8,17 @@ import (
 	"testing"
 )
 
+// The real implementations, kept by TestMain before it stubs the variables.
+var (
+	defaultGuardedHooksDir func() string
+	defaultHooksPathReader func(string) (string, bool)
+)
+
 // TestMain makes git "read" the guarded hooks directory in every scope, so the
 // older tests do not depend on the machine's own core.hooksPath (a CI runner
 // has none). The tests of the refusal itself set their own.
 func TestMain(m *testing.M) {
+	defaultGuardedHooksDir, defaultHooksPathReader = guardedHooksDir, hooksPathReader
 	guardedHooksDir = func() string { return "/g" }
 	hooksPathReader = func(string) (string, bool) { return "/g", true }
 	os.Exit(m.Run())

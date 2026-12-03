@@ -28,9 +28,7 @@ func noVerify(args []string) bool {
 var userHomeDir = os.UserHomeDir
 
 // guardedHooksDir is the directory git must read hooks from.
-var guardedHooksDir = defaultGuardedHooksDir
-
-func defaultGuardedHooksDir() string {
+var guardedHooksDir = func() string {
 	home, err := userHomeDir()
 	if err != nil {
 		return ""
@@ -40,9 +38,7 @@ func defaultGuardedHooksDir() string {
 
 // hooksPathReader answers `git config --get [--global|--local] core.hooksPath`
 // for a scope ("" is the effective value); ok is false when it is unset.
-var hooksPathReader = defaultHooksPathReader
-
-func defaultHooksPathReader(scope string) (string, bool) {
+var hooksPathReader = func(scope string) (string, bool) {
 	args := []string{"config", "--get"}
 	if scope != "" {
 		args = append(args, "--"+scope)
