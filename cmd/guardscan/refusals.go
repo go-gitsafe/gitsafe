@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -94,7 +95,7 @@ func refusalsIn(path string, cutoff time.Time, maxLine int) ([]Refusal, error) {
 	var calls []*bashCall
 	byID := map[string]*bashCall{}
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 1<<20), maxLine)
+	sc.Buffer(make([]byte, 0, min(1<<20, maxLine)), maxLine)
 	for sc.Scan() {
 		b := sc.Bytes()
 		// Only two kinds of line matter; skipping the rest is what keeps a
@@ -132,6 +133,12 @@ func refusalsIn(path string, cutoff time.Time, maxLine int) ([]Refusal, error) {
 				}
 			}
 		}
+	}
+
+	// ⛔ A line over maxLine stops the scan; read as the end of the file it would
+	// drop the refusals after it and cut every retry chain short.
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 
 	var out []Refusal

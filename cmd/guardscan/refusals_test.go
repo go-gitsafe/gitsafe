@@ -109,6 +109,18 @@ func TestRefusalsErrorsOnAnUnreadableRootOrFile(t *testing.T) {
 	}
 }
 
+func TestRefusalsErrorsOnALineOverTheLimit(t *testing.T) {
+	dir := t.TempDir()
+	long := `{"x":"` + strings.Repeat("a", 5000) + `"}`
+	body := useLine("1", "a", "2026-12-03T10:00:00Z") + "\n" + long + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Refusals(dir, time.Time{}, 4096); err == nil {
+		t.Error("a line over the limit ended the scan silently")
+	}
+}
+
 func TestRefusalsCommandSaysNothingWasMeasured(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"refusals", "--transcripts", t.TempDir()}, &out, &errb); code != 1 ||

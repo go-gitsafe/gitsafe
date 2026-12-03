@@ -18,3 +18,21 @@ func TestFixIsTheCorrectedLine(t *testing.T) {
 		t.Error("zero finding has a fix")
 	}
 }
+
+// ⛔ A copied line that drops a statement runs the command somewhere else, or
+// skips a step: offer none unless the line is exactly writer + plain reader.
+func TestFixIsWithheldWhenACopyWouldChangeTheCommand(t *testing.T) {
+	for _, c := range []string{
+		"cd /repo/a && git commit -m x > o.txt 2>&1; cat o.txt",
+		"go build > o.txt 2>&1; go vet ./...; cat o.txt",
+		"go build > o.txt 2>&1; cat o.txt | grep FAIL",
+	} {
+		f := Check(c)
+		if !f.Found() {
+			t.Fatalf("%q: not refused", c)
+		}
+		if got := f.Fix(); got != "" {
+			t.Errorf("%q: offered %q", c, got)
+		}
+	}
+}

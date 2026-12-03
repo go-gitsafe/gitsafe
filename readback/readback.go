@@ -41,6 +41,9 @@ type Finding struct {
 	Target string
 	// Sep is the separator that makes the line exit with the reader's status.
 	Sep string
+
+	// whole: the command is exactly Writer, a separator and a plain Reader.
+	whole bool
 }
 
 // Advice is what to do instead: a guard that says no without saying what to do
@@ -59,7 +62,10 @@ func (f Finding) Found() bool { return f.Writer != "" }
 // known: the writer, `&&`, and the reader behind `brief`, which keeps the
 // writer's failure and the reader's output on one line.
 func (f Finding) Fix() string {
-	if !f.Found() {
+	// ⛔ Only when the line IS writer + reader and nothing else: any other
+	// statement (a `cd`, a `go vet` between them) would be dropped by a copy,
+	// and a piped reader would be refused again. Then no line is offered.
+	if !f.Found() || !f.whole {
 		return ""
 	}
 	return strings.TrimSpace(f.Writer) + " && brief -n 20 -- " + strings.TrimSpace(f.Reader)
@@ -87,6 +93,7 @@ func (f Finding) String() string {
 
 // Check says whether cmd reads back, on the same line, a file it redirects into.
 func Check(cmd string) Finding {
+	orig := cmd
 	cmd = shellcmd.StripQuotedHeredocs(cmd)
 	stmts, seps := shellcmd.StatementsSep(cmd)
 	words := make([][]string, len(stmts))
@@ -112,6 +119,7 @@ func Check(cmd string) Finding {
 					Reader: strings.TrimSpace(stmts[j]),
 					Target: target,
 					Sep:    sep,
+					whole:  len(stmts) == 2 && cmd == orig && !strings.ContainsAny(stmts[j], "|;&<>$`()\n"),
 				}
 			}
 		}
