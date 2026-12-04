@@ -102,30 +102,46 @@ func pathMajor(modPath string) (base string, major uint64) {
 
 // judgeNestedModule applies the rules to what was found. found is the go.mod
 // path that was read ("" if none), modPath its module path.
-func judgeNestedModule(dir string, v version, found, modPath string) string {
+//
+// replace is --replace-target: the module is served at <repo>/<dir> but declares
+// another path, because it is consumed only through
+// `replace <declared> => <repo module>/<dir> vX`. The go command's rule for a
+// replacement (go.dev/ref/mod#go-mod-file-replace) is that the replacement's
+// go.mod declares the replaced path, so such a go.mod can never end in /<dir>.
+// target is true when that case was accepted; the flag on a path that matches is
+// refused, so it cannot become a habit.
+func judgeNestedModule(dir string, v version, found, modPath string, replace bool) (why string, target bool) {
 	if found == "" {
 		return fmt.Sprintf("no go.mod at %s/go.mod at the merge commit (nor at %s/v%d/go.mod): "+
 			"%s/%s is a nested module's tag, and the Go Modules Reference (#vcs-version) wants the tag prefix to be the module subdirectory",
-			dir, dir, v[0], dir, v)
+			dir, dir, v[0], dir, v), false
 	}
 	base, major := pathMajor(modPath)
 	switch {
 	case major == 0 && v[0] >= 2:
 		return fmt.Sprintf("%s declares module %q, which has no /vN major version suffix, but the tag's major version is %d: "+
-			"a module path must end in /v%d for a v%d tag (go.dev/ref/mod#vcs-version)", found, modPath, v[0], v[0], v[0])
+			"a module path must end in /v%d for a v%d tag (go.dev/ref/mod#vcs-version)", found, modPath, v[0], v[0], v[0]), false
 	case major != 0 && major != v[0]:
 		return fmt.Sprintf("%s declares module %q (major version %d) but the tag's major version is %d: "+
-			"the two must agree (go.dev/ref/mod#vcs-version)", found, modPath, major, v[0])
+			"the two must agree (go.dev/ref/mod#vcs-version)", found, modPath, major, v[0]), false
 	}
 	if !strings.HasSuffix(base, "/"+dir) {
+		if replace {
+			return "", true
+		}
 		want := "/" + dir
 		if major != 0 {
 			want += fmt.Sprintf("/v%d", major)
 		}
-		return fmt.Sprintf("%s declares module %q, which does not end in %s: the tag prefix %q must be the module's subdirectory",
-			found, modPath, want, dir+"/")
+		return fmt.Sprintf("%s declares module %q, which does not end in %s: the tag prefix %q must be the module's subdirectory "+
+			"(a module consumed only through a replace directive declares the replaced path: say so with --replace-target)",
+			found, modPath, want, dir+"/"), false
 	}
-	return ""
+	if replace {
+		return fmt.Sprintf("--replace-target is for a module whose go.mod declares a path that does not end in /%s, "+
+			"but %s declares %q, which does: drop the flag", dir, found, modPath), false
+	}
+	return "", false
 }
 
 // readGoMod reads path at sha: its text, and whether the file exists.
@@ -163,11 +179,12 @@ func readGoMod(token, repo, path, sha string) (string, bool, error) {
 
 // checkNestedModule is asked at the merge commit. A non-empty refusal names what
 // was found; err is a failure to ask.
-func checkNestedModule(token, repo, tag, sha string) (refusal string, err error) {
+// declared is the module path of an accepted replace target ("" otherwise).
+func checkNestedModule(token, repo, tag, sha string, replace bool) (refusal, declared string, err error) {
 	dir, ver, _ := relver.SplitTag(tag)
 	v, perr := relver.ParseStrict(ver)
 	if perr != nil {
-		return perr.Error(), nil
+		return perr.Error(), "", nil
 	}
 	cands := []string{dir + "/go.mod"}
 	if v[0] >= 2 {
@@ -179,24 +196,35 @@ func checkNestedModule(token, repo, tag, sha string) (refusal string, err error)
 	for _, p := range cands {
 		text, ok, err := readGoMod(token, repo, p, sha)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if !ok {
 			continue
 		}
-		why := fmt.Sprintf("%s has no module directive", p)
-		if mp, ok := moduleDirPath(text); ok {
-			why = judgeNestedModule(dir, v, p, mp)
+		why, target, mp := fmt.Sprintf("%s has no module directive", p), false, ""
+		if m, ok := moduleDirPath(text); ok {
+			mp = m
+			why, target = judgeNestedModule(dir, v, p, mp, replace)
 		}
 		if why == "" {
-			return "", nil
+			if target {
+				return "", mp, nil
+			}
+			return "", "", nil
 		}
 		if first == "" {
 			first = why
 		}
 	}
 	if first != "" {
-		return first, nil
+		return first, "", nil
 	}
-	return judgeNestedModule(dir, v, "", ""), nil
+	why, _ := judgeNestedModule(dir, v, "", "", replace)
+	return why, "", nil
+}
+
+// replaceTargetStamp is the line of the release notes for an accepted replace
+// target: where the zip is served, and the path the go.mod declares.
+func replaceTargetStamp(repo, dir, declared string) string {
+	return fmt.Sprintf("Module served at github.com/%s/%s, declares %s (a replace target; ghrelease --replace-target).", repo, dir, declared)
 }
