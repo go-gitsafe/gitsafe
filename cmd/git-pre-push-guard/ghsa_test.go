@@ -1,0 +1,203 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+// synthID builds an id at test time, so no source file carries one.
+func synthID(a string) string {
+	return "GHSA" + "-" + a + "-" + "2345" + "-" + "cfgh"
+}
+
+func init() {
+	// the alphabet excludes vowels and some letters: a mistyped fixture would
+	// make every test below pass for the wrong reason.
+	if !ghsaPattern.MatchString(synthID("mpqr")) {
+		panic("synthID does not match the pattern")
+	}
+}
+
+type fakeAPI struct {
+	repo, advisory, global int // statuses
+	repoBody, advBody      string
+	err                    error
+	calls                  int
+}
+
+func (f *fakeAPI) get(path string) (int, []byte, error) {
+	f.calls++
+	if f.err != nil {
+		return 0, nil, f.err
+	}
+	switch {
+	case strings.Contains(path, "/security-advisories/"):
+		return f.advisory, []byte(f.advBody), nil
+	case strings.HasPrefix(path, "/advisories/"):
+		return f.global, nil, nil
+	default:
+		return f.repo, []byte(f.repoBody), nil
+	}
+}
+
+// pushOne makes a repository whose one commit has message msg and adds a file
+// holding body, and returns the refs line git would send.
+func pushOne(t *testing.T, msg, body string) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	run := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(cmd.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "-q")
+	run("-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "root")
+	if err := os.WriteFile(dir+"/f.txt", []byte("a\n"+body+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "f.txt")
+	run("-c", "commit.gpgsign=false", "commit", "-q", "-m", msg)
+	sha := run("rev-parse", "HEAD")
+	return []byte("refs/heads/main " + sha + " refs/heads/main " + zero40 + "\n")
+}
+
+func judge(t *testing.T, f *fakeAPI, url string, refs []byte) (int, string) {
+	t.Helper()
+	old := ghsaAPI
+	ghsaAPI = f.get
+	t.Cleanup(func() { ghsaAPI = old })
+	var errb bytes.Buffer
+	code := judgeGHSA([]string{"origin", url}, refs, &errb)
+	return code, errb.String()
+}
+
+const pubURL = "https://github.com/o/r.git"
+
+func TestNoIdMeansNoAPICall(t *testing.T) {
+	refs := pushOne(t, "plain message", "plain body")
+	f := &fakeAPI{err: errors.New("must not be called")}
+	if code, out := judge(t, f, pubURL, refs); code != 0 || f.calls != 0 {
+		t.Fatalf("code %d calls %d: %s", code, f.calls, out)
+	}
+}
+
+func TestADraftIsRefusedAndTheIdIsNeverPrinted(t *testing.T) {
+	id := synthID("mpqr")
+	refs := pushOne(t, "fix\n\nrefs "+strings.ToLower(id), "x")
+	f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: `{"state":"draft","published_at":null}`, global: 404}
+	code, out := judge(t, f, pubURL, refs)
+	if code != 1 || !strings.Contains(out, "message line 3") || !strings.Contains(out, string(refs[len("refs/heads/main "):len("refs/heads/main ")+40])) {
+		t.Fatalf("code %d: %s", code, out)
+	}
+	if strings.Contains(strings.ToLower(out), strings.ToLower(id)) || strings.Contains(out, "2345") {
+		t.Fatalf("the id was printed: %s", out)
+	}
+}
+
+func TestAnIdInAnAddedDiffLineIsFound(t *testing.T) {
+	id := synthID("mpqr")
+	refs := pushOne(t, "doc", "see "+id)
+	f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 404, global: 404}
+	code, out := judge(t, f, pubURL, refs)
+	if code != 1 || !strings.Contains(out, "diff line") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+func TestAPublishedAdvisoryPasses(t *testing.T) {
+	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
+	for name, f := range map[string]*fakeAPI{
+		"repo advisory state": {repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: `{"state":"published"}`},
+		"published_at set":    {repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: `{"state":"closed","published_at":"2026-01-01T00:00:00Z"}`},
+		"global database":     {repo: 200, repoBody: `{"private":false}`, advisory: 404, global: 200},
+	} {
+		if code, out := judge(t, f, pubURL, refs); code != 0 {
+			t.Errorf("%s: code %d: %s", name, code, out)
+		}
+	}
+}
+
+func TestAnUnreadableAdvisoryIsRefused(t *testing.T) {
+	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
+	for _, st := range []int{404, 403, 401, 500} {
+		f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: st, global: st}
+		if code, out := judge(t, f, pubURL, refs); code != 1 {
+			t.Errorf("status %d: code %d: %s", st, code, out)
+		}
+	}
+	f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: "not json", global: 404}
+	if code, _ := judge(t, f, pubURL, refs); code != 1 {
+		t.Errorf("garbled body passed")
+	}
+}
+
+func TestAPrivateRepositoryIsAllowed(t *testing.T) {
+	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
+	for _, body := range []string{`{"private":true}`, `{"visibility":"private"}`, `{"visibility":"internal","private":true}`} {
+		f := &fakeAPI{repo: 200, repoBody: body, advisory: 404, global: 404}
+		if code, out := judge(t, f, pubURL, refs); code != 0 {
+			t.Errorf("%s: code %d: %s", body, code, out)
+		}
+	}
+}
+
+func TestAnUnreadableVisibilityIsRefusedFailClosed(t *testing.T) {
+	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
+	for name, f := range map[string]*fakeAPI{
+		"403":      {repo: 403, advisory: 200, advBody: `{"state":"published"}`},
+		"404":      {repo: 404, global: 200},
+		"error":    {err: errors.New("down")},
+		"no field": {repo: 200, repoBody: `{}`, global: 200},
+	} {
+		if code, out := judge(t, f, pubURL, refs); code != 1 || !strings.Contains(out, "visibility") {
+			t.Errorf("%s: code %d: %s", name, code, out)
+		}
+	}
+}
+
+func TestTheEscapeAndNonGitHubRemotesAreLeftAlone(t *testing.T) {
+	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
+	f := &fakeAPI{err: errors.New("must not be called")}
+	if code, _ := judge(t, f, "https://gitlab.com/o/r.git", refs); code != 0 || f.calls != 0 {
+		t.Fatalf("a non-GitHub remote was judged")
+	}
+	t.Setenv(ghsaEscape, "1")
+	if code, _ := judge(t, f, pubURL, refs); code != 0 || f.calls != 0 {
+		t.Fatalf("the escape was ignored")
+	}
+}
+
+func TestGithubRepo(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://github.com/o/r.git":     "o/r",
+		"https://github.com/o/r":         "o/r",
+		"git@github.com:o/r.git":         "o/r",
+		"ssh://git@github.com/o/r.git":   "o/r",
+		"https://gitlab.com/o/r.git":     "",
+		"git@github.com:o/r/extra.git":   "",
+		"https://github.com/o":           "",
+		"/local/path":                    "",
+		"https://github.com.evil.io/o/r": "",
+	} {
+		o, r, ok := githubRepo(in)
+		got := ""
+		if ok {
+			got = o + "/" + r
+		}
+		if got != want {
+			t.Errorf("%s: got %q want %q", in, got, want)
+		}
+	}
+}

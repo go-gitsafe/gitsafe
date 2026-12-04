@@ -67,6 +67,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if code := judgeMutationTemps(args, refs, stderr); code != 0 {
 		return code
 	}
+	if code := judgeGHSA(args, refs, stderr); code != 0 {
+		return code
+	}
 	if code := judgeBudget(args, refs, stdout, stderr); code != 0 {
 		return code
 	}
