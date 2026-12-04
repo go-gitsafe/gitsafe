@@ -37,6 +37,7 @@ package main
 // put the embargoed fact in a transcript.
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -184,6 +185,40 @@ func gitNoReplace(args ...string) (string, error) {
 	return gitOutput(append([]string{"--no-replace-objects"}, args...)...)
 }
 
+// parseUpdates reads what git writes to a pre-push hook's stdin:
+// "<local ref> <local sha> <remote ref> <remote sha>". The local ref may hold
+// spaces (git push remote "HEAD@{0 seconds ago}:refs/heads/x" writes six
+// fields), so the line is read from the right. protect.Parse skips such a line,
+// which is right for the other judges but would let this one pass a push it
+// never looked at. A non-blank line that cannot be read, or an input too long
+// for the scanner, reports ok=false and the caller refuses.
+func parseUpdates(refs []byte) (ups []protect.Update, ok bool) {
+	ok = true
+	s := bufio.NewScanner(bytes.NewReader(refs))
+	s.Buffer(make([]byte, 0, 64*1024), 16<<20)
+	for s.Scan() {
+		f := strings.Fields(s.Text())
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) < 4 {
+			ok = false
+			continue
+		}
+		n := len(f)
+		ups = append(ups, protect.Update{
+			LocalRef:  strings.Join(f[:n-3], " "),
+			LocalSHA:  f[n-3],
+			RemoteRef: f[n-2],
+			RemoteSHA: f[n-1],
+		})
+	}
+	if s.Err() != nil {
+		ok = false
+	}
+	return ups, ok
+}
+
 func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	if os.Getenv(ghsaEscape) != "" || len(args) < 2 {
 		return 0
@@ -199,14 +234,18 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	var hits []ghsaHit
 	seenCommit := map[string]bool{}
 	gitFailed := false
-	for _, u := range protect.Parse(bytes.NewReader(refs)) {
-		if u.Deleting() {
-			continue
-		}
+	updates, parsed := parseUpdates(refs)
+	if !parsed {
+		gitFailed = true
+	}
+	for _, u := range updates {
 		if ls, ids := ghsaIn(u.RemoteRef); len(ids) > 0 {
 			for i := range ids {
 				hits = append(hits, ghsaHit{u.LocalSHA, fmt.Sprintf("ref name line %d", ls[i]), ids[i]})
 			}
+		}
+		if u.Deleting() {
+			continue // a deletion publishes no content, only the name read above
 		}
 		t, err := gitNoReplace("cat-file", "-t", u.LocalSHA)
 		if err != nil {
