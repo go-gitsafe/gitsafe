@@ -296,9 +296,8 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 				hits = append(hits, ghsaHit{u.LocalSHA, fmt.Sprintf("ref name line %d", ls[i]), ids[i]})
 			}
 		}
-		if u.Deleting() {
-			continue // a deletion publishes no content, only the name read above
-		}
+		// A deletion publishes no content, only the name read above: its local
+		// object is the all-zero id, which git reports as no such object.
 		t, err := gitNoReplace("cat-file", "-t", u.LocalSHA)
 		if err != nil {
 			// git ran and says there is no such object: it cannot push it either.
@@ -311,13 +310,10 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 		}
 		if t != "commit" {
 			// a tag (possibly of a tag), a blob or a tree: read what the ref
-			// reaches. Only what peels to a commit is listed below.
-			var h []ghsaHit
-			t, h = scanPeeled(u.LocalSHA, t, &gitFailed)
+			// reaches. The commits listed below are those it peels to, none for
+			// a blob or a tree.
+			_, h := scanPeeled(u.LocalSHA, t, &gitFailed)
 			hits = append(hits, h...)
-			if t != "commit" {
-				continue
-			}
 		}
 		revArgs := []string{"rev-list", u.LocalSHA, "--not"}
 		if trustTracking {
@@ -424,13 +420,12 @@ func scanPeeled(sha, typ string, failed *bool) (string, []ghsaHit) {
 		add("tag object", body)
 		first, _, _ := strings.Cut(body, "\n")
 		next := strings.TrimPrefix(first, "object ")
-		t, err := "", errors.New("a tag without a valid object line")
+		// A tag with no valid object line, or whose target is unreadable,
+		// ends the walk with an empty type; the caller's rev-list then
+		// fails, which sets *failed and refuses the push.
+		t := ""
 		if first != next && objectID.MatchString(next) { // never hand git a free-form word
-			t, err = gitNoReplace("cat-file", "-t", next)
-		}
-		if err != nil {
-			*failed = true
-			return typ, hits
+			t, _ = gitNoReplace("cat-file", "-t", next)
 		}
 		cur, typ = next, t
 	}
@@ -453,10 +448,7 @@ func scanPeeled(sha, typ string, failed *bool) (string, []ghsaHit) {
 			return typ, hits
 		}
 		for _, e := range entries {
-			meta, path, ok := strings.Cut(e, "\t")
-			if !ok {
-				continue
-			}
+			meta, path, _ := strings.Cut(e, "\t") // the last, empty entry has no tab
 			add("tagged tree path", path)
 			if f := strings.Fields(meta); len(f) == 3 && f[1] == "blob" {
 				if body, err := gitNoReplace("cat-file", "-p", f[2]); err == nil {
