@@ -29,9 +29,11 @@ package main
 // included) are allowed: that is where the text is meant to live. Git itself
 // failing to list the commits refuses too.
 //
-// Places scanned: commit messages, added diff lines (binary and -diff files
-// as text), the headers of each file diff (so a path), the message of an
-// annotated tag, and the pushed ref name. Replace objects are ignored.
+// Places scanned: commit messages and headers, the stored commit object, added
+// diff lines (binary and -diff files as text), the headers of each file diff
+// (so a path), the message of an annotated tag, blobs and tree paths a ref
+// reaches, and the pushed ref name, deleted ones included. Replace objects are
+// ignored. The escape is GITSAFE_ALLOW_GHSA=1, exactly that value.
 //
 // The refusal names the commit and the line, never the id: printing it would
 // put the embargoed fact in a transcript.
@@ -46,6 +48,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"time"
@@ -120,10 +123,21 @@ func githubRepo(raw string) (string, string, bool) {
 // which GitHub serves) is not a remote to wave through: the caller refuses.
 func githubRepoKind(raw string) (owner, repo string, ok, github bool) {
 	var path string
+	// A remote-helper spelling (<helper>::<url>) wraps a URL git still reaches.
+	if h, rest, cut := strings.Cut(raw, "::"); cut && !strings.ContainsAny(h, "/:@") {
+		raw = rest
+	}
 	switch {
 	case strings.Contains(raw, "://"):
 		u, err := url.Parse(raw)
 		if err != nil || !githubHost(u.Hostname()) {
+			// A URL this parser cannot read, or spells the host with percent
+			// escapes, may still reach GitHub: refuse when its authority names it.
+			_, after, _ := strings.Cut(raw, "://")
+			auth, _, _ := strings.Cut(after, "/")
+			if dec, derr := url.PathUnescape(auth); derr != nil || strings.Contains(strings.ToLower(dec), "github") {
+				return "", "", false, true
+			}
 			return "", "", false, false
 		}
 		path = u.Path
@@ -231,7 +245,7 @@ func parseUpdates(refs []byte) (ups []protect.Update, ok bool) {
 }
 
 func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
-	if os.Getenv(ghsaEscape) != "" || len(args) < 2 {
+	if os.Getenv(ghsaEscape) == "1" || len(args) < 2 {
 		return 0
 	}
 	owner, repo, ok, github := githubRepoKind(args[1])
@@ -265,7 +279,13 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 		}
 		t, err := gitNoReplace("cat-file", "-t", u.LocalSHA)
 		if err != nil {
-			continue // no such object here: git itself cannot push it
+			// git ran and says there is no such object: it cannot push it either.
+			// git not running at all leaves the update unjudged: refuse.
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) {
+				gitFailed = true
+			}
+			continue
 		}
 		if t != "commit" {
 			// a tag (possibly of a tag), a blob or a tree: read what the ref

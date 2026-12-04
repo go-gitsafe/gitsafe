@@ -81,6 +81,48 @@ func TestOddGitHubPathsRefuse(t *testing.T) {
 	}
 }
 
+func TestUnparsableGitHubSpellingsRefuse(t *testing.T) {
+	run := repoT(t)
+	sha := commitFile(t, run, "a.txt", "a\n", "doc")
+	old := ghsaAPI
+	ghsaAPI = draftAPI().get
+	t.Cleanup(func() { ghsaAPI = old })
+	for _, u := range []string{
+		"git::https://github.com/o//r", "https://%67ithub.com/o/r", "https://us^er@github.com/o/r",
+		"https://[github.com/o/r",
+	} {
+		var b bytes.Buffer
+		if c := judgeGHSA([]string{"origin", u}, refsFor("refs/heads/t", sha, zero40), &b); c != 1 {
+			t.Errorf("%s: %d %s", u, c, b.String())
+		}
+	}
+	var b bytes.Buffer
+	if c := judgeGHSA([]string{"origin", "https://example.org/github/r"}, refsFor("refs/heads/t", sha, zero40), &b); c != 0 {
+		t.Errorf("a path naming github on another host was judged: %d %s", c, b.String())
+	}
+}
+
+// Only the value 1 is the escape: 0, false and no must not switch the judge off.
+func TestOnlyOneIsTheEscape(t *testing.T) {
+	run := repoT(t)
+	sha := commitFile(t, run, "a.txt", "a\n", "fix "+synthID("mpqr"))
+	for _, v := range []string{"0", "false", "no"} {
+		t.Setenv(ghsaEscape, v)
+		if c, out := remoteJudge(t, "origin", refsFor("refs/heads/t", sha, zero40)); c != 1 {
+			t.Errorf("%s=%s: %d %s", ghsaEscape, v, c, out)
+		}
+	}
+}
+
+func TestAnUnreadableObjectRefuses(t *testing.T) {
+	run := repoT(t)
+	sha := commitFile(t, run, "a.txt", "a\n", "doc")
+	t.Setenv("PATH", t.TempDir()) // git cannot be started
+	if c, out := remoteJudge(t, "origin", refsFor("refs/heads/t", sha, zero40)); c != 1 {
+		t.Errorf("git cannot run: %d %s", c, out)
+	}
+}
+
 type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("boom") }

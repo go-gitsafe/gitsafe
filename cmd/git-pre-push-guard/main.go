@@ -52,8 +52,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// replayed. A hook that swallowed its own stdin would leave a repository's
 	// own hook reading nothing and deciding on it.
 	refs, readErr := io.ReadAll(stdin)
-	if readErr != nil && os.Getenv(ghsaEscape) == "" {
-		fmt.Fprintf(stderr, "\ngit: refusing to push — the list of refs to push could not be read.\n")
+	if readErr != nil && os.Getenv(ghsaEscape) != "1" {
+		fmt.Fprintf(stderr, "\ngit: refusing to push — the list of refs to push could not be read.\n  If this really is meant: %s=1 gitpush ...\n\n", ghsaEscape)
 		return 1
 	}
 	// First: the judges below print ref names and paths, and a ref named after
