@@ -202,6 +202,7 @@ func TestGithubRepo(t *testing.T) {
 		"https://github.com./o/r":              "o/r",
 		"git@github.com-work:o/r.git":          "o/r",
 		"https://github.com/o/r%3Fa=b":         "",
+		"git@[github.com]:o/r.git":             "o/r",
 		"https://github.com/../r":              "",
 		"https://github.com/o/..":              "",
 	} {

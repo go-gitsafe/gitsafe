@@ -39,6 +39,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,6 +59,9 @@ const ghsaEscape = "GITSAFE_ALLOW_GHSA"
 // maxGHSAIds bounds the API lookups of one push (each costs up to two calls
 // against the shared hourly budget); more distinct ids than this is refused.
 const maxGHSAIds = 20
+
+// objectID is a full SHA-1 or SHA-256 object name.
+var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 var ghsaPattern = regexp.MustCompile(`(?i)GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}`)
 
@@ -119,6 +123,7 @@ func githubRepo(raw string) (string, string, bool) {
 		if i := strings.LastIndex(host, "@"); i >= 0 {
 			host = host[i+1:]
 		}
+		host = strings.Trim(host, "[]")
 		if !githubHost(host) {
 			return "", "", false
 		}
@@ -142,6 +147,7 @@ type ghsaHit struct {
 // normalised to GHSA- plus lowercase, the spelling the API documents.
 func ghsaIn(text string) (lines []int, ids []string) {
 	for i, l := range strings.Split(text, "\n") {
+		l = strings.ReplaceAll(l, "\x00", "") // UTF-16 text reads as the id once the NULs go
 		for _, m := range ghsaPattern.FindAllString(l, -1) {
 			lines = append(lines, i+1)
 			ids = append(ids, "GHSA-"+strings.ToLower(m[5:]))
@@ -206,14 +212,14 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 		if err != nil {
 			continue // no such object here: git itself cannot push it
 		}
-		if t == "tag" {
-			if body, err := gitNoReplace("cat-file", "-p", u.LocalSHA); err == nil {
-				ls, ids := ghsaIn(body)
-				for i := range ids {
-					hits = append(hits, ghsaHit{u.LocalSHA, fmt.Sprintf("tag object line %d", ls[i]), ids[i]})
-				}
-			} else {
-				gitFailed = true
+		if t != "commit" {
+			// a tag (possibly of a tag), a blob or a tree: read what the ref
+			// reaches. Only what peels to a commit is listed below.
+			var h []ghsaHit
+			t, h = scanPeeled(u.LocalSHA, t, &gitFailed)
+			hits = append(hits, h...)
+			if t != "commit" {
+				continue
 			}
 		}
 		revArgs := []string{"rev-list", u.LocalSHA, "--not", "--remotes=" + remote}
@@ -238,9 +244,9 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 		}
 		hits = append(hits, scanCommits(out, seenCommit, &gitFailed)...)
 	}
-	if gitFailed && len(hits) == 0 {
+	if gitFailed {
 		fmt.Fprintf(stderr, "\ngit: refusing to push — git could not list the new commits to check them for a security advisory id.\n")
-		fmt.Fprintf(stderr, "  If this really is meant:\n      %s=1 gitpush %s ...\n\n", ghsaEscape, remote)
+		fmt.Fprintf(stderr, "  If this really is meant:\n      %s=1 gitpush ...\n\n", ghsaEscape)
 		return 1
 	}
 	if len(hits) == 0 {
@@ -263,7 +269,7 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 			if !seen {
 				if len(known) >= maxGHSAIds {
 					fmt.Fprintf(stderr, "\ngit: refusing to push — more than %d distinct security advisory ids; not looking each up.\n", maxGHSAIds)
-					fmt.Fprintf(stderr, "  If this really is meant:\n      %s=1 gitpush %s ...\n\n", ghsaEscape, remote)
+					fmt.Fprintf(stderr, "  If this really is meant:\n      %s=1 gitpush ...\n\n", ghsaEscape)
 					return 1
 				}
 				pub = advisoryPublished(owner, repo, h.id)
@@ -286,8 +292,82 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	fmt.Fprintf(stderr, "  to this check, so an unreadable advisory is refused too. The id is not\n")
 	fmt.Fprintf(stderr, "  printed here on purpose. Reword the commit, or publish the advisory first.\n\n")
 	fmt.Fprintf(stderr, "  If this really is meant:\n")
-	fmt.Fprintf(stderr, "      %s=1 gitpush %s ...\n\n", ghsaEscape, remote)
+	fmt.Fprintf(stderr, "      %s=1 gitpush ...\n\n", ghsaEscape)
 	return 1
+}
+
+// maxPeel bounds a chain of tags, maxTreeBlobs the blobs read under a tree.
+const (
+	maxPeel      = 20
+	maxTreeBlobs = 2000
+)
+
+// scanPeeled reads what a ref reaches when it is not a commit: each tag message
+// along a chain of tags, then the target, a blob's content or a tree's paths and
+// blobs. It returns the type of the final target and the hits; the caller lists
+// the commits when that type is "commit". It sets *failed when git cannot say.
+func scanPeeled(sha, typ string, failed *bool) (string, []ghsaHit) {
+	var hits []ghsaHit
+	add := func(what, text string) {
+		ls, ids := ghsaIn(text)
+		for i := range ids {
+			hits = append(hits, ghsaHit{sha, fmt.Sprintf("%s line %d", what, ls[i]), ids[i]})
+		}
+	}
+	cur := sha
+	for depth := 0; typ == "tag"; depth++ {
+		body, err := gitNoReplace("cat-file", "-p", cur)
+		if err != nil || depth >= maxPeel {
+			*failed = true
+			return typ, hits
+		}
+		add("tag object", body)
+		first, _, _ := strings.Cut(body, "\n")
+		next := strings.TrimPrefix(first, "object ")
+		t, err := "", errors.New("a tag without a valid object line")
+		if first != next && objectID.MatchString(next) { // never hand git a free-form word
+			t, err = gitNoReplace("cat-file", "-t", next)
+		}
+		if err != nil {
+			*failed = true
+			return typ, hits
+		}
+		cur, typ = next, t
+	}
+	switch typ {
+	case "blob":
+		if body, err := gitNoReplace("cat-file", "-p", cur); err == nil {
+			add("tagged blob", body)
+		} else {
+			*failed = true
+		}
+	case "tree":
+		out, err := gitNoReplace("ls-tree", "-r", "-z", cur)
+		if err != nil {
+			*failed = true
+			return typ, hits
+		}
+		entries := strings.Split(out, "\x00")
+		if len(entries) > maxTreeBlobs {
+			*failed = true
+			return typ, hits
+		}
+		for _, e := range entries {
+			meta, path, ok := strings.Cut(e, "\t")
+			if !ok {
+				continue
+			}
+			add("tagged tree path", path)
+			if f := strings.Fields(meta); len(f) == 3 && f[1] == "blob" {
+				if body, err := gitNoReplace("cat-file", "-p", f[2]); err == nil {
+					add("tagged tree blob", body)
+				} else {
+					*failed = true
+				}
+			}
+		}
+	}
+	return typ, hits
 }
 
 // scanCommits reads the message and the diff of each commit in the rev-list
@@ -303,6 +383,16 @@ func scanCommits(out string, seen map[string]bool, failed *bool) []ghsaHit {
 			ls, ids := ghsaIn(msg)
 			for i := range ids {
 				hits = append(hits, ghsaHit{sha, fmt.Sprintf("message line %d", ls[i]), ids[i]})
+			}
+		} else {
+			*failed = true
+		}
+		if raw, err := gitNoReplace("cat-file", "commit", sha); err == nil {
+			// the headers: author and committer names and emails, signature
+			head, _, _ := strings.Cut(raw, "\n\n")
+			ls, ids := ghsaIn(head)
+			for i := range ids {
+				hits = append(hits, ghsaHit{sha, fmt.Sprintf("header line %d", ls[i]), ids[i]})
 			}
 		} else {
 			*failed = true
