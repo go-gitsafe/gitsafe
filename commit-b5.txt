@@ -1,0 +1,11 @@
+ghsa: read the commit as stored, judge before the other checks
+
+Scan the whole raw commit object, not only its headers: "git show" re-encodes
+the message (i18n.commitEncoding) and stops at a NUL, so an id could vanish from
+the text that was read while staying in the pushed object. Run the advisory
+judge first, so a ref named after an unpublished advisory is not echoed by an
+earlier check. New tests cover both bypasses, a clean tag and tree passing, a
+bare-URL push, the pushed remote's name, and an update whose commits cannot be
+listed.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>

@@ -244,6 +244,27 @@ func parseUpdates(refs []byte) (ups []protect.Update, ok bool) {
 	return ups, ok
 }
 
+// remoteHoldsOnly reports whether the refs under refs/remotes/<remote>/ can be
+// taken as "already on the URL being pushed to": the remote must have exactly
+// one fetch URL and exactly one push URL, both the URL of this push. With two
+// push URLs git updates the tracking refs after the first push, before the
+// hook runs for the second, so they say nothing about the second; with a push
+// URL that differs from the fetch URL they describe another repository. When
+// it cannot be said, the caller excludes only the remote tips git reports.
+func remoteHoldsOnly(remote, pushURL string) bool {
+	for _, push := range []bool{false, true} {
+		args := []string{"remote", "get-url", "--all"}
+		if push {
+			args = []string{"remote", "get-url", "--push", "--all"}
+		}
+		out, err := gitNoReplace(append(args, remote)...)
+		if err != nil || strings.TrimSpace(out) != pushURL {
+			return false
+		}
+	}
+	return true
+}
+
 func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	if os.Getenv(ghsaEscape) == "1" || len(args) < 2 {
 		return 0
@@ -264,6 +285,7 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	var hits []ghsaHit
 	seenCommit := map[string]bool{}
 	gitFailed := false
+	trustTracking := remoteHoldsOnly(remote, args[1])
 	updates, parsed := parseUpdates(refs)
 	if !parsed {
 		gitFailed = true
@@ -297,7 +319,10 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 				continue
 			}
 		}
-		revArgs := []string{"rev-list", u.LocalSHA, "--not", "--remotes=" + remote}
+		revArgs := []string{"rev-list", u.LocalSHA, "--not"}
+		if trustTracking {
+			revArgs = append(revArgs, "--remotes="+remote)
+		}
 		if !u.Creating() {
 			// the remote's old tip may be unknown here (a force push before a
 			// fetch): try with it, then without it, and refuse if git still cannot say.

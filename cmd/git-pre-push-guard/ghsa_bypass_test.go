@@ -121,6 +121,7 @@ func TestCommitsAlreadyOnTheRemoteAreNotScanned(t *testing.T) {
 	run := repoT(t)
 	id := synthID("mpqr")
 	sha := commitFile(t, run, "a.txt", "see "+id+"\n", "fix "+id)
+	run("remote", "add", "origin", pubURL)
 	run("update-ref", "refs/remotes/origin/main", sha)
 	f := &fakeAPI{err: os.ErrClosed}
 	if code, out := judge(t, f, pubURL, refsFor("refs/heads/main", sha, zero40)); code != 0 || f.calls != 0 {
@@ -130,6 +131,60 @@ func TestCommitsAlreadyOnTheRemoteAreNotScanned(t *testing.T) {
 	sha2 := commitFile(t, run, "a.txt", "clean\n", "tidy")
 	if code, out := judge(t, f, pubURL, refsFor("refs/heads/main", sha2, sha)); code != 0 || f.calls != 0 {
 		t.Fatalf("a removed id was judged: code %d: %s", code, out)
+	}
+}
+
+// A remote with two push URLs: git updates refs/remotes/<name>/* after the
+// first push, before the hook runs for the second, so those refs prove
+// nothing about the URL being pushed to.
+func TestARemoteWithTwoPushURLsIsStillScanned(t *testing.T) {
+	run := repoT(t)
+	sha := commitFile(t, run, "a.txt", "x\n", "fix "+synthID("mpqr"))
+	run("remote", "add", "origin", "https://example.com/private.git")
+	run("remote", "set-url", "--add", "--push", "origin", "https://example.com/private.git")
+	run("remote", "set-url", "--add", "--push", "origin", pubURL)
+	run("update-ref", "refs/remotes/origin/main", sha)
+	f := draftAPI()
+	if code, out := judge(t, f, pubURL, refsFor("refs/heads/main", sha, zero40)); code != 1 {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+func TestAPushURLThatDiffersFromTheFetchURLIsStillScanned(t *testing.T) {
+	run := repoT(t)
+	sha := commitFile(t, run, "a.txt", "x\n", "fix "+synthID("mpqr"))
+	run("remote", "add", "origin", "https://example.com/private.git")
+	run("remote", "set-url", "--push", "origin", pubURL)
+	run("update-ref", "refs/remotes/origin/main", sha)
+	f := draftAPI()
+	if code, out := judge(t, f, pubURL, refsFor("refs/heads/main", sha, zero40)); code != 1 {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+// The fetch URL is the pushed one but the push URL is another: only the
+// push side tells.
+func TestAFetchURLEqualToThePushedOneIsNotEnough(t *testing.T) {
+	run := repoT(t)
+	sha := commitFile(t, run, "a.txt", "x\n", "fix "+synthID("mpqr"))
+	run("remote", "add", "origin", pubURL)
+	run("remote", "set-url", "--push", "origin", "https://example.com/private.git")
+	run("update-ref", "refs/remotes/origin/main", sha)
+	f := draftAPI()
+	if code, out := judge(t, f, pubURL, refsFor("refs/heads/main", sha, zero40)); code != 1 {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+func TestTheRemoteSHAIsStillExcludedWhenTrackingIsNotTrusted(t *testing.T) {
+	run := repoT(t)
+	id := synthID("mpqr")
+	sha := commitFile(t, run, "a.txt", "see "+id+"\n", "fix "+id)
+	run("remote", "add", "origin", "https://example.com/private.git")
+	run("remote", "set-url", "--push", "origin", pubURL)
+	f := &fakeAPI{err: os.ErrClosed}
+	if code, out := judge(t, f, pubURL, refsFor("refs/heads/main", sha, sha)); code != 0 || f.calls != 0 {
+		t.Fatalf("code %d calls %d: %s", code, f.calls, out)
 	}
 }
 
