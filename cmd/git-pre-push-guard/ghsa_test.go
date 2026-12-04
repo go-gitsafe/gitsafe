@@ -31,10 +31,12 @@ type fakeAPI struct {
 	repoBody, advBody      string
 	err                    error
 	calls                  int
+	paths                  []string
 }
 
 func (f *fakeAPI) get(path string) (int, []byte, error) {
 	f.calls++
+	f.paths = append(f.paths, path)
 	if f.err != nil {
 		return 0, nil, f.err
 	}
@@ -105,7 +107,7 @@ func TestADraftIsRefusedAndTheIdIsNeverPrinted(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "message line 3") || !strings.Contains(out, string(refs[len("refs/heads/main "):len("refs/heads/main ")+40])) {
 		t.Fatalf("code %d: %s", code, out)
 	}
-	if strings.Contains(strings.ToLower(out), strings.ToLower(id)) || strings.Contains(out, "2345") {
+	if strings.Contains(strings.ToLower(out), strings.ToLower(id)) || strings.Contains(out, "cfgh") {
 		t.Fatalf("the id was printed: %s", out)
 	}
 }
@@ -149,7 +151,7 @@ func TestAnUnreadableAdvisoryIsRefused(t *testing.T) {
 
 func TestAPrivateRepositoryIsAllowed(t *testing.T) {
 	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
-	for _, body := range []string{`{"private":true}`, `{"visibility":"private"}`, `{"visibility":"internal","private":true}`} {
+	for _, body := range []string{`{"private":true}`, `{"visibility":"private"}`, `{"visibility":"internal"}`} {
 		f := &fakeAPI{repo: 200, repoBody: body, advisory: 404, global: 404}
 		if code, out := judge(t, f, pubURL, refs); code != 0 {
 			t.Errorf("%s: code %d: %s", body, code, out)
@@ -185,16 +187,23 @@ func TestTheEscapeAndNonGitHubRemotesAreLeftAlone(t *testing.T) {
 
 func TestGithubRepo(t *testing.T) {
 	for in, want := range map[string]string{
-		"https://github.com/o/r.git":     "o/r",
-		"https://github.com/o/r":         "o/r",
-		"git@github.com:o/r.git":         "o/r",
-		"ssh://git@github.com/o/r.git":   "o/r",
-		"https://gitlab.com/o/r.git":     "",
-		"git@github.com:o/r/extra.git":   "",
-		"https://github.com/o":           "",
-		"git@gitlab.com:o/r.git":         "",
-		"/local/path":                    "",
-		"https://github.com.evil.io/o/r": "",
+		"https://github.com/o/r.git":           "o/r",
+		"https://github.com/o/r":               "o/r",
+		"git@github.com:o/r.git":               "o/r",
+		"ssh://git@github.com/o/r.git":         "o/r",
+		"https://gitlab.com/o/r.git":           "",
+		"git@github.com:o/r/extra.git":         "",
+		"https://github.com/o":                 "",
+		"git@gitlab.com:o/r.git":               "",
+		"/local/path":                          "",
+		"https://github.com.evil.io/o/r":       "",
+		"ssh://git@ssh.github.com:443/o/r.git": "o/r",
+		"https://www.github.com/o/r":           "o/r",
+		"https://github.com./o/r":              "o/r",
+		"git@github.com-work:o/r.git":          "o/r",
+		"https://github.com/o/r%3Fa=b":         "",
+		"https://github.com/../r":              "",
+		"https://github.com/o/..":              "",
 	} {
 		o, r, ok := githubRepo(in)
 		got := ""

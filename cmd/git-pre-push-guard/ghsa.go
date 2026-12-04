@@ -26,7 +26,12 @@ package main
 // a draft looks exactly like a 404, and the cost of a false refusal is one
 // environment variable, while the cost of a false pass is a disclosure that
 // cannot be taken back. Private repositories (temporary advisory forks
-// included) are allowed: that is where the text is meant to live.
+// included) are allowed: that is where the text is meant to live. Git itself
+// failing to list the commits refuses too.
+//
+// Places scanned: commit messages, added diff lines (binary and -diff files
+// as text), the headers of each file diff (so a path), the message of an
+// annotated tag, and the pushed ref name. Replace objects are ignored.
 //
 // The refusal names the commit and the line, never the id: printing it would
 // put the embargoed fact in a transcript.
@@ -50,7 +55,13 @@ import (
 // ghsaEscape lets one push through on purpose.
 const ghsaEscape = "GITSAFE_ALLOW_GHSA"
 
+// maxGHSAIds bounds the API lookups of one push (each costs up to two calls
+// against the shared hourly budget); more distinct ids than this is refused.
+const maxGHSAIds = 20
+
 var ghsaPattern = regexp.MustCompile(`(?i)GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}`)
+
+var ghsaName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
 // ghsaAPI answers a GET of an api.github.com path. A var so the tests use a
 // fake; the real one reads the token FILE, never an environment variable.
@@ -83,6 +94,15 @@ func realGHSAAPI(path string) (int, []byte, error) {
 	return resp.StatusCode, b, err
 }
 
+// githubHost is true for the spellings of GitHub's own hosts: github.com, its
+// www and ssh. forms, a trailing dot, and an ssh-config alias that starts with
+// "github.com-". Other aliases (gh-work) cannot be told from any host; the
+// server-side secret scanning and review stand for those.
+func githubHost(h string) bool {
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	return h == "github.com" || h == "www.github.com" || h == "ssh.github.com" || strings.HasPrefix(h, "github.com-")
+}
+
 // githubRepo returns owner and repo of a github.com remote URL (https, ssh://
 // or scp-like), and false for anything else.
 func githubRepo(raw string) (string, string, bool) {
@@ -90,7 +110,7 @@ func githubRepo(raw string) (string, string, bool) {
 	switch {
 	case strings.Contains(raw, "://"):
 		u, err := url.Parse(raw)
-		if err != nil || !strings.EqualFold(u.Hostname(), "github.com") {
+		if err != nil || !githubHost(u.Hostname()) {
 			return "", "", false
 		}
 		path = u.Path
@@ -99,14 +119,14 @@ func githubRepo(raw string) (string, string, bool) {
 		if i := strings.LastIndex(host, "@"); i >= 0 {
 			host = host[i+1:]
 		}
-		if !strings.EqualFold(host, "github.com") {
+		if !githubHost(host) {
 			return "", "", false
 		}
 		path = p
 	}
 	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
 	owner, repo, ok := strings.Cut(path, "/")
-	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
+	if !ok || !ghsaName.MatchString(owner) || !ghsaName.MatchString(repo) || owner == "." || owner == ".." || repo == "." || repo == ".." {
 		return "", "", false
 	}
 	return owner, repo, true
@@ -118,28 +138,44 @@ type ghsaHit struct {
 	sha, where, id string
 }
 
-// ghsaIn returns the ids in text, with the 1-based line each is on.
+// ghsaIn returns the ids in text, with the 1-based line each is on. The id is
+// normalised to GHSA- plus lowercase, the spelling the API documents.
 func ghsaIn(text string) (lines []int, ids []string) {
 	for i, l := range strings.Split(text, "\n") {
 		for _, m := range ghsaPattern.FindAllString(l, -1) {
 			lines = append(lines, i+1)
-			ids = append(ids, strings.ToLower(m))
+			ids = append(ids, "GHSA-"+strings.ToLower(m[5:]))
 		}
 	}
 	return lines, ids
 }
 
-// addedLines keeps the lines a diff ADDS, remembering each one's line number in
-// the diff text.
+// addedLines keeps what a diff ADDS or names, remembering each line's number in
+// the diff text: the content of every added line (also one that begins with
+// "++", which only a hunk state tells from a header) and the "diff --git"
+// header of each file, which carries its path.
 func addedLines(diff string) string {
 	var b strings.Builder
+	inHunk := false
 	for _, l := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++") {
+		switch {
+		case strings.HasPrefix(l, "diff --"):
+			inHunk = false
+			b.WriteString(l)
+		case strings.HasPrefix(l, "@@"):
+			inHunk = true
+		case inHunk && strings.HasPrefix(l, "+"):
 			b.WriteString(l[1:])
 		}
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// gitNoReplace runs git ignoring refs/replace, so a replacement cannot hide the
+// commit that will really be pushed.
+func gitNoReplace(args ...string) (string, error) {
+	return gitOutput(append([]string{"--no-replace-objects"}, args...)...)
 }
 
 func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
@@ -156,36 +192,56 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	}
 	var hits []ghsaHit
 	seenCommit := map[string]bool{}
+	gitFailed := false
 	for _, u := range protect.Parse(bytes.NewReader(refs)) {
 		if u.Deleting() {
 			continue
 		}
+		if ls, ids := ghsaIn(u.RemoteRef); len(ids) > 0 {
+			for i := range ids {
+				hits = append(hits, ghsaHit{u.LocalSHA, fmt.Sprintf("ref name line %d", ls[i]), ids[i]})
+			}
+		}
+		t, err := gitNoReplace("cat-file", "-t", u.LocalSHA)
+		if err != nil {
+			continue // no such object here: git itself cannot push it
+		}
+		if t == "tag" {
+			if body, err := gitNoReplace("cat-file", "-p", u.LocalSHA); err == nil {
+				ls, ids := ghsaIn(body)
+				for i := range ids {
+					hits = append(hits, ghsaHit{u.LocalSHA, fmt.Sprintf("tag object line %d", ls[i]), ids[i]})
+				}
+			} else {
+				gitFailed = true
+			}
+		}
 		revArgs := []string{"rev-list", u.LocalSHA, "--not", "--remotes=" + remote}
 		if !u.Creating() {
-			revArgs = append(revArgs, u.RemoteSHA)
-		}
-		out, err := gitOutput(revArgs...)
-		if err != nil {
-			continue // git cannot say: the other judges and the server still stand
-		}
-		for _, sha := range strings.Fields(out) {
-			if seenCommit[sha] {
+			// the remote's old tip may be unknown here (a force push before a
+			// fetch): try with it, then without it, and refuse if git still cannot say.
+			out, err := gitNoReplace(append(revArgs, u.RemoteSHA)...)
+			if err != nil {
+				out, err = gitNoReplace(revArgs...)
+			}
+			if err != nil {
+				gitFailed = true
 				continue
 			}
-			seenCommit[sha] = true
-			if msg, err := gitOutput("show", "-s", "--format=%B", sha); err == nil {
-				ls, ids := ghsaIn(msg)
-				for i := range ids {
-					hits = append(hits, ghsaHit{sha, fmt.Sprintf("message line %d", ls[i]), ids[i]})
-				}
-			}
-			if diff, err := gitOutput("diff-tree", "--root", "-m", "-p", "-U0", "--no-commit-id", sha); err == nil {
-				ls, ids := ghsaIn(addedLines(diff))
-				for i := range ids {
-					hits = append(hits, ghsaHit{sha, fmt.Sprintf("diff line %d", ls[i]), ids[i]})
-				}
-			}
+			hits = append(hits, scanCommits(out, seenCommit, &gitFailed)...)
+			continue
 		}
+		out, err := gitNoReplace(revArgs...)
+		if err != nil {
+			gitFailed = true
+			continue
+		}
+		hits = append(hits, scanCommits(out, seenCommit, &gitFailed)...)
+	}
+	if gitFailed && len(hits) == 0 {
+		fmt.Fprintf(stderr, "\ngit: refusing to push — git could not list the new commits to check them for a security advisory id.\n")
+		fmt.Fprintf(stderr, "  If this really is meant:\n      %s=1 gitpush %s ...\n\n", ghsaEscape, remote)
+		return 1
 	}
 	if len(hits) == 0 {
 		return 0 // no id, no API call
@@ -196,14 +252,20 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	}
 	var bad []ghsaHit
 	reason := ""
-	if err != nil {
+	switch {
+	case err != nil:
 		reason = "the repository's visibility could not be read, so it is treated as public"
 		bad = hits
-	} else {
+	default:
 		known := map[string]bool{}
 		for _, h := range hits {
 			pub, seen := known[h.id]
 			if !seen {
+				if len(known) >= maxGHSAIds {
+					fmt.Fprintf(stderr, "\ngit: refusing to push — more than %d distinct security advisory ids; not looking each up.\n", maxGHSAIds)
+					fmt.Fprintf(stderr, "  If this really is meant:\n      %s=1 gitpush %s ...\n\n", ghsaEscape, remote)
+					return 1
+				}
 				pub = advisoryPublished(owner, repo, h.id)
 				known[h.id] = pub
 			}
@@ -226,6 +288,35 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	fmt.Fprintf(stderr, "  If this really is meant:\n")
 	fmt.Fprintf(stderr, "      %s=1 gitpush %s ...\n\n", ghsaEscape, remote)
 	return 1
+}
+
+// scanCommits reads the message and the diff of each commit in the rev-list
+// output not yet seen, and sets *failed when git cannot show one of them.
+func scanCommits(out string, seen map[string]bool, failed *bool) []ghsaHit {
+	var hits []ghsaHit
+	for _, sha := range strings.Fields(out) {
+		if seen[sha] {
+			continue
+		}
+		seen[sha] = true
+		if msg, err := gitNoReplace("show", "-s", "--format=%B", sha); err == nil {
+			ls, ids := ghsaIn(msg)
+			for i := range ids {
+				hits = append(hits, ghsaHit{sha, fmt.Sprintf("message line %d", ls[i]), ids[i]})
+			}
+		} else {
+			*failed = true
+		}
+		if diff, err := gitNoReplace("diff-tree", "--root", "-m", "-p", "-U0", "--text", "--no-ext-diff", "--no-textconv", "--no-commit-id", sha); err == nil {
+			ls, ids := ghsaIn(addedLines(diff))
+			for i := range ids {
+				hits = append(hits, ghsaHit{sha, fmt.Sprintf("diff line %d", ls[i]), ids[i]})
+			}
+		} else {
+			*failed = true
+		}
+	}
+	return hits
 }
 
 func repoIsPrivate(owner, repo string) (bool, error) {
