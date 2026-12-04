@@ -111,12 +111,20 @@ func githubHost(h string) bool {
 // githubRepo returns owner and repo of a github.com remote URL (https, ssh://
 // or scp-like), and false for anything else.
 func githubRepo(raw string) (string, string, bool) {
+	owner, repo, ok, _ := githubRepoKind(raw)
+	return owner, repo, ok
+}
+
+// githubRepoKind is githubRepo plus whether the HOST is GitHub's. A GitHub
+// host whose path does not read as owner/repo (github.com/o//r, dot segments,
+// which GitHub serves) is not a remote to wave through: the caller refuses.
+func githubRepoKind(raw string) (owner, repo string, ok, github bool) {
 	var path string
 	switch {
 	case strings.Contains(raw, "://"):
 		u, err := url.Parse(raw)
 		if err != nil || !githubHost(u.Hostname()) {
-			return "", "", false
+			return "", "", false, false
 		}
 		path = u.Path
 	default:
@@ -126,16 +134,16 @@ func githubRepo(raw string) (string, string, bool) {
 		}
 		host = strings.Trim(host, "[]")
 		if !githubHost(host) {
-			return "", "", false
+			return "", "", false, false
 		}
 		path = p
 	}
 	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
-	owner, repo, ok := strings.Cut(path, "/")
-	if !ok || !ghsaName.MatchString(owner) || !ghsaName.MatchString(repo) || owner == "." || owner == ".." || repo == "." || repo == ".." {
-		return "", "", false
+	owner, repo, found := strings.Cut(path, "/")
+	if !found || !ghsaName.MatchString(owner) || !ghsaName.MatchString(repo) || owner == "." || owner == ".." || repo == "." || repo == ".." {
+		return "", "", false, true
 	}
-	return owner, repo, true
+	return owner, repo, true, true
 }
 
 // ghsaHit is one place an id appears; the id itself is kept for the lookup and
@@ -197,15 +205,18 @@ func parseUpdates(refs []byte) (ups []protect.Update, ok bool) {
 	s := bufio.NewScanner(bytes.NewReader(refs))
 	s.Buffer(make([]byte, 0, 64*1024), 16<<20)
 	for s.Scan() {
-		f := strings.Fields(s.Text())
-		if len(f) == 0 {
+		// Split on a single space, as git writes it: strings.Fields would also
+		// split at a Unicode space inside a ref name and shift the fields.
+		line := s.Text()
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if len(f) < 4 {
+		f := strings.Split(line, " ")
+		n := len(f)
+		if n < 4 || f[n-1] == "" || f[n-2] == "" || f[n-3] == "" {
 			ok = false
 			continue
 		}
-		n := len(f)
 		ups = append(ups, protect.Update{
 			LocalRef:  strings.Join(f[:n-3], " "),
 			LocalSHA:  f[n-3],
@@ -223,7 +234,12 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	if os.Getenv(ghsaEscape) != "" || len(args) < 2 {
 		return 0
 	}
-	owner, repo, ok := githubRepo(args[1])
+	owner, repo, ok, github := githubRepoKind(args[1])
+	if github && !ok {
+		fmt.Fprintf(stderr, "\ngit: refusing to push — the GitHub remote's path does not read as owner/repo, so its visibility cannot be checked.\n")
+		fmt.Fprintf(stderr, "  Use https://github.com/<owner>/<repo>.git, or if this really is meant:\n      %s=1 gitpush ...\n\n", ghsaEscape)
+		return 1
+	}
 	if !ok {
 		return 0
 	}

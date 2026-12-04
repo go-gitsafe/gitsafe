@@ -51,7 +51,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// The refs are needed both to judge and to chain, so they are read once and
 	// replayed. A hook that swallowed its own stdin would leave a repository's
 	// own hook reading nothing and deciding on it.
-	refs, _ := io.ReadAll(stdin)
+	refs, readErr := io.ReadAll(stdin)
+	if readErr != nil && os.Getenv(ghsaEscape) == "" {
+		fmt.Fprintf(stderr, "\ngit: refusing to push — the list of refs to push could not be read.\n")
+		return 1
+	}
 	// First: the judges below print ref names and paths, and a ref named after
 	// an unpublished advisory would be echoed by them onto a public surface.
 	if code := judgeGHSA(args, refs, stderr); code != 0 {
