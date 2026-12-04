@@ -388,11 +388,15 @@ func scanCommits(out string, seen map[string]bool, failed *bool) []ghsaHit {
 			*failed = true
 		}
 		if raw, err := gitNoReplace("cat-file", "commit", sha); err == nil {
-			// the headers: author and committer names and emails, signature
-			head, _, _ := strings.Cut(raw, "\n\n")
-			ls, ids := ghsaIn(head)
-			for i := range ids {
-				hits = append(hits, ghsaHit{sha, fmt.Sprintf("header line %d", ls[i]), ids[i]})
+			// the object as stored: the headers (author and committer names
+			// and emails, signature) and the message bytes, which "show" may
+			// re-encode or cut at a NUL before the text above is read
+			head, body, _ := strings.Cut(raw, "\n\n")
+			for what, text := range map[string]string{"header": head, "stored message": body} {
+				ls, ids := ghsaIn(text)
+				for i := range ids {
+					hits = append(hits, ghsaHit{sha, fmt.Sprintf("%s line %d", what, ls[i]), ids[i]})
+				}
 			}
 		} else {
 			*failed = true

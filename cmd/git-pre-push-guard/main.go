@@ -52,6 +52,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// replayed. A hook that swallowed its own stdin would leave a repository's
 	// own hook reading nothing and deciding on it.
 	refs, _ := io.ReadAll(stdin)
+	// First: the judges below print ref names and paths, and a ref named after
+	// an unpublished advisory would be echoed by them onto a public surface.
+	if code := judgeGHSA(args, refs, stderr); code != 0 {
+		return code
+	}
 	if code := judgeBranches(args, refs, stderr); code != 0 {
 		return code
 	}
@@ -65,9 +70,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return code
 	}
 	if code := judgeMutationTemps(args, refs, stderr); code != 0 {
-		return code
-	}
-	if code := judgeGHSA(args, refs, stderr); code != 0 {
 		return code
 	}
 	if code := judgeBudget(args, refs, stdout, stderr); code != 0 {

@@ -48,6 +48,18 @@ func TestWhatARefReachesIsScanned(t *testing.T) {
 			run("-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "--author", id+" <a@b.c>", "-m", "x")
 			return refsFor("refs/heads/main", run("rev-parse", "HEAD"), zero40)
 		},
+		"a message git re-encodes": func(t *testing.T) []byte {
+			run := repoT(t)
+			run("-c", "commit.gpgsign=false", "-c", "i18n.commitEncoding=UTF-16LE", "commit", "-q", "--allow-empty", "-m", "fix "+id)
+			return refsFor("refs/heads/main", run("rev-parse", "HEAD"), zero40)
+		},
+		"a message with a NUL before the id": func(t *testing.T) []byte {
+			run := repoT(t)
+			if err := os.WriteFile("raw.commit", []byte("tree "+run("rev-parse", "HEAD^{tree}")+"\nauthor t <t@e.c> 0 +0000\ncommitter t <t@e.c> 0 +0000\n\nclean\x00\nfix "+id+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return refsFor("refs/heads/main", run("hash-object", "-t", "commit", "-w", "--literally", "raw.commit"), zero40)
+		},
 		"a UTF-16 file": func(t *testing.T) []byte {
 			run := repoT(t)
 			var b strings.Builder
