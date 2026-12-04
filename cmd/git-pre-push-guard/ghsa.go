@@ -56,12 +56,17 @@ var ghsaPattern = regexp.MustCompile(`(?i)GHSA-[23456789cfghjmpqrvwx]{4}-[234567
 // fake; the real one reads the token FILE, never an environment variable.
 var ghsaAPI = realGHSAAPI
 
+var (
+	ghsaBase      = "https://api.github.com"
+	ghsaTokenPath = ghauth.DefaultPath
+)
+
 func realGHSAAPI(path string) (int, []byte, error) {
-	tok, err := ghauth.Read(ghauth.DefaultPath())
+	tok, err := ghauth.Read(ghsaTokenPath())
 	if err != nil {
 		return 0, nil, err
 	}
-	req, err := http.NewRequest(http.MethodGet, "https://api.github.com"+path, nil)
+	req, err := http.NewRequest(http.MethodGet, ghsaBase+path, nil)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -90,10 +95,7 @@ func githubRepo(raw string) (string, string, bool) {
 		}
 		path = u.Path
 	default:
-		host, p, ok := strings.Cut(raw, ":")
-		if !ok {
-			return "", "", false
-		}
+		host, p, _ := strings.Cut(raw, ":") // no colon: p is empty and fails below
 		if i := strings.LastIndex(host, "@"); i >= 0 {
 			host = host[i+1:]
 		}
@@ -228,10 +230,7 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 
 func repoIsPrivate(owner, repo string) (bool, error) {
 	st, body, err := ghsaAPI("/repos/" + owner + "/" + repo)
-	if err != nil {
-		return false, err
-	}
-	if st != http.StatusOK {
+	if err != nil || st != http.StatusOK {
 		return false, fmt.Errorf("status %d", st)
 	}
 	var v struct {

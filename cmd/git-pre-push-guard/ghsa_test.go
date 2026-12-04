@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -188,6 +192,7 @@ func TestGithubRepo(t *testing.T) {
 		"https://gitlab.com/o/r.git":     "",
 		"git@github.com:o/r/extra.git":   "",
 		"https://github.com/o":           "",
+		"git@gitlab.com:o/r.git":         "",
 		"/local/path":                    "",
 		"https://github.com.evil.io/o/r": "",
 	} {
@@ -199,5 +204,64 @@ func TestGithubRepo(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: got %q want %q", in, got, want)
 		}
+	}
+}
+
+func TestTheRealAPIReadsTheTokenFileAndSendsItAsABearer(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Authorization") + " " + r.URL.Path
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer srv.Close()
+	tok := filepath.Join(t.TempDir(), "tok")
+	if err := os.WriteFile(tok, []byte("sekret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldBase, oldTok := ghsaBase, ghsaTokenPath
+	t.Cleanup(func() { ghsaBase, ghsaTokenPath = oldBase, oldTok })
+	ghsaBase, ghsaTokenPath = srv.URL, func() string { return tok }
+
+	st, _, err := realGHSAAPI("/x")
+	if err != nil || st != http.StatusTeapot || got != "Bearer sekret /x" {
+		t.Fatalf("st %d err %v got %q", st, err, got)
+	}
+
+	ghsaTokenPath = func() string { return tok + ".missing" }
+	if _, _, err := realGHSAAPI("/x"); err == nil || strings.Contains(err.Error(), "sekret") {
+		t.Fatalf("a missing token must be an error: %v", err)
+	}
+
+	ghsaTokenPath = func() string { return tok }
+	ghsaBase = "://bad"
+	if _, _, err := realGHSAAPI("/x"); err == nil {
+		t.Fatal("a malformed URL must be an error")
+	}
+
+	ghsaBase = srv.URL
+	srv.Close()
+	if _, _, err := realGHSAAPI("/x"); err == nil {
+		t.Fatal("a dead server must be an error")
+	}
+}
+
+func TestAVisibilityBodyIsIgnoredWithoutA200(t *testing.T) {
+	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
+	f := &fakeAPI{repo: 403, repoBody: `{"private":true}`, global: 200}
+	if code, _ := judge(t, f, pubURL, refs); code != 1 {
+		t.Fatal("a private-looking body under a 403 passed")
+	}
+}
+
+func TestRunRefusesAnUnpublishedIdBeforeChaining(t *testing.T) {
+	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
+	f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 404, global: 404}
+	oldAPI, oldBudget := ghsaAPI, judgeBudget
+	ghsaAPI = f.get
+	judgeBudget = func([]string, []byte, io.Writer, io.Writer) int { return 0 }
+	t.Cleanup(func() { ghsaAPI, judgeBudget = oldAPI, oldBudget })
+	var out, errb bytes.Buffer
+	if code := run([]string{"origin", pubURL}, bytes.NewReader(refs), &out, &errb); code != 1 || !strings.Contains(errb.String(), "security advisory") {
+		t.Fatalf("code %d: %s", code, errb.String())
 	}
 }
