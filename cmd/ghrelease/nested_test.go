@@ -421,3 +421,70 @@ func TestBackfillKeepsRootAndNestedTagsApart(t *testing.T) {
 		t.Errorf("missing() took a tag that is not a version: %v", got)
 	}
 }
+
+// A replace target (go.dev/ref/mod#go-mod-file-replace): the go.mod declares the
+// replaced path, which does not end in /<dir>. Refused unless --replace-target.
+func TestNestedReplaceTarget(t *testing.T) {
+	cobra := map[string]string{"dropin/cobra/go.mod": "module github.com/spf13/cobra\n"}
+	matching := map[string]string{"dropin/cobra/go.mod": "module github.com/o/r/dropin/cobra\n"}
+	const tag = "dropin/cobra/v0.7.0"
+
+	t.Run("refused without the flag, which the refusal names", func(t *testing.T) {
+		code, s, _, errs := nestedRun(t, tag, cobra, nil)
+		if code != 1 || tagged(s) || !strings.Contains(errs, "--replace-target") || !strings.Contains(errs, "does not end in /dropin/cobra") {
+			t.Fatalf("exit %d, tagged %v: %s", code, tagged(s), errs)
+		}
+	})
+	t.Run("accepted with the flag, declared path printed and stamped", func(t *testing.T) {
+		code, s, out, errs := nestedRun(t, tag, cobra, nil, "--replace-target")
+		if code != 0 || !tagged(s) {
+			t.Fatalf("exit %d, tagged %v: %s", code, tagged(s), errs)
+		}
+		want := "Module served at github.com/o/r/dropin/cobra, declares github.com/spf13/cobra (a replace target"
+		if !strings.Contains(out, "declares github.com/spf13/cobra") || !strings.Contains(s.bodies["POST /repos/o/r/releases"], want) {
+			t.Errorf("stdout %q, release body %q", out, s.bodies["POST /repos/o/r/releases"])
+		}
+	})
+	t.Run("the flag on a matching path is a misuse", func(t *testing.T) {
+		code, s, _, errs := nestedRun(t, tag, matching, nil, "--replace-target")
+		if code != 1 || tagged(s) || !strings.Contains(errs, "drop the flag") {
+			t.Fatalf("exit %d, tagged %v: %s", code, tagged(s), errs)
+		}
+	})
+	t.Run("a missing go.mod is still refused with the flag", func(t *testing.T) {
+		code, s, _, errs := nestedRun(t, tag, nil, nil, "--replace-target")
+		if code != 1 || tagged(s) || !strings.Contains(errs, "no go.mod at dropin/cobra/go.mod") {
+			t.Fatalf("exit %d, tagged %v: %s", code, tagged(s), errs)
+		}
+	})
+	t.Run("a wrong major is still refused with the flag", func(t *testing.T) {
+		code, s, _, errs := nestedRun(t, "dropin/cobra/v2.0.0", cobra, nil, "--replace-target")
+		if code != 1 || tagged(s) || !strings.Contains(errs, "no /vN major version suffix") {
+			t.Fatalf("exit %d, tagged %v: %s", code, tagged(s), errs)
+		}
+	})
+	t.Run("the flag on a root tag is refused before any call", func(t *testing.T) {
+		code, s, _, errs := nestedRun(t, "v0.7.0", nil, nil, "--replace-target")
+		if code != 2 || tagged(s) || !strings.Contains(errs, "root module's") {
+			t.Fatalf("exit %d, tagged %v: %s", code, tagged(s), errs)
+		}
+	})
+	t.Run("dry run says it", func(t *testing.T) {
+		code, _, out, errs := nestedRun(t, tag, cobra, nil, "--dry-run", "--replace-target")
+		if code != 0 || !strings.Contains(out, "replace target") {
+			t.Fatalf("exit %d: %s %s", code, out, errs)
+		}
+		code, _, _, errs = nestedRun(t, tag, cobra, nil, "--dry-run")
+		if code != 1 || !strings.Contains(errs, "--replace-target") {
+			t.Fatalf("exit %d: %s", code, errs)
+		}
+	})
+}
+
+// The sumdb path is the one the zip is served under, never the declared path.
+func TestModulePathOfAReplaceTargetIsTheServedOne(t *testing.T) {
+	p, _, err := modulePath("go-hamadryad/hamadryad", "dropin/cobra/v0.7.0")
+	if err != nil || p != "github.com/go-hamadryad/hamadryad/dropin/cobra" {
+		t.Fatalf("%q %v", p, err)
+	}
+}

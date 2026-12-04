@@ -143,6 +143,9 @@ type options struct {
 	waitSumdb  time.Duration
 	noSumdb    string
 	noSumdbSet bool
+	// replaceTarget: a nested module whose go.mod declares a path that does not end
+	// in /<dir> is accepted (nested.go).
+	replaceTarget bool
 }
 
 // errMergedIssuesOpen is ghmerge's exit status 3: the pull request WAS merged,
@@ -209,6 +212,9 @@ func RootCmd() *cobra.Command {
 		"\"released, NOT yet verified on sumdb\" and exits 6 (7 if the database and the proxy disagree); an environment that opts out (GOPRIVATE/GONOSUMDB match, GOSUMDB=off or another database) is stamped in the release notes and exits 6, never 0 (--no-sumdb <reason> opts out on purpose). "+
 		"Not done with --release-only")
 	f.StringVar(&o.noSumdb, "no-sumdb", "", "do not wait for the checksum database; the reason is required (an empty one is refused) and is stamped in the release notes")
+	f.BoolVar(&o.replaceTarget, "replace-target", false, "for a nested module's tag (<dir>/vX.Y.Z): accept a <dir>/go.mod that declares a module path NOT ending in /<dir> "+
+		"(a module consumed only through `replace <declared path> => <repo>/<dir> vX`); the sumdb wait still asks for <repo>/<dir>, where the zip is served, "+
+		"and the release notes say so. Refused on a tag whose declared path does end in /<dir>, and on a root tag")
 	c.AddCommand(backfillCmd())
 	return c
 }
@@ -261,6 +267,10 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		sumdbStamp, _ = sumdb.Stamp("Released", "inherited environment, not --no-sumdb", why)
 	}
 	dir, _, _ := relver.SplitTag(tag) // "" for the root module; target has checked the shape
+	if o.replaceTarget && dir == "" {
+		fmt.Fprintf(stderr, "ghrelease: --replace-target is for a nested module's tag (<dir>/vX.Y.Z); %s is the root module's\n", tag)
+		return 2
+	}
 	if o.issuesWaiverSet {
 		if strings.TrimSpace(o.issuesWaiver) == "" {
 			fmt.Fprintf(stderr, "ghrelease: --issues-waiver needs a reason; there is no default and an empty one is refused\n")
@@ -392,11 +402,13 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "%s#%d is already merged; would tag %s at %s, its merge commit\n",
 				repo, number, tag, short(sha))
 			if dir != "" {
-				if why, err := checkNestedModule(token, repo, tag, sha); err != nil {
+				if why, declared, err := checkNestedModule(token, repo, tag, sha, o.replaceTarget); err != nil {
 					fmt.Fprintf(stderr, "ghrelease: could not read %s's go.mod at that commit: %v\n", dir, err)
 				} else if why != "" {
 					fmt.Fprintf(stderr, "ghrelease: would refuse %s: %s\n", tag, why)
 					return 1
+				} else if declared != "" {
+					fmt.Fprintf(stdout, "%s is a replace target: %s/go.mod declares %s; the release notes would say so\n", tag, dir, declared)
 				}
 			}
 		case merged:
@@ -506,8 +518,9 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	// tagged: the go.mod there, its path, its major (nested.go). It cannot be asked
 	// before the merge, which may be what adds the module, so the refusal says
 	// the pull request is merged and nothing was tagged.
+	replaceStamp := ""
 	if dir != "" {
-		why, err := checkNestedModule(token, repo, tag, sha)
+		why, declared, err := checkNestedModule(token, repo, tag, sha, o.replaceTarget)
 		if err != nil {
 			fmt.Fprintf(stderr, "ghrelease: merged, but could not read %s/go.mod at %s: %v\n", dir, short(sha), err)
 			fmt.Fprintf(stderr, "ghrelease: nothing was tagged\n")
@@ -517,6 +530,10 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "ghrelease: %s#%d is merged, but %s is not a tag of a module found at its merge commit %s: %s\n", repo, number, tag, short(sha), why)
 			fmt.Fprintf(stderr, "ghrelease: nothing was tagged\n")
 			return 1
+		}
+		if declared != "" {
+			replaceStamp = replaceTargetStamp(repo, dir, declared)
+			fmt.Fprintf(stdout, "%s is a replace target: %s/go.mod declares %s\n", tag, dir, declared)
 		}
 	}
 	// A tag marks a merged, CI-GREEN default-branch commit: the pull request's
@@ -540,6 +557,12 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 			relStamp += "\n\n"
 		}
 		relStamp += sumdbStamp
+	}
+	if replaceStamp != "" {
+		if relStamp != "" {
+			relStamp += "\n\n"
+		}
+		relStamp += replaceStamp
 	}
 	if err := createRelease(token, repo, tag, notes, !lower && (dir == "" || o.makeLatest), nestedPrev(dir, prev), relStamp); err != nil {
 		return releaseMissing(stderr, repo, tag, err)
