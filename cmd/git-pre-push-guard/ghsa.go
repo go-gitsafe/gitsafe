@@ -282,7 +282,7 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 			// git ran and says there is no such object: it cannot push it either.
 			// git not running at all leaves the update unjudged: refuse.
 			var ee *exec.ExitError
-			if !errors.As(err, &ee) {
+			if !errors.As(err, &ee) || ee.ExitCode() < 0 { // not started, or killed by a signal
 				gitFailed = true
 			}
 			continue

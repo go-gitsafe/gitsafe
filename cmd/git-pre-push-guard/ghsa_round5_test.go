@@ -123,6 +123,34 @@ func TestAnUnreadableObjectRefuses(t *testing.T) {
 	}
 }
 
+// git killed by a signal is an ExitError with code -1: not "no such object".
+func TestAKilledGitRefuses(t *testing.T) {
+	run := repoT(t)
+	sha := commitFile(t, run, "a.txt", "a\n", "doc")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nkill -9 $$\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":/bin:/usr/bin")
+	if c, out := remoteJudge(t, "origin", refsFor("refs/heads/t", sha, zero40)); c != 1 {
+		t.Errorf("git killed: %d %s", c, out)
+	}
+}
+
+// A clean push through a remote-helper spelling of a GitHub URL is judged, not
+// refused for being unreadable.
+func TestAHelperSpellingOfAGitHubURLIsRead(t *testing.T) {
+	run := repoT(t)
+	sha := commitFile(t, run, "a.txt", "a\n", "doc")
+	old := ghsaAPI
+	ghsaAPI = draftAPI().get
+	t.Cleanup(func() { ghsaAPI = old })
+	var b bytes.Buffer
+	if c := judgeGHSA([]string{"origin", "git::https://github.com/o/r"}, refsFor("refs/heads/t", sha, zero40), &b); c != 0 {
+		t.Errorf("clean helper-spelled push: %d %s", c, b.String())
+	}
+}
+
 type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
