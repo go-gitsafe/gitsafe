@@ -41,6 +41,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,6 +124,10 @@ func githubRepo(raw string) (string, string, bool) {
 // which GitHub serves) is not a remote to wave through: the caller refuses.
 func githubRepoKind(raw string) (owner, repo string, ok, github bool) {
 	var path string
+	// ext:: runs a command line that may reach GitHub in ways no parser reads.
+	if strings.HasPrefix(raw, "ext::") && strings.Contains(strings.ToLower(raw), "github") {
+		return "", "", false, true
+	}
 	// A remote-helper spelling (<helper>::<url>) wraps a URL git still reaches.
 	if h, rest, cut := strings.Cut(raw, "::"); cut && !strings.ContainsAny(h, "/:@") {
 		raw = rest
@@ -148,7 +153,8 @@ func githubRepoKind(raw string) (owner, repo string, ok, github bool) {
 		}
 		host = strings.Trim(host, "[]")
 		if !githubHost(host) {
-			return "", "", false, false
+			// gist.github.com and its kin: GitHub's, but not owner/repo.
+			return "", "", false, strings.HasSuffix(strings.ToLower(strings.TrimSuffix(host, ".")), ".github.com")
 		}
 		path = p
 	}
@@ -205,6 +211,51 @@ func addedLines(diff string) string {
 // commit that will really be pushed.
 var gitNoReplace = func(args ...string) (string, error) {
 	return gitOutput(append([]string{"--no-replace-objects"}, args...)...)
+}
+
+// maxRemoteTips bounds the refs of a remote used as exclusions; a remote with
+// more is scanned in full (slower, never less strict).
+const maxRemoteTips = 1000
+
+// remoteTips asks the remote at url for its refs and returns those whose
+// object this repository holds. Any failure, a refusal to answer or too many
+// refs yields none: the caller then scans the whole history. It is a variable so
+// tests need no network.
+var remoteTips = func(url string) []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "--no-replace-objects", "ls-remote", "--refs", url)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var shas []string
+	seen := map[string]bool{}
+	for _, l := range strings.Split(string(out), "\n") {
+		sha, _, _ := strings.Cut(l, "\t")
+		if objectID.MatchString(sha) && !seen[sha] {
+			seen[sha] = true
+			shas = append(shas, sha)
+		}
+	}
+	if len(shas) == 0 || len(shas) > maxRemoteTips {
+		return nil
+	}
+	chk := exec.CommandContext(ctx, "git", "--no-replace-objects", "cat-file", "--batch-check")
+	chk.Stdin = strings.NewReader(strings.Join(shas, "\n") + "\n")
+	res, err := chk.Output()
+	if err != nil {
+		return nil
+	}
+	var tips []string
+	for _, l := range strings.Split(string(res), "\n") {
+		f := strings.Fields(l)
+		if len(f) == 3 && objectID.MatchString(f[0]) && (f[1] == "commit" || f[1] == "tag") {
+			tips = append(tips, f[0]) // after "--not", so no "^"
+		}
+	}
+	return tips
 }
 
 // parseUpdates reads what git writes to a pre-push hook's stdin:
@@ -312,7 +363,14 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 			hits = append(hits, scanCommits(out, seenCommit, &gitFailed)...)
 			continue
 		}
-		out, err := gitNoReplace(revArgs...)
+		// A push that creates the ref: what the remote itself reports as its
+		// tips (asked of the URL being pushed to, so with provenance) is not
+		// new. When the remote cannot be asked, everything is scanned.
+		tips := remoteTips(args[1])
+		out, err := gitNoReplace(append(revArgs, tips...)...)
+		if err != nil && len(tips) > 0 {
+			out, err = gitNoReplace(revArgs...)
+		}
 		if err != nil {
 			gitFailed = true
 			continue

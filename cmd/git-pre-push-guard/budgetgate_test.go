@@ -13,6 +13,9 @@ import (
 // The older judges' tests know nothing of budgetgate: it is stubbed for them,
 // and judgeBudgetgate is tested directly below.
 func TestMain(m *testing.M) {
+	// nor of the network: the GHSA judge asks the remote for its tips, stubbed
+	// to "unknown" (the whole history is scanned) except where a test says so.
+	remoteTips = func(string) []string { return nil }
 	judgeBudget = func([]string, []byte, io.Writer, io.Writer) int {
 		return 0
 	}

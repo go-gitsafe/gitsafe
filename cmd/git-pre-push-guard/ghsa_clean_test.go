@@ -5,9 +5,13 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// realRemoteTips is the production lookup, which TestMain replaces by a stub.
+var realRemoteTips = remoteTips
 
 func remoteJudge(t *testing.T, remote string, refs []byte) (int, string) {
 	t.Helper()
@@ -69,6 +73,54 @@ func TestTrackingRefsOfARepointedRemoteAreNotTrusted(t *testing.T) {
 	}
 }
 
+// A push that creates a branch scans what the remote does not report as its
+// tips: asked with provenance, so a long-lived repository is not rescanned.
+func TestACreatingPushExcludesTheTipsTheRemoteReports(t *testing.T) {
+	run := repoT(t)
+	old := commitFile(t, run, "a.txt", "x\n", "fix "+synthID("mpqr"))
+	head := commitFile(t, run, "b.txt", "y\n", "clean")
+	refs := refsFor("refs/heads/new", head, zero40)
+	if c, out := remoteJudge(t, "origin", refs); c != 1 {
+		t.Fatalf("remote unreadable, whole history scanned: %d %s", c, out)
+	}
+	saved := remoteTips
+	t.Cleanup(func() { remoteTips = saved })
+	remoteTips = func(string) []string { return []string{old} }
+	if c, out := remoteJudge(t, "origin", refs); c != 0 {
+		t.Errorf("commit the remote holds was scanned: %d %s", c, out)
+	}
+	// a tip git cannot use falls back to the whole history, never to a pass
+	remoteTips = func(string) []string { return []string{abc} }
+	if c, out := remoteJudge(t, "origin", refs); c != 1 {
+		t.Errorf("unusable tip: %d %s", c, out)
+	}
+}
+
+// remoteTips reads a real remote: the tips this repository holds, nothing else.
+func TestRemoteTipsAreReadFromTheRemote(t *testing.T) {
+	run := repoT(t)
+	sha := commitFile(t, run, "a.txt", "x\n", "one")
+	bare := filepath.Join(t.TempDir(), "r.git")
+	run("clone", "--bare", ".", bare)
+	run("update-ref", "refs/heads/other", sha)
+	got := realRemoteTips(bare)
+	if len(got) != 1 || got[0] != sha {
+		t.Errorf("tips: %v", got)
+	}
+	if got := realRemoteTips(filepath.Join(t.TempDir(), "absent")); got != nil {
+		t.Errorf("unreadable remote: %v", got)
+	}
+}
+
+// gist.github.com is GitHub's but not owner/repo; ext:: runs a command line.
+func TestGistAndExtSpellingsAreRefusedNotWavedThrough(t *testing.T) {
+	for _, raw := range []string{"git@gist.github.com:0123abcd.git", "ext::ssh git@github.com o/r", "https://gist.github.com/0123abcd.git"} {
+		if _, _, ok, gh := githubRepoKind(raw); ok || !gh {
+			t.Errorf("%s: ok=%v github=%v", raw, ok, gh)
+		}
+	}
+}
+
 // An id used as the name of a directory that holds no blob is named by neither
 // a diff nor a blob listing: tree entries are listed too.
 func TestAnIdNamingAnEmptyTreeEntryRefuses(t *testing.T) {
@@ -117,6 +169,26 @@ func TestAFailedTypeLookupRefuses(t *testing.T) {
 			t.Errorf("%s: %d %s", tc.name, c, out)
 		}
 		gitNoReplace = old
+	}
+}
+
+// "cat-file -e" decides between a missing object (left to git) and a failure
+// (refused): a failing -e is not "missing", and a real missing object is.
+func TestTheExistenceCheckSeparatesMissingFromFailed(t *testing.T) {
+	repoT(t)
+	old := gitNoReplace
+	t.Cleanup(func() { gitNoReplace = old })
+	if c, out := remoteJudge(t, "origin", refsFor("refs/heads/x", abc, zero40)); c != 0 {
+		t.Errorf("missing object: %d %s", c, out)
+	}
+	gitNoReplace = func(args ...string) (string, error) {
+		if len(args) > 1 && args[0] == "cat-file" && (args[1] == "-t" || args[1] == "-e") {
+			return "", errors.New("injected: git failed")
+		}
+		return old(args...)
+	}
+	if c, out := remoteJudge(t, "origin", refsFor("refs/heads/x", abc, zero40)); c != 1 {
+		t.Errorf("failing existence check: %d %s", c, out)
 	}
 }
 
