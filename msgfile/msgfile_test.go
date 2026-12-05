@@ -252,6 +252,24 @@ func TestDurableWinsOverScratchpadName(t *testing.T) {
 	}
 }
 
+func TestDurableEdges(t *testing.T) {
+	if durable("/Documents/VCS/GIT/localhost/x", "") {
+		t.Fatal("an empty home must exempt nothing")
+	}
+	if !durable("/nohome-x/Documents/VCS/GIT/localhost/x", "/nohome-x") {
+		t.Fatal("a durable path under a home that does not resolve is exempt by its text")
+	}
+}
+
+func TestOptionalValueIsAttached(t *testing.T) {
+	root, _, _, durable, home := world(t)
+	// -S takes its key id attached, so the m of -Sm is that key id, not a
+	// valued option that would swallow the next word.
+	if got := Check("git commit -Sm -F "+root+"/m.txt", durable, home); !got.Found() {
+		t.Fatal("-Sm swallowed the next word: the -F that follows was not read")
+	}
+}
+
 func TestLongPathFailsClosed(t *testing.T) {
 	_, _, _, durable, home := world(t)
 	long := "/" + strings.Repeat("a", MaxPath)
