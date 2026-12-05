@@ -110,6 +110,19 @@ func TestRemoteTipsAreReadFromTheRemote(t *testing.T) {
 	if got := realRemoteTips(filepath.Join(t.TempDir(), "absent")); got != nil {
 		t.Errorf("unreadable remote: %v", got)
 	}
+	// more refs than the bound: none are used, the whole history is scanned
+	commitFile(t, run, "c.txt", "z\n", "two")
+	run("push", bare, "HEAD:refs/heads/two")
+	old := maxRemoteTips
+	t.Cleanup(func() { maxRemoteTips = old })
+	maxRemoteTips = 1
+	if got := realRemoteTips(bare); got != nil {
+		t.Errorf("above the bound: %v", got)
+	}
+	maxRemoteTips = 2
+	if got := realRemoteTips(bare); len(got) != 2 {
+		t.Errorf("at the bound: %v", got)
+	}
 }
 
 // gist.github.com is GitHub's but not owner/repo; ext:: runs a command line.

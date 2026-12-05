@@ -215,7 +215,7 @@ var gitNoReplace = func(args ...string) (string, error) {
 
 // maxRemoteTips bounds the refs of a remote used as exclusions; a remote with
 // more is scanned in full (slower, never less strict).
-const maxRemoteTips = 1000
+var maxRemoteTips = 1000
 
 // remoteTips asks the remote at url for its refs and returns those whose
 // object this repository holds. Any failure, a refusal to answer or too many
@@ -226,10 +226,10 @@ var remoteTips = func(url string) []string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "--no-replace-objects", "ls-remote", "--refs", url)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	out, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
+	// A failed or timed-out run leaves nothing or a part of the list; a torn
+	// line is no object name, and fewer exclusions only mean a wider scan, so
+	// the error needs no branch of its own.
+	out, _ := cmd.Output()
 	var shas []string
 	seen := map[string]bool{}
 	for _, l := range strings.Split(string(out), "\n") {
@@ -239,15 +239,12 @@ var remoteTips = func(url string) []string {
 			shas = append(shas, sha)
 		}
 	}
-	if len(shas) == 0 || len(shas) > maxRemoteTips {
+	if len(shas) > maxRemoteTips {
 		return nil
 	}
 	chk := exec.CommandContext(ctx, "git", "--no-replace-objects", "cat-file", "--batch-check")
 	chk.Stdin = strings.NewReader(strings.Join(shas, "\n") + "\n")
-	res, err := chk.Output()
-	if err != nil {
-		return nil
-	}
+	res, _ := chk.Output() // as above: a partial answer only narrows the exclusions
 	var tips []string
 	for _, l := range strings.Split(string(res), "\n") {
 		f := strings.Fields(l)
