@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -55,13 +57,66 @@ func TestACommitReachedByTwoRefsIsReadOnce(t *testing.T) {
 	}
 }
 
-func TestTheNamedRemoteIsTheOneWhoseTrackingRefsAreTrusted(t *testing.T) {
+// Remote-tracking refs carry no provenance: a remote repointed with set-url
+// keeps the refs it fetched from the old URL, so they are never trusted.
+func TestTrackingRefsOfARepointedRemoteAreNotTrusted(t *testing.T) {
 	run := repoT(t)
 	sha := commitFile(t, run, "a.txt", "x\n", "fix "+synthID("mpqr"))
 	run("remote", "add", "up", pubURL)
 	run("update-ref", "refs/remotes/up/main", sha)
-	if c, out := remoteJudge(t, "up", refsFor("refs/heads/main", sha, zero40)); c != 0 {
-		t.Errorf("commit held by the pushed remote: %d %s", c, out)
+	if c, out := remoteJudge(t, "up", refsFor("refs/heads/main", sha, zero40)); c != 1 {
+		t.Errorf("commit held by a tracking ref: %d %s", c, out)
+	}
+}
+
+// An id used as the name of a directory that holds no blob is named by neither
+// a diff nor a blob listing: tree entries are listed too.
+func TestAnIdNamingAnEmptyTreeEntryRefuses(t *testing.T) {
+	run := repoT(t)
+	mktree := func(in string) string {
+		cmd := exec.Command("git", "mktree")
+		cmd.Stdin = strings.NewReader(in)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	empty := mktree("")
+	tree := mktree("040000 tree " + empty + "\t" + synthID("mpqr") + "\n")
+	if c, o := remoteJudge(t, "origin", refsFor("refs/tags/t", tree, zero40)); c != 1 {
+		t.Errorf("tree: %d %s", c, o)
+	}
+	commit := run("commit-tree", tree, "-m", "clean")
+	if c, o := remoteJudge(t, "origin", refsFor("refs/heads/main", commit, zero40)); c != 1 {
+		t.Errorf("commit: %d %s", c, o)
+	}
+}
+
+// git failing on the type lookups refuses: a tagged blob has no rev-list to
+// fail after it, and a transient fatal error must not read as a clean push.
+func TestAFailedTypeLookupRefuses(t *testing.T) {
+	noTag := []string{"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}
+	run := repoT(t)
+	commitFile(t, run, "a.txt", "see "+synthID("mpqr")+"\n", "doc")
+	blob := run("rev-parse", "HEAD:a.txt")
+	run(append(noTag, "tag", "-a", "-m", "clean", "tb", blob)...)
+	tag := run("rev-parse", "tb")
+	commit := run("rev-parse", "HEAD")
+	for _, tc := range []struct{ name, sha string }{{"tag of a blob", tag}, {"commit", commit}} {
+		old := gitNoReplace
+		t.Cleanup(func() { gitNoReplace = old })
+		gitNoReplace = func(args ...string) (string, error) {
+			// the top-level lookup of a commit, or the lookup of a tag's target
+			if len(args) > 2 && args[0] == "cat-file" && args[1] == "-t" && (tc.name == "commit" || args[2] != tc.sha) {
+				return "", errors.New("injected: git failed")
+			}
+			return old(args...)
+		}
+		if c, out := remoteJudge(t, "origin", refsFor("refs/tags/x", tc.sha, zero40)); c != 1 || !strings.Contains(out, "git could not") {
+			t.Errorf("%s: %d %s", tc.name, c, out)
+		}
+		gitNoReplace = old
 	}
 }
 

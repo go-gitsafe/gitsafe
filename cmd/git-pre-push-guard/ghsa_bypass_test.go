@@ -121,12 +121,7 @@ func TestCommitsAlreadyOnTheRemoteAreNotScanned(t *testing.T) {
 	run := repoT(t)
 	id := synthID("mpqr")
 	sha := commitFile(t, run, "a.txt", "see "+id+"\n", "fix "+id)
-	run("remote", "add", "origin", pubURL)
-	run("update-ref", "refs/remotes/origin/main", sha)
 	f := &fakeAPI{err: os.ErrClosed}
-	if code, out := judge(t, f, pubURL, refsFor("refs/heads/main", sha, zero40)); code != 0 || f.calls != 0 {
-		t.Fatalf("code %d calls %d: %s", code, f.calls, out)
-	}
 	// a later commit that REMOVES the id adds nothing to check
 	sha2 := commitFile(t, run, "a.txt", "clean\n", "tidy")
 	if code, out := judge(t, f, pubURL, refsFor("refs/heads/main", sha2, sha)); code != 0 || f.calls != 0 {

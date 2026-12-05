@@ -203,7 +203,7 @@ func addedLines(diff string) string {
 
 // gitNoReplace runs git ignoring refs/replace, so a replacement cannot hide the
 // commit that will really be pushed.
-func gitNoReplace(args ...string) (string, error) {
+var gitNoReplace = func(args ...string) (string, error) {
 	return gitOutput(append([]string{"--no-replace-objects"}, args...)...)
 }
 
@@ -244,27 +244,6 @@ func parseUpdates(refs []byte) (ups []protect.Update, ok bool) {
 	return ups, ok
 }
 
-// remoteHoldsOnly reports whether the refs under refs/remotes/<remote>/ can be
-// taken as "already on the URL being pushed to": the remote must have exactly
-// one fetch URL and exactly one push URL, both the URL of this push. With two
-// push URLs git updates the tracking refs after the first push, before the
-// hook runs for the second, so they say nothing about the second; with a push
-// URL that differs from the fetch URL they describe another repository. When
-// it cannot be said, the caller excludes only the remote tips git reports.
-func remoteHoldsOnly(remote, pushURL string) bool {
-	for _, push := range []bool{false, true} {
-		args := []string{"remote", "get-url", "--all"}
-		if push {
-			args = []string{"remote", "get-url", "--push", "--all"}
-		}
-		out, err := gitNoReplace(append(args, remote)...)
-		if err != nil || strings.TrimSpace(out) != pushURL {
-			return false
-		}
-	}
-	return true
-}
-
 func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	if os.Getenv(ghsaEscape) == "1" || len(args) < 2 {
 		return 0
@@ -278,14 +257,9 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	if !ok {
 		return 0
 	}
-	remote := "origin"
-	if args[0] != "" {
-		remote = args[0]
-	}
 	var hits []ghsaHit
 	seenCommit := map[string]bool{}
 	gitFailed := false
-	trustTracking := remoteHoldsOnly(remote, args[1])
 	updates, parsed := parseUpdates(refs)
 	if !parsed {
 		gitFailed = true
@@ -298,12 +272,17 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 		}
 		// A deletion publishes no content, only the name read above: its local
 		// object is the all-zero id, which git reports as no such object.
+		// (a deletion's local object is the all-zero id, which "cat-file -e"
+		// reports as missing, so the update is skipped below)
 		t, err := gitNoReplace("cat-file", "-t", u.LocalSHA)
 		if err != nil {
-			// git ran and says there is no such object: it cannot push it either.
-			// git not running at all leaves the update unjudged: refuse.
+			// "cat-file -t" exits 128 for a missing object and for a fatal error
+			// alike; "cat-file -e" exits 1 only for a missing one. An object git
+			// does not have cannot be pushed, so it is skipped; any other
+			// failure leaves the update unjudged: refuse.
+			// An id that is not a full object name is no object git writes.
 			var ee *exec.ExitError
-			if !errors.As(err, &ee) || ee.ExitCode() < 0 { // not started, or killed by a signal
+			if _, eerr := gitNoReplace("cat-file", "-e", u.LocalSHA); objectID.MatchString(u.LocalSHA) && (!errors.As(eerr, &ee) || ee.ExitCode() != 1) {
 				gitFailed = true
 			}
 			continue
@@ -315,10 +294,10 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 			_, h := scanPeeled(u.LocalSHA, t, &gitFailed)
 			hits = append(hits, h...)
 		}
+		// Only what git itself reports for this push is excluded: remote-tracking
+		// refs carry no provenance (a remote may have been repointed since they
+		// were written), so they are not trusted.
 		revArgs := []string{"rev-list", u.LocalSHA, "--not"}
-		if trustTracking {
-			revArgs = append(revArgs, "--remotes="+remote)
-		}
 		if !u.Creating() {
 			// the remote's old tip may be unknown here (a force push before a
 			// fetch): try with it, then without it, and refuse if git still cannot say.
@@ -421,11 +400,15 @@ func scanPeeled(sha, typ string, failed *bool) (string, []ghsaHit) {
 		first, _, _ := strings.Cut(body, "\n")
 		next := strings.TrimPrefix(first, "object ")
 		// A tag with no valid object line, or whose target is unreadable,
-		// ends the walk with an empty type; the caller's rev-list then
-		// fails, which sets *failed and refuses the push.
+		// cannot be followed: refuse. (A tagged blob would otherwise pass
+		// unread, since no rev-list follows it.)
 		t := ""
 		if first != next && objectID.MatchString(next) { // never hand git a free-form word
-			t, _ = gitNoReplace("cat-file", "-t", next)
+			t, _ = gitNoReplace("cat-file", "-t", next) // a failed lookup prints no type
+		}
+		if t == "" {
+			*failed = true
+			return typ, hits
 		}
 		cur, typ = next, t
 	}
@@ -437,7 +420,7 @@ func scanPeeled(sha, typ string, failed *bool) (string, []ghsaHit) {
 			*failed = true
 		}
 	case "tree":
-		out, err := gitNoReplace("ls-tree", "-r", "-z", cur)
+		out, err := gitNoReplace("ls-tree", "-r", "-t", "-z", cur)
 		if err != nil {
 			*failed = true
 			return typ, hits
@@ -497,6 +480,15 @@ func scanCommits(out string, seen map[string]bool, failed *bool) []ghsaHit {
 			ls, ids := ghsaIn(addedLines(diff))
 			for i := range ids {
 				hits = append(hits, ghsaHit{sha, fmt.Sprintf("diff line %d", ls[i]), ids[i]})
+			}
+		} else {
+			*failed = true
+		}
+		// -p prints no entry whose tree holds no blob: name every entry.
+		if names, err := gitNoReplace("diff-tree", "--root", "-m", "-r", "-t", "--name-only", "-z", "--no-commit-id", sha); err == nil {
+			ls, ids := ghsaIn(names)
+			for i := range ids {
+				hits = append(hits, ghsaHit{sha, fmt.Sprintf("path line %d", ls[i]), ids[i]})
 			}
 		} else {
 			*failed = true
