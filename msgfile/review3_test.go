@@ -254,8 +254,12 @@ func TestDeadlineFailsClosed(t *testing.T) {
 	if got := check(cmd, durable, home, b, 0); got.Found() {
 		t.Errorf("with time: %+v", got)
 	}
-	if got, ok := resolveWithin(durable, time.Now().Add(-time.Second)); ok || got != "" {
-		t.Error("resolved with no time left")
+	// with no time left even an instant resolution is not taken: without the
+	// guard the answer and the timer race, so ask many times.
+	for i := 0; i < 200; i++ {
+		if got, ok := resolveWithin(durable, time.Now().Add(-time.Second)); ok || got != "" {
+			t.Fatal("resolved with no time left")
+		}
 	}
 }
 
