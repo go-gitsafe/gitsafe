@@ -21,6 +21,9 @@ var variants = []syntax.LangVariant{syntax.LangZsh, syntax.LangBash}
 // Check reports whether cmd, run in cwd, reads a message from a file directly in
 // a scratchpad root. home is $HOME.
 func Check(cmd, cwd, home string) Finding {
+	if !mayInvolve(cmd) {
+		return Finding{} // cannot name a message file: the parser is not even built
+	}
 	b := &budget{deadline: time.Now().Add(MaxTime)}
 	return check(cmd, cwd, home, b, 0)
 }
@@ -122,7 +125,7 @@ func (w *walker) run(f *syntax.File) Finding {
 // -c, on a here-document or on a here-string.
 func isShell(name string) bool {
 	switch name {
-	case "bash", "sh", "zsh", "dash", "ksh":
+	case "bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish":
 		return true
 	}
 	return false
@@ -149,6 +152,11 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	for len(words) > 0 {
 		name := filepath.Base(words[0])
 		if name == "env" {
+			if text, rest, ok := envSplit(words[1:]); ok {
+				// env -S 'words': the string is split into the command to run.
+				w.script(strings.Join(append([]string{text}, rest...), " "), d)
+				return
+			}
 			if p := envChdir(words[1:]); p != "" {
 				if q, ok := expandIn(p, w.home, d); ok {
 					d = absolute(d, q)
@@ -167,12 +175,33 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	name := filepath.Base(words[0])
 	args := words[1:]
 	switch {
-	case name == "eval" && len(args) > 0:
-		w.script(strings.Join(args, " "), d)
+	case name == "eval":
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
+		if len(args) > 0 {
+			w.script(strings.Join(args, " "), d)
+		}
+		return
+	case name == "trap":
+		// trap [--] 'code' SIGNAL...: the first operand is code run later.
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
+		if len(args) > 1 && args[0] != "-" && !strings.HasPrefix(args[0], "-") {
+			w.script(args[0], d)
+		}
 		return
 	case isShell(name):
-		if text, ok := shellScript(args); ok {
-			w.script(text, d)
+		sh := parseShell(args)
+		switch {
+		case sh.inert:
+			return
+		case sh.c && !sh.located:
+			w.found = refuse(name, "this shell is given -c but the command string could not be located among its options, so this check cannot read what it runs; put the string right after the options, or run a script file", "")
+			return
+		case sh.c:
+			w.script(sh.text, d)
 			return
 		}
 		seen := false
@@ -189,12 +218,9 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 				return
 			}
 		}
-		if !seen && readsStdin(args) {
+		if !seen && sh.stdin {
 			w.found = refuse(name, "a shell reading its script from a pipe, a redirection or the terminal runs text this check cannot see, so it cannot tell whether it names a message file in the scratchpad root; pass the script with -c '...' or a heredoc, or run a script file", "")
 		}
-		return
-	case name == "source" || name == ".":
-		w.found = refuse(name, "`"+name+"` runs a file whose commands this check cannot read, so it cannot tell whether they name a message file in the scratchpad root; run the script as `sh file` or put the commands in the command line", "")
 		return
 	}
 	switch name {
@@ -243,51 +269,106 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 			return
 		}
 		if InScratchRoot(dest) && !durable(dest, w.home) {
-			w.found = Finding{"msgfile", t.match, "a message file directly in the scratchpad root is shared with every parallel agent of the session, and another one may have written it", dest}
+			w.found = Finding{"msgfile", t.match, hitWhy, dest}
 			return
 		}
 	}
 }
 
-// readsStdin reports whether a shell run with args (no -c) takes its script from
-// standard input: `-s`, a lone `-`, or no script file at all. --version and
-// --help read nothing.
-func readsStdin(a []string) bool {
-	for i := 0; i < len(a); i++ {
+// shellRun is what the options of a shell invocation say it will run.
+type shellRun struct {
+	inert   bool   // --version / --help: nothing runs
+	c       bool   // a -c option is present (in any cluster)
+	located bool   // with c: the command string was found
+	text    string // the command string
+	stdin   bool   // without c: the script comes from standard input
+}
+
+// parseShell reads the options of `sh [options] [operand...]`. A short cluster
+// holding c, in any position or order, takes the first operand after the
+// options as the command string; -o, +o, -O, +O, --rcfile and --init-file take
+// a word; `--` ends the options. When c is present and no operand is left,
+// located is false and the caller refuses.
+func parseShell(a []string) shellRun {
+	var r shellRun
+	i := 0
+	hasS := false
+loop:
+	for ; i < len(a); i++ {
 		x := a[i]
 		switch {
 		case x == "--version" || x == "--help":
-			return false
+			return shellRun{inert: true}
 		case x == "--":
-			return i+1 >= len(a)
+			i++
+			break loop
 		case x == "-":
-			return true
-		case x == "-o" || x == "+o" || x == "-O" || x == "+O" || x == "--rcfile" || x == "--init-file":
+			hasS = true
+			i++
+			break loop
+		case x == "--rcfile" || x == "--init-file":
 			i++
 		case strings.HasPrefix(x, "--"):
-		case len(x) > 1 && x[0] == '-':
-			if strings.Contains(x, "c") {
-				return false // -c without a string is a usage error: nothing runs
+		case len(x) > 1 && (x[0] == '-' || x[0] == '+'):
+			if x[0] == '-' && strings.Contains(x, "c") {
+				r.c = true
 			}
-			if strings.Contains(x, "s") {
-				return true
+			if x[0] == '-' && strings.Contains(x, "s") {
+				hasS = true
 			}
-		case len(x) > 1 && x[0] == '+':
+			if strings.ContainsAny(x[1:], "oO") {
+				i++ // -o, -O (and a cluster holding them) name an option
+			}
 		default:
-			return false // a script file
+			break loop
 		}
 	}
-	return true
+	operands := []string(nil)
+	if i < len(a) {
+		operands = a[i:]
+	}
+	switch {
+	case r.c:
+		if len(operands) > 0 {
+			r.text, r.located = operands[0], true
+		}
+	case hasS || len(operands) == 0:
+		r.stdin = true
+	}
+	return r
 }
 
-// shellScript returns the text a shell run with -c executes.
-func shellScript(a []string) (string, bool) {
-	for i, x := range a {
-		if len(x) > 1 && x[0] == '-' && x[1] != '-' && strings.HasSuffix(x, "c") && i+1 < len(a) {
-			return a[i+1], true
+// envSplit reads `env -S string` (also -Sstring, --split-string string and
+// --split-string=string) among env's options: text is the string to split into
+// the command, rest the words after it.
+func envSplit(a []string) (text string, rest []string, ok bool) {
+	for i := 0; i < len(a); i++ {
+		x := a[i]
+		switch {
+		case x == "--":
+			return "", nil, false
+		case x == "-S" || x == "--split-string":
+			if i+1 < len(a) {
+				return a[i+1], a[i+2:], true
+			}
+			return "", nil, true
+		case strings.HasPrefix(x, "--split-string="):
+			return x[len("--split-string="):], a[i+1:], true
+		case strings.HasPrefix(x, "--"):
+			if longSeparate("env", x[2:]) {
+				i++
+			}
+		case len(x) > 2 && x[0] == '-' && x[1] == 'S':
+			return x[2:], a[i+1:], true
+		case len(x) == 2 && x[0] == '-' && strings.IndexByte("uCPa", x[1]) >= 0:
+			i++
+		case len(x) > 1 && x[0] == '-':
+		case isAssign(x):
+		default:
+			return "", nil, false
 		}
 	}
-	return "", false
+	return "", nil, false
 }
 
 // envChdir returns the directory env is told to change to (`-C d`, `-Cd`,
@@ -311,7 +392,7 @@ func envChdir(a []string) (dir string) {
 			}
 		case len(x) > 2 && x[0] == '-' && x[1] == 'C':
 			dir = x[2:]
-		case len(x) == 2 && x[0] == '-' && strings.IndexByte("uS", x[1]) >= 0:
+		case len(x) == 2 && x[0] == '-' && strings.IndexByte("uSPa", x[1]) >= 0:
 			i++
 		case len(x) > 1 && x[0] == '-':
 		case isAssign(x):

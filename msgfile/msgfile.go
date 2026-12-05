@@ -45,9 +45,15 @@
 // and `$PWD` (the directory the walk is in) are read; redirections are not
 // words. `env -C d` / `--chdir d`, `cd`, `pushd`, `popd` and `git -C` move the
 // directory. A shell that reads its script from a pipe, a redirection or the
-// terminal (`echo ... | bash`, `sh -s`) and `source` / `.` are refused: they run
-// text the check cannot see. Not covered: aliases, shell functions defined
-// elsewhere, the contents of a script file (`sh script.sh`).
+// terminal (`echo ... | bash`, `sh -s`) is refused: it runs text the check cannot
+// see. `source` / `.` are NOT refused (activating a virtual environment is a
+// normal command): a stated limit, like every shell that reads a script file.
+// Not covered: aliases, shell functions defined elsewhere, the contents of a
+// script file (`sh script.sh`, `source f`), a message given by a stdin
+// redirection, a `cat` pipe, `-m "$(cat ...)"`, a path held in a variable, a
+// script produced by a substitution, `git merge` / `git notes` message files.
+// The parser is built only when the text can involve a message file (commit or
+// tag with -F/--file, --body-file, --notes-file, a nested shell, eval, trap).
 //
 // # Bounds
 //
@@ -79,6 +85,22 @@ type Finding struct {
 
 // Found reports whether anything was found.
 func (f Finding) Found() bool { return f.Rule != "" }
+
+// hitWhy is the reason of a true hit: a message file in the shared root. Every
+// other reason is a refusal to guess (an unreadable command, a bound).
+const hitWhy = "a message file directly in a scratchpad root is shared with every parallel agent of the session, and another one may have written it"
+
+// Hit reports whether the finding is a message file in the shared root, as
+// opposed to a command refused because it could not be read or exceeded a bound.
+func (f Finding) Hit() bool { return f.Found() && f.Why == hitWhy }
+
+// String says what was matched and why, so a scan can tell the causes apart.
+func (f Finding) String() string {
+	if f.Path != "" {
+		return f.Match + " -> " + f.Path + ": " + f.Why
+	}
+	return f.Match + ": " + f.Why
+}
 
 // The bounds of one Check. ⛔ Resolving a path through symlinks costs far more
 // than its length (a chain of links, each a long path, took seconds for a
@@ -115,7 +137,8 @@ func resolveWithin(p string, deadline time.Time) (string, bool) {
 	}
 	left := time.Until(deadline)
 	done := make(chan string, 1)
-	go func() { done <- resolveFn(p) }()
+	fn := resolveFn // read here: the goroutine outlives a test that restores it
+	go func() { done <- fn(p) }()
 	t := time.NewTimer(left)
 	defer t.Stop()
 	select {
@@ -178,8 +201,10 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 	valued := ""
 	switch name {
 	case "env":
-		valued = "uCS"
-	case "command", "builtin", "nohup", "time", "noglob", "nocorrect":
+		valued = "uCSPa" // -S is read by envSplit before this; kept so a lone -S never reads as a command
+	case "command", "builtin", "nohup", "time", "noglob", "nocorrect", "xcrun", "arch":
+	case "caffeinate":
+		valued = "tw"
 	case "exec":
 		valued = "a"
 	case "stdbuf":
@@ -219,7 +244,7 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 			if len(x) == 2 && strings.IndexByte(valued, x[1]) >= 0 {
 				i++
 			}
-		case name == "env" && isAssign(x):
+		case name == "env" && (isAssign(x) || x == "-"):
 			i++
 		default:
 			goto done
@@ -240,7 +265,9 @@ done:
 func longSeparate(wrapper, opt string) bool {
 	switch wrapper {
 	case "env":
-		return opt == "unset" || opt == "chdir"
+		return opt == "unset" || opt == "chdir" || opt == "argv0" || opt == "default-search-path"
+	case "xcrun":
+		return opt == "sdk" || opt == "toolchain"
 	case "timeout":
 		return opt == "signal" || opt == "kill-after"
 	case "stdbuf":

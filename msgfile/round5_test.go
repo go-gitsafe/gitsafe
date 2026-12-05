@@ -20,9 +20,6 @@ func TestShellReadingUnseenScriptIsRefused(t *testing.T) {
 		"plus option":     "dash +o posix",
 		"rcfile":          "bash --rcfile rc",
 		"double dash":     "bash --",
-		"source":          "source f",
-		"dot":             ". f",
-		"source in list":  "echo a; source f",
 		"wrapped":         "env bash",
 		"in a subshell":   "(ksh)",
 	}, true)
@@ -37,6 +34,10 @@ func TestShellReadingUnseenScriptIsRefused(t *testing.T) {
 		"here-string fed":  "sh <<< 'echo hi'",
 		"option, script":   "bash -o pipefail script.sh",
 		"not a shell":      "echo source",
+		"source":           "source f",
+		"dot":              ". f",
+		"source in list":   "echo a; source f",
+		"venv":             ". .venv/bin/activate && pytest",
 		"dotted name":      "echo .",
 	}, false)
 	// The nested rules still apply to a script that is visible.

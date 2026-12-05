@@ -334,6 +334,11 @@ func rules(cwd, home, tmpdir string) map[string]func(string) refusal {
 		},
 		"msgfile": func(c string) refusal {
 			f := msgfile.Check(c, cwd, home)
+			if f.Found() && !f.Hit() {
+				// a refusal to guess, not a message file: kept apart so the
+				// false-refusal rate can be measured rather than estimated.
+				return kind(f, true, "a command the message-file check could not read or bound")
+			}
 			return kind(f, f.Found(), "a message file directly in the shared scratchpad root")
 		},
 		"volatile": func(c string) refusal {

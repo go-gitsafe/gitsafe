@@ -80,6 +80,10 @@ var (
 	marshal = json.Marshal
 )
 
+// maxInput bounds what the hook reads from the harness: 2 MiB, twice the
+// largest command the rules are measured on.
+const maxInput = 2 << 20
+
 func main() { osExit(run(os.Stdin, os.Stdout)) }
 
 // run always exits 0. A guard that fails closed on its own bug would block
@@ -87,9 +91,14 @@ func main() { osExit(run(os.Stdin, os.Stdout)) }
 // commands it could not read, which is the lesser harm and the honest one —
 // unreadable input means no opinion, not approval.
 func run(stdin io.Reader, stdout io.Writer) int {
-	b, err := io.ReadAll(stdin)
+	b, err := io.ReadAll(io.LimitReader(stdin, maxInput+1))
 	if err != nil {
 		return 0
+	}
+	if len(b) > maxInput {
+		// ⛔ Unbounded, a 1 MiB command took 747 MiB of memory to read and judge.
+		return deny(stdout, fmt.Sprintf(
+			"Refused: the hook input is over %d bytes, more than this guard reads.\n\nSplit the command, or put the long text in a file and pass the file.", maxInput))
 	}
 	var p payload
 	if err := json.Unmarshal(b, &p); err != nil || p.ToolInput.Command == "" {

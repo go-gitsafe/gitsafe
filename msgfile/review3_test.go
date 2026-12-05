@@ -120,11 +120,11 @@ func TestEvalAndShellDashC(t *testing.T) {
 		"-c later":    "bash -x -c 'git commit -F " + f + "'",
 		"nested":      `bash -c "eval git commit -F ` + f + `"`,
 		"env bash":    "env X=1 bash -c 'git commit -F " + f + "'",
+		"-c no text":  "bash -c", // the string cannot be located: refused, not guessed
 	}, true)
 	run(t, durable, home, map[string]string{
 		"own file":    "bash -c 'git commit -F " + durable + "/.git/m.txt'",
 		"a script":    "bash " + f,
-		"-c no text":  "bash -c",
 		"long option": "bash --norc " + f,
 		"eval alone":  "eval",
 	}, false)
@@ -222,7 +222,9 @@ func TestWorkIsBoundedAndFailsClosed(t *testing.T) {
 		t.Errorf("paths over the byte bound: %+v", got)
 	}
 	// nesting.
-	deep := func(n int) string { return strings.Repeat("echo $(", n) + "true" + strings.Repeat(")", n) }
+	deep := func(n int) string {
+		return strings.Repeat("echo $(", n) + "git commit -F " + own + strings.Repeat(")", n)
+	}
 	if Check(deep(MaxDepth), durable, home).Found() {
 		t.Errorf("%d levels were refused", MaxDepth)
 	}

@@ -2102,9 +2102,20 @@ here-string are re-parsed as commands of their own; quotes, `$'..'`, `$HOME` and
 `$PWD` are read; `env -C d`, `--chdir d`, `cd`, `pushd`, `popd` and `git -C` move
 the directory; `noglob`, `nocorrect`, `stdbuf` and `xargs` are wrappers. A shell
 that reads its script from a pipe, a redirection or the terminal (`echo ... | bash`,
-`bash`, `sh -s`), and `source` / `.`, run text the guard cannot see and are
-refused. Aliases, shell functions defined elsewhere and the contents of a script
-file (`sh script.sh`) are not followed. Any
+`bash`, `sh -s`) runs text the guard cannot see and is refused; so is a shell
+`-c` whose string cannot be located. `eval --`, `trap`, `env -S` and the wrappers
+`env` (with its valued options), `xcrun`, `arch` and `caffeinate` are read.
+`source` / `.` are NOT refused (activating a virtual environment is a normal
+command): a stated limit. The parser is built only when the command can involve a
+message file (commit or tag with `-F`/`--file`, `--body-file`, `--notes-file`, a
+nested shell, `eval`, `trap`); other commands are not parsed. Aliases, shell
+functions defined elsewhere, the contents of a script file (`sh script.sh`,
+`source f`), a message given by a stdin redirection or a `cat` pipe,
+`-m "$(cat ...)"`, a path held in a variable and a script produced by a
+substitution are not followed. Also not tracked: uncertain `cd`/`cd -`/bare
+`pushd`, zsh paired default values, brace expansion, `=name`, glob-bracket or
+case-insensitive path spellings, `find -exec`, `script`, process-substitution
+shells. Any
 other `$VAR` cannot be read from the command text and is let through, like
 everything the guard cannot read. Not covered: `git merge -F`, `git notes add -F`,
 `git commit-tree -F`, and a file read by redirection. Write the message under your

@@ -35,7 +35,7 @@ func TestParsedShapesAreRefused(t *testing.T) {
 		"case arm":                                      "case x in x) git commit -F " + f + " ;; esac",
 		"loop body":                                     "for i in 1; do git commit -F " + f + "; done",
 		"subshell after cd":                             "(cd " + root + "; git commit -F m.txt)",
-		"not shell at all":                              "echo <<",
+		"not shell at all":                              "git commit -F <<",
 		"an unclosed quote":                             "echo 'a; git commit -F " + f,
 	}, true)
 	run(t, durable, home, map[string]string{
