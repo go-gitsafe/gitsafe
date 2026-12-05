@@ -2065,6 +2065,51 @@ repository's own directory or `~/Library/Application Support/<tool>/`.
 asks it four extra questions with the flag set, and `guardscan` counts the
 commands it would refuse if they had been backgrounded.
 
+### `msgfile`: a message file in the shared scratchpad root
+
+Parallel agents of one session share their parent's scratchpad root. Two of them
+once collided there: one wrote a commit message to a file in the root, the other
+ran `git commit -F` on it, and the wrong text reached a public pull request. The
+command succeeded and nothing looked wrong, so `guard-bash` refuses the read
+(`msgfile`, no escape):
+
+```
+git commit -F f   -Ff   --file f   --file=f   -aF f      refused when f is directly in
+git tag    -F f   (the same spellings)                   .../claude-*/.../scratchpad/
+ghissue | ghpr  --body-file f   (also --body-file=f, -body-file)   likewise
+ghrel | ghrelease  --notes-file f   (also --notes-file=f)          likewise
+scratchpad/<subdirectory>/f   <clone>/.git/f   ~/Documents/VCS/GIT/localhost/...   allowed
+```
+
+`f` is resolved the way the shell would: against the hook payload's `cwd`, moved
+by `cd`, `pushd` and `git -C` (a subshell gives the directory back); `~`, `$HOME`
+and `${HOME}` are expanded; quotes and `..` are read; and symlinks are followed,
+so a link from an allowed place into the root is refused and a link out of it is
+not. The command is found behind `env`, `command`, `time`, `nice`, `nohup`,
+`exec`, `sudo`, `timeout`, `brief --` and the keywords `if then do else { !`. The
+abbreviations of `--file` that git accepts are read (`--fil` for commit, `--fi`
+for tag), and `-S` and commit `-u` never swallow the next word, as in git. A file
+that does not exist yet is judged by its directory; anything under
+`~/Documents/VCS/GIT/localhost/` is allowed even below a `claude-*` directory. A
+path over 4096 bytes is refused rather than resolved (resolution is costly and a
+hook that times out lets the command through); so is a command needing more than
+8 resolutions, 16 KiB of paths, 8 levels of nesting or 2 seconds. The command is
+read by a real shell parser (`mvdan.cc/sh/v3`, zsh and bash dialects), never
+scanned by hand: its tree is walked through substitutions, subshells, functions,
+loops and case arms, and text that neither dialect parses is refused.
+`eval`, `sh|bash|zsh|dash|ksh -c '...'` and a shell fed by a heredoc or a
+here-string are re-parsed as commands of their own; quotes, `$'..'`, `$HOME` and
+`$PWD` are read; `env -C d`, `--chdir d`, `cd`, `pushd`, `popd` and `git -C` move
+the directory; `noglob`, `nocorrect`, `stdbuf` and `xargs` are wrappers. A shell
+that reads its script from a pipe, a redirection or the terminal (`echo ... | bash`,
+`bash`, `sh -s`), and `source` / `.`, run text the guard cannot see and are
+refused. Aliases, shell functions defined elsewhere and the contents of a script
+file (`sh script.sh`) are not followed. Any
+other `$VAR` cannot be read from the command text and is let through, like
+everything the guard cannot read. Not covered: `git merge -F`, `git notes add -F`,
+`git commit-tree -F`, and a file read by redirection. Write the message under your
+own clone's `.git/` (`git rev-parse --git-dir`) or a directory only you use.
+
 ### The newest rule was the one `hookcheck` never asked about
 
 On 2026-10-31, `grep -c volatile cmd/hookcheck/main.go` printed **0**. The rule
