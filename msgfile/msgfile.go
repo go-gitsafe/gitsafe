@@ -113,10 +113,10 @@ var resolveFn = resolve
 // resolveWithin resolves p within what is left of the time; ok is false when it
 // is not done by then (the goroutine is left to finish, the hook exits anyway).
 func resolveWithin(p string, deadline time.Time) (string, bool) {
-	left := time.Until(deadline)
-	if left <= 0 {
+	if !time.Now().Before(deadline) {
 		return "", false
 	}
+	left := time.Until(deadline)
 	done := make(chan string, 1)
 	go func() { done <- resolveFn(p) }()
 	t := time.NewTimer(left)
@@ -376,9 +376,6 @@ done:
 // longSeparate reports whether the long option opt of wrapper takes its value
 // as the next word (given with `=` it is one word and this is not asked).
 func longSeparate(wrapper, opt string) bool {
-	if strings.Contains(opt, "=") {
-		return false
-	}
 	switch wrapper {
 	case "env":
 		return opt == "unset" || opt == "chdir"
