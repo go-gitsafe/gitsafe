@@ -125,6 +125,38 @@ func TestRemoteTipsAreReadFromTheRemote(t *testing.T) {
 	}
 }
 
+// ls-remote applies url.*.insteadOf again: with a mirror for fetches it would
+// answer for the mirror, so a rewritten URL yields no exclusions.
+func TestTipsOfARewrittenURLAreNotUsed(t *testing.T) {
+	run := repoT(t)
+	sha := commitFile(t, run, "a.txt", "x\n", "one")
+	bare := filepath.Join(t.TempDir(), "r.git")
+	run("clone", "--bare", ".", bare)
+	mirror := filepath.Join(t.TempDir(), "m.git")
+	run("clone", "--bare", ".", mirror)
+	if got := realRemoteTips(bare); len(got) != 1 || got[0] != sha {
+		t.Fatalf("control, no rewrite: %v", got)
+	}
+	run("config", "url."+mirror+".insteadOf", bare)
+	if got := realRemoteTips(bare); got != nil {
+		t.Errorf("tips of a rewritten URL: %v", got)
+	}
+}
+
+// With several created refs the remote is asked once.
+func TestTheRemoteIsAskedOncePerPush(t *testing.T) {
+	run := repoT(t)
+	sha := commitFile(t, run, "a.txt", "x\n", "clean")
+	saved := remoteTips
+	t.Cleanup(func() { remoteTips = saved })
+	n := 0
+	remoteTips = func(string) []string { n++; return nil }
+	refs := append(refsFor("refs/heads/a", sha, zero40), refsFor("refs/heads/b", sha, zero40)...)
+	if c, out := remoteJudge(t, "origin", refs); c != 0 || n != 1 {
+		t.Errorf("asked %d times: %d %s", n, c, out)
+	}
+}
+
 // gist.github.com is GitHub's but not owner/repo; ext:: runs a command line.
 func TestGistAndExtSpellingsAreRefusedNotWavedThrough(t *testing.T) {
 	for _, raw := range []string{"git@gist.github.com:0123abcd.git", "ext::ssh git@github.com o/r", "https://gist.github.com/0123abcd.git"} {

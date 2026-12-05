@@ -224,7 +224,14 @@ var maxRemoteTips = 1000
 var remoteTips = func(url string) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "--no-replace-objects", "ls-remote", "--refs", url)
+	// ls-remote applies url.*.insteadOf to the URL again, so with a mirror for
+	// fetches it would ask the mirror, not the repository being pushed to. The
+	// answer has provenance only when git leaves the URL as it is.
+	got := exec.CommandContext(ctx, "git", "--no-replace-objects", "ls-remote", "--get-url", "--", url)
+	if gu, err := got.Output(); err != nil || strings.TrimSuffix(string(gu), "\n") != url {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "git", "--no-replace-objects", "ls-remote", "--refs", "--", url)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	// A failed or timed-out run leaves nothing or a part of the list; a torn
 	// line is no object name, and fewer exclusions only mean a wider scan, so
@@ -308,6 +315,8 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	var hits []ghsaHit
 	seenCommit := map[string]bool{}
 	gitFailed := false
+	var tips []string
+	askedTips := false
 	updates, parsed := parseUpdates(refs)
 	if !parsed {
 		gitFailed = true
@@ -363,7 +372,9 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 		// A push that creates the ref: what the remote itself reports as its
 		// tips (asked of the URL being pushed to, so with provenance) is not
 		// new. When the remote cannot be asked, everything is scanned.
-		tips := remoteTips(args[1])
+		if !askedTips {
+			tips, askedTips = remoteTips(args[1]), true // once per push, not per ref
+		}
 		out, err := gitNoReplace(append(revArgs, tips...)...)
 		if err != nil && len(tips) > 0 {
 			out, err = gitNoReplace(revArgs...)
@@ -531,7 +542,7 @@ func scanCommits(out string, seen map[string]bool, failed *bool) []ghsaHit {
 		} else {
 			*failed = true
 		}
-		if diff, err := gitNoReplace("diff-tree", "--root", "-m", "-p", "-U0", "--text", "--no-ext-diff", "--no-textconv", "--no-commit-id", sha); err == nil {
+		if diff, err := gitNoReplace("diff-tree", "--root", "-m", "-p", "-U0", "--text", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-commit-id", sha); err == nil {
 			ls, ids := ghsaIn(addedLines(diff))
 			for i := range ids {
 				hits = append(hits, ghsaHit{sha, fmt.Sprintf("diff line %d", ls[i]), ids[i]})
@@ -540,7 +551,7 @@ func scanCommits(out string, seen map[string]bool, failed *bool) []ghsaHit {
 			*failed = true
 		}
 		// -p prints no entry whose tree holds no blob: name every entry.
-		if names, err := gitNoReplace("diff-tree", "--root", "-m", "-r", "-t", "--name-only", "-z", "--no-commit-id", sha); err == nil {
+		if names, err := gitNoReplace("diff-tree", "--root", "-m", "-r", "-t", "--name-only", "-z", "--ignore-submodules=none", "--no-commit-id", sha); err == nil {
 			ls, ids := ghsaIn(names)
 			for i := range ids {
 				hits = append(hits, ghsaHit{sha, fmt.Sprintf("path line %d", ls[i]), ids[i]})
