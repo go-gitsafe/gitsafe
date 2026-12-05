@@ -2093,12 +2093,15 @@ that does not exist yet is judged by its directory; anything under
 `~/Documents/VCS/GIT/localhost/` is allowed even below a `claude-*` directory. A
 path over 4096 bytes is refused rather than resolved (resolution is costly and a
 hook that times out lets the command through); so is a command needing more than
-8 resolutions, 16 KiB of paths, 8 levels of nesting or 2 seconds. Command
-substitutions and backticks (also in double quotes and unquoted heredoc bodies),
-`eval` and `sh|bash|zsh|dash|ksh -c '...'` are read as commands of their own; a
-`#` comment and heredoc bodies are skipped (an apostrophe there opens no string);
-`2>&1`, `&>f`, `>|f` and `>f cmd` are redirections, not separators; `popd` and
-`~+` are followed; `noglob`, `nocorrect`, `stdbuf` and `xargs` are wrappers. Any
+8 resolutions, 16 KiB of paths, 8 levels of nesting or 2 seconds. The command is
+read by a real shell parser (`mvdan.cc/sh/v3`, zsh and bash dialects), never
+scanned by hand: its tree is walked through substitutions, subshells, functions,
+loops and case arms, and text that neither dialect parses is refused.
+`eval`, `sh|bash|zsh|dash|ksh -c '...'` and a shell fed by a heredoc or a
+here-string are re-parsed as commands of their own; quotes, `$'..'`, `$HOME` and
+`$PWD` are read; `env -C d`, `--chdir d`, `cd`, `pushd`, `popd` and `git -C` move
+the directory; `noglob`, `nocorrect`, `stdbuf` and `xargs` are wrappers. A script
+piped into a shell, aliases and `source` are not followed. Any
 other `$VAR` cannot be read from the command text and is let through, like
 everything the guard cannot read. Not covered: `git merge -F`, `git notes add -F`,
 `git commit-tree -F`, and a file read by redirection. Write the message under your

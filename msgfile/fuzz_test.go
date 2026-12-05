@@ -1,0 +1,51 @@
+package msgfile
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// FuzzCheck holds two properties over any text: Check returns in bounded time
+// without panicking, and a command refused for the file it names is still
+// refused inside a subshell, a command substitution and `eval`. The wrappers are
+// what a text scanner lost track of; the parser must not.
+func FuzzCheck(f *testing.F) {
+	const m = "/x/claude-1/scratchpad/m.txt"
+	for _, s := range []string{
+		"git commit -F " + m,
+		"git commit -m \"$(cat <<'EOF'\nit's done\nEOF\n)\" && ghpr o/r create --body-file " + m,
+		"2>&1 git commit -F " + m,
+		"git 2>/dev/null commit -F " + m,
+		"bash <<'EOF'\ngit commit -F " + m + "\nEOF",
+		"zsh <<<'git commit -F " + m + "'",
+		"env -C /x/claude-1/scratchpad git commit -F m.txt",
+		"echo $'it\\'s'; git commit -F " + m,
+		"(( n = 1 << 2 )); git commit -F " + m,
+		"echo <<",
+		"# it's\ngit commit -F " + m,
+		"cat <<EOF | git commit -F " + m + "\nbody\nEOF",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		// a trailing backslash joins the wrapper's newline into the command: the
+		// wrapped text is a different command, not the same one.
+		if len(s) > 4<<10 || strings.HasSuffix(s, `\`) {
+			return
+		}
+		start := time.Now()
+		base := Check(s, "/x/claude-1/scratchpad", "/h")
+		if d := time.Since(start); d > 5*time.Second {
+			t.Fatalf("took %v", d)
+		}
+		if !base.Found() || base.Path == "" {
+			return // allowed, or refused for a bound or a parse: nothing to compare
+		}
+		for _, w := range []string{"(" + s + "\n)", "{ " + s + "\n}", "echo $(" + s + "\n)", "if true; then " + s + "\nfi"} {
+			if !Check(w, "/x/claude-1/scratchpad", "/h").Found() {
+				t.Fatalf("%q is refused, but %q is not", s, w)
+			}
+		}
+	})
+}

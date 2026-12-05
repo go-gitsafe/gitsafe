@@ -313,36 +313,6 @@ func TestInScratchRoot(t *testing.T) {
 	}
 }
 
-func TestStatements(t *testing.T) {
-	got := statements(`a 'b c' "d \"e\"" f\ g ; h && i | j
-k (l) m=n ''`)
-	want := [][]string{{"a", "b c", `d "e"`, "f g"}, {"h"}, {"i"}, {"j"}, {"k"}, {"("}, {"l"}, {")"}, {"m=n", ""}}
-	if len(got) != len(want) {
-		t.Fatalf("got %v, want %q", got, want)
-	}
-	for i := range want {
-		w := got[i].words
-		switch {
-		case got[i].open:
-			w = []string{"("}
-		case got[i].close:
-			w = []string{")"}
-		}
-		if len(w) != len(want[i]) {
-			t.Fatalf("statement %d: got %q, want %q", i, w, want[i])
-		}
-		for j := range want[i] {
-			if w[j] != want[i][j] {
-				t.Fatalf("statement %d word %d: got %q, want %q", i, j, w[j], want[i][j])
-			}
-		}
-	}
-	// An unterminated quote must not loop or panic.
-	for _, s := range []string{`a "b`, `a 'b`, `a \`, `'`, `"`} {
-		statements(s)
-	}
-}
-
 func TestHelpers(t *testing.T) {
 	for in, want := range map[string]bool{"A=1": true, "a_b2=x": true, "=x": false, "a-b=1": false, "x": false, "-F=1": false} {
 		if got := isAssign(in); got != want {

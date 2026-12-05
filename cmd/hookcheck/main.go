@@ -183,6 +183,11 @@ var corpus = []struct {
 	{"commit -F after a comment with an apostrophe", "# don't forget\ngit commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
 	{"commit -F in a command substitution", "out=\"$(git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt 2>&1)\"", "refuse"},
 	{"commit -F inside sh -c", "sh -c 'git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt'", "refuse"},
+	// Round 4: the command is read by a real parser.
+	{"commit -F after a heredoc with an apostrophe in a substitution", "x=\"$(cat <<'EOF'\nit's done\nEOF\n)\"; git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"commit -F after a leading redirection", "2>&1 git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"commit -F in a shell fed by a heredoc", "sh <<EOF\ngit commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt\nEOF", "refuse"},
+	{"commit -F after env -C", "env -C /private/tmp/claude-501/proj/sess/scratchpad git commit -F msg.txt", "refuse"},
 
 	// ⛔⛔ A FLEET WAIVER ASSIGNED IN A POSITION THE OPERATOR'S deny WILDCARD DOES
 	// NOT SEE (2026-11-22, go-fft docs round, four commands, is_error:false):

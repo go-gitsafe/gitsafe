@@ -42,7 +42,6 @@ func TestCommentAndHeredocDoNotSwallowWhatFollows(t *testing.T) {
 		"unterminated heredoc":   "cat <<EOF\ngit commit -F " + f,
 		"text, not delimiter":    "cat <<EOF\nEOFX\ngit commit -F " + f + "\nEOF",
 		"bare here-string":       "cat <<< git commit -F " + f,
-		"empty delimiter":        "echo <<",
 		"comment, then own file": "# it's\ngit commit -F " + durable + "/.git/m.txt",
 	}, false)
 }
@@ -265,70 +264,5 @@ func TestDeadlineFailsClosed(t *testing.T) {
 		if got, ok := resolveWithin(durable, time.Now().Add(-time.Second)); ok || got != "" {
 			t.Fatal("resolved with no time left")
 		}
-	}
-}
-
-func TestSubstAtAndHeredocReaders(t *testing.T) {
-	for _, c := range []struct {
-		in         string
-		i          int
-		text       string
-		last       int
-		wantHeredc string
-	}{
-		{"$(a)", 0, "a", 3, ""},
-		{"x $(a (b) 'c)' \"d)\" \\) e) f", 2, "a (b) 'c)' \"d)\" \\) e", 24, ""},
-		{"`a\\`b` c", 0, "a\\`b", 5, ""},
-		{"`a", 0, "a", 1, ""},
-		{"$(a", 0, "a", 2, ""},
-		{"$(", 0, "", 1, ""},
-		{"$('a", 0, "'a", 3, ""},
-	} {
-		if text, last := substAt(c.in, c.i); text != c.text || last != c.last {
-			t.Errorf("substAt(%q, %d) = %q, %d; want %q, %d", c.in, c.i, text, last, c.text, c.last)
-		}
-	}
-	for _, c := range []struct {
-		in      string
-		delim   string
-		dash    bool
-		literal bool
-		last    int
-		ok      bool
-	}{
-		{"<<EOF\n", "EOF", false, false, 4, true},
-		{"<<-EOF", "EOF", true, false, 5, true},
-		{"<< 'E F'", "E F", false, true, 7, true},
-		{`<<"EOF";`, "EOF", false, true, 6, true},
-		{`<<\EOF `, "EOF", false, true, 5, true},
-		{"<<", "", false, false, 1, false},
-		{"<< ;", "", false, false, 2, false},
-	} {
-		h, last, ok := readHeredoc(c.in, 0)
-		if h.delim != c.delim || h.dash != c.dash || h.literal != c.literal || last != c.last || ok != c.ok {
-			t.Errorf("readHeredoc(%q) = %+v %d %v", c.in, h, last, ok)
-		}
-	}
-	next, subs := skipBodies("a\nb $(x)\nEOF\nrest", 0, []heredoc{{delim: "EOF"}})
-	if next != 13 || len(subs) != 1 || subs[0] != "x" {
-		t.Errorf("skipBodies = %d %q", next, subs)
-	}
-	next, subs = skipBodies("a $(x)\nEOF\nrest", 0, []heredoc{{delim: "EOF", literal: true}})
-	if next != 11 || len(subs) != 0 {
-		t.Errorf("skipBodies literal = %d %q", next, subs)
-	}
-	next, _ = skipBodies("\tEOF\nrest", 0, []heredoc{{delim: "EOF", dash: true}})
-	if next != 5 {
-		t.Errorf("skipBodies dash = %d", next)
-	}
-	next, _ = skipBodies("\tEOF\nEOF\nrest", 0, []heredoc{{delim: "EOF"}})
-	if next != 9 {
-		t.Errorf("skipBodies no dash = %d", next)
-	}
-	if next, _ = skipBodies("never ends", 0, []heredoc{{delim: "EOF"}}); next != 10 {
-		t.Errorf("skipBodies unterminated = %d", next)
-	}
-	if next, _ = skipBodies("A\na\nB\nb\nrest", 0, []heredoc{{delim: "A"}, {delim: "B"}}); next != 6 {
-		t.Errorf("skipBodies two = %d", next)
 	}
 }

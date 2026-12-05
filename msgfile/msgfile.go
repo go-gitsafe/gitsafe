@@ -35,14 +35,17 @@
 //
 // # What it reads
 //
-// Command substitutions `$(...)` and backticks (also inside double quotes and in
-// an unquoted heredoc body), `eval ...`, and `sh|bash|zsh|dash|ksh -c '...'` are
-// read as commands of their own. A `#` comment and a heredoc body (quoted or not)
-// are skipped, so an apostrophe there opens no string; a quoted heredoc body is
-// data, an unquoted one is read only for its substitutions. Redirections
-// (`2>&1`, `&>f`, `>|f`, `>f cmd`) are not separators. `popd` and `~+` are
-// followed; the wrappers noglob, nocorrect, stdbuf and xargs are skipped, with
-// the separate-value options of env, timeout (`--signal`), exec (`-a`).
+// ⛔ The command is parsed by a real shell parser (mvdan.cc/sh/v3, zsh and bash
+// dialects) and its tree is walked; it is never scanned by hand. Every dialect
+// that parses the text is walked, and a text that none parses is REFUSED. The
+// walk enters command substitutions, process substitutions, subshells,
+// functions, loops and case arms; `eval ...` and `sh|bash|zsh|dash|ksh -c '...'`
+// are re-parsed as commands of their own, and so is the input of a shell fed by
+// a heredoc or a here-string. Quotes, `$'..'`, backslashes, `$HOME`, `${HOME}`
+// and `$PWD` (the directory the walk is in) are read; redirections are not
+// words. `env -C d` / `--chdir d`, `cd`, `pushd`, `popd` and `git -C` move the
+// directory. Not covered: a script piped into a shell (`echo ... | bash`),
+// aliases, `source`.
 //
 // # Bounds
 //
@@ -59,7 +62,6 @@ package msgfile
 
 import (
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -75,13 +77,6 @@ type Finding struct {
 
 // Found reports whether anything was found.
 func (f Finding) Found() bool { return f.Rule != "" }
-
-// Check reports whether cmd, run in cwd, reads a message from a file directly in
-// a scratchpad root. home is $HOME.
-func Check(cmd, cwd, home string) Finding {
-	b := &budget{deadline: time.Now().Add(MaxTime)}
-	return check(cmd, cwd, home, b, 0)
-}
 
 // The bounds of one Check. ⛔ Resolving a path through symlinks costs far more
 // than its length (a chain of links, each a long path, took seconds for a
@@ -133,112 +128,6 @@ func refuse(match, why, path string) Finding {
 	return Finding{"msgfile", clip(match), why, clip(path)}
 }
 
-// check is Check with its bounds; depth is how deep a nested command is.
-func check(cmd, cwd, home string, b *budget, depth int) Finding {
-	dir := cwd
-	var stack []string  // the directory to return to at each `)`
-	var pushed []string // the directories pushd left, for popd
-	for _, st := range statements(cmd) {
-		switch {
-		case st.open:
-			stack = append(stack, dir)
-			continue
-		case st.close:
-			if n := len(stack); n > 0 {
-				dir, stack = stack[n-1], stack[:n-1]
-			}
-			continue
-		case st.sub != "":
-			if f := nested(st.sub, dir, home, b, depth); f.Found() {
-				return f
-			}
-			continue
-		}
-		w := lead(st.words)
-		if len(w) == 0 {
-			continue
-		}
-		name := filepath.Base(w[0])
-		if text, ok := inner(name, w[1:]); ok {
-			if f := nested(text, dir, home, b, depth); f.Found() {
-				return f
-			}
-			continue
-		}
-		switch name {
-		case "popd":
-			if n := len(pushed); n > 0 {
-				dir, pushed = pushed[n-1], pushed[:n-1]
-			}
-			continue
-		case "cd", "pushd":
-			switch args := skipDashes(w[1:]); {
-			case len(args) == 0:
-				if name == "cd" {
-					dir = home
-				}
-			case args[0] == "-":
-				// the previous directory: not known from the text.
-			default:
-				if p, ok := expandIn(args[0], home, dir); ok {
-					if name == "pushd" {
-						pushed = append(pushed, dir)
-					}
-					dir = absolute(dir, p)
-				}
-			}
-			continue
-		}
-		for _, t := range targets(name, w[1:], &dir, home) {
-			p, ok := expandIn(t.path, home, t.dir)
-			if !ok {
-				continue
-			}
-			abs := absolute(t.dir, p)
-			if len(abs) > MaxPath {
-				return refuse(t.match, "a message file whose path is over "+strconv.Itoa(MaxPath)+" bytes is not resolved here; use a shorter path", abs)
-			}
-			b.resolves++
-			b.bytes += len(abs)
-			if b.resolves > MaxResolves || b.bytes > MaxBytes {
-				return refuse(t.match, "more than "+strconv.Itoa(MaxResolves)+" message files, or "+strconv.Itoa(MaxBytes)+" bytes of paths, in one command are not resolved here; split it", abs)
-			}
-			dest, ok := resolveWithin(abs, b.deadline)
-			if !ok {
-				return refuse(t.match, "the message file's path took too long to resolve; use a path without long chains of symbolic links", abs)
-			}
-			if InScratchRoot(dest) && !durable(dest, home) {
-				return Finding{"msgfile", t.match, "a message file directly in the scratchpad root is shared with every parallel agent of the session, and another one may have written it", dest}
-			}
-		}
-	}
-	return Finding{}
-}
-
-// nested checks the text of a command substitution, eval or `sh -c`, which runs
-// in the directory the shell is in.
-func nested(text, dir, home string, b *budget, depth int) Finding {
-	if depth >= MaxDepth {
-		return refuse(text, "commands nested more than "+strconv.Itoa(MaxDepth)+" deep are not read here; flatten it", "")
-	}
-	return check(text, dir, home, b, depth+1)
-}
-
-// inner returns the command text that eval, or a shell run with -c, executes.
-func inner(name string, a []string) (string, bool) {
-	switch name {
-	case "eval":
-		return strings.Join(a, " "), len(a) > 0
-	case "bash", "sh", "zsh", "dash", "ksh":
-		for i, x := range a {
-			if len(x) > 1 && x[0] == '-' && x[1] != '-' && strings.HasSuffix(x, "c") && i+1 < len(a) {
-				return a[i+1], true
-			}
-		}
-	}
-	return "", false
-}
-
 // expandIn is expand that also spells `~+`, the current directory, as zsh and
 // bash do; `~-` is not known from the text and is not expanded.
 func expandIn(p, home, pwd string) (string, bool) {
@@ -279,35 +168,6 @@ func skipDashes(a []string) []string {
 		a = a[1:]
 	}
 	return a
-}
-
-// keywords start a command in the shell grammar; the command is the word after.
-var keywords = map[string]bool{"if": true, "then": true, "else": true, "elif": true, "do": true, "while": true, "until": true, "{": true, "!": true}
-
-// lead removes what stands in front of the real command: assignments, shell
-// keywords, and wrappers (env, command, time, nice, nohup, exec, builtin, sudo,
-// timeout, and `brief ... --`) with their options.
-func lead(w []string) []string {
-	for len(w) > 0 {
-		switch {
-		case isAssign(w[0]) || keywords[w[0]]:
-			w = w[1:]
-		case isRedir(w[0]):
-			// `>f cmd` and `> f cmd`: the redirection stands before the command.
-			n := 1
-			if strings.Trim(w[0], "0123456789<>&|") == "" {
-				n = 2
-			}
-			w = w[min(n, len(w)):]
-		default:
-			rest, ok := unwrap(filepath.Base(w[0]), w[1:])
-			if !ok {
-				return w
-			}
-			w = rest
-		}
-	}
-	return w
 }
 
 // unwrap skips a wrapper's own options and operands; ok is false when name is
@@ -617,276 +477,6 @@ func resolve(p string) string {
 	return filepath.Clean(p)
 }
 
-// isRedir reports whether w is a redirection: optional digits, then < > or &>.
-func isRedir(w string) bool {
-	w = strings.TrimLeft(w, "0123456789")
-	return strings.HasPrefix(w, ">") || strings.HasPrefix(w, "<") || strings.HasPrefix(w, "&>")
-}
-
-// isAssign reports whether w is a NAME=value prefix.
-func isAssign(w string) bool {
-	n, _, ok := strings.Cut(w, "=")
-	if !ok || n == "" {
-		return false
-	}
-	for _, c := range n {
-		if !(c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
-			return false
-		}
-	}
-	return true
-}
-
-// stmt is one simple command, the `(` or `)` of a subshell, or the text of a
-// command substitution (`$(...)` or backticks) found where it stands.
-type stmt struct {
-	words       []string
-	open, close bool
-	sub         string
-}
-
-// substAt reads the command substitution that starts at cmd[i], `$(` or a
-// backtick, and returns its text and the index of its last byte. One that is
-// never closed runs to the end: it is read, not skipped, so a stray quote
-// cannot hide what follows.
-func substAt(cmd string, i int) (text string, last int) {
-	if cmd[i] == '`' {
-		for j := i + 1; j < len(cmd); j++ {
-			switch cmd[j] {
-			case '\\':
-				j++
-			case '`':
-				return cmd[i+1 : j], j
-			}
-		}
-		return cmd[i+1:], len(cmd) - 1
-	}
-	depth := 1
-	for j := i + 2; j < len(cmd); j++ {
-		switch cmd[j] {
-		case '\\':
-			j++
-		case '\'':
-			if k := strings.IndexByte(cmd[j+1:], '\''); k >= 0 {
-				j += k + 1
-			} else {
-				j = len(cmd)
-			}
-		case '"':
-			for j++; j < len(cmd) && cmd[j] != '"'; j++ {
-				if cmd[j] == '\\' {
-					j++
-				}
-			}
-		case '(':
-			depth++
-		case ')':
-			if depth--; depth == 0 {
-				return cmd[i+2 : j], j
-			}
-		}
-	}
-	return cmd[min(i+2, len(cmd)):], len(cmd) - 1
-}
-
-// isSubst reports whether a command substitution starts at cmd[i].
-func isSubst(cmd string, i int) bool {
-	return cmd[i] == '`' || cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '('
-}
-
-// heredoc is one `<<DELIM` waiting for its body, which starts on the next line.
-type heredoc struct {
-	delim         string
-	dash, literal bool // <<-, and a quoted delimiter (no expansion in the body)
-}
-
-// readHeredoc reads the operator at cmd[i:] (which starts with `<<` and is not
-// `<<<`); it returns the heredoc and the index of the last byte it used.
-func readHeredoc(cmd string, i int) (heredoc, int, bool) {
-	j := i + 2
-	var h heredoc
-	if j < len(cmd) && cmd[j] == '-' {
-		h.dash = true
-		j++
-	}
-	for j < len(cmd) && (cmd[j] == ' ' || cmd[j] == '\t') {
-		j++
-	}
-	var d strings.Builder
-	for ; j < len(cmd); j++ {
-		c := cmd[j]
-		switch {
-		case c == '\'' || c == '"':
-			h.literal = true
-			k := strings.IndexByte(cmd[j+1:], c)
-			if k < 0 {
-				d.WriteString(cmd[j+1:])
-				j = len(cmd)
-			} else {
-				d.WriteString(cmd[j+1 : j+1+k])
-				j += k + 1
-			}
-		case c == '\\' && j+1 < len(cmd):
-			h.literal = true
-			j++
-			d.WriteByte(cmd[j])
-		case strings.IndexByte(" \t\n;&|()<>", c) >= 0:
-			h.delim = d.String()
-			return h, j - 1, h.delim != ""
-		default:
-			d.WriteByte(c)
-		}
-	}
-	h.delim = d.String()
-	return h, len(cmd) - 1, h.delim != ""
-}
-
-// skipBodies reads the bodies of the heredocs pending at cmd[pos:], one after
-// the other, and returns where the command goes on. The body is data, except
-// that one with an unquoted delimiter runs its command substitutions, which are
-// returned to be read.
-func skipBodies(cmd string, pos int, pending []heredoc) (next int, subs []string) {
-	for _, h := range pending {
-		for pos < len(cmd) {
-			end := strings.IndexByte(cmd[pos:], '\n')
-			line, after := cmd[pos:], len(cmd)
-			if end >= 0 {
-				line, after = cmd[pos:pos+end], pos+end+1
-			}
-			l := line
-			if h.dash {
-				l = strings.TrimLeft(l, "\t")
-			}
-			if l == h.delim {
-				pos = after
-				break
-			}
-			if !h.literal {
-				for i := 0; i < len(line); i++ {
-					switch {
-					case line[i] == '\\':
-						i++
-					case isSubst(line, i):
-						t, last := substAt(line, i)
-						subs = append(subs, t)
-						i = last
-					}
-				}
-			}
-			pos = after
-		}
-	}
-	return pos, subs
-}
-
-// statements splits cmd into commands at ; & | newline outside quotes, and each
-// command into words with the quotes removed. A # at the start of a word begins
-// a comment, which is skipped to the end of its line, and a heredoc body is data:
-// a quote in either does not open a string. A command substitution is returned as
-// a statement of its own, so what it runs is read too.
-func statements(cmd string) []stmt {
-	var out []stmt
-	var words []string
-	var cur strings.Builder
-	var pending []heredoc
-	has := false
-	flush := func() {
-		if has {
-			words = append(words, cur.String())
-		}
-		cur.Reset()
-		has = false
-	}
-	end := func() {
-		flush()
-		if len(words) > 0 {
-			out = append(out, stmt{words: words})
-		}
-		words = nil
-	}
-	for i := 0; i < len(cmd); i++ {
-		c := cmd[i]
-		switch {
-		case c == '\'':
-			has = true
-			j := strings.IndexByte(cmd[i+1:], '\'')
-			if j < 0 {
-				cur.WriteString(cmd[i+1:])
-				i = len(cmd)
-			} else {
-				cur.WriteString(cmd[i+1 : i+1+j])
-				i += j + 1
-			}
-		case c == '"':
-			has = true
-			for i++; i < len(cmd) && cmd[i] != '"'; i++ {
-				if cmd[i] == '\\' && i+1 < len(cmd) {
-					i++
-				} else if isSubst(cmd, i) {
-					t, last := substAt(cmd, i)
-					out = append(out, stmt{sub: t})
-					cur.WriteString(cmd[i : last+1])
-					i = last
-					continue
-				}
-				cur.WriteByte(cmd[i])
-			}
-		case isSubst(cmd, i):
-			has = true
-			t, last := substAt(cmd, i)
-			out = append(out, stmt{sub: t})
-			cur.WriteString(cmd[i : last+1])
-			i = last
-		case c == '#' && !has:
-			// a comment: to the end of the line, which is not part of it.
-			for i+1 < len(cmd) && cmd[i+1] != '\n' {
-				i++
-			}
-		case c == '<' && i+1 < len(cmd) && cmd[i+1] == '<' && !(i+2 < len(cmd) && cmd[i+2] == '<') && (i == 0 || cmd[i-1] != '<'):
-			if h, last, ok := readHeredoc(cmd, i); ok {
-				flush()
-				pending = append(pending, h)
-				i = last
-			} else {
-				has = true
-				cur.WriteByte(c)
-			}
-		case c == '&' && (i > 0 && (cmd[i-1] == '>' || cmd[i-1] == '<') || i+1 < len(cmd) && cmd[i+1] == '>'),
-			c == '|' && i > 0 && cmd[i-1] == '>':
-			// `2>&1`, `<&3`, `&>f` and `>|f` are redirections, not a separator.
-			has = true
-			cur.WriteByte(c)
-		case c == '\n' && len(pending) > 0:
-			end()
-			var subs []string
-			i, subs = skipBodies(cmd, i+1, pending)
-			i-- // the loop's own i++ lands on the first byte after the bodies.
-			pending = nil
-			for _, t := range subs {
-				out = append(out, stmt{sub: t})
-			}
-		case c == '\\' && i+1 < len(cmd) && cmd[i+1] == '\n':
-			i++ // a line continuation joins the lines.
-		case c == '\\' && i+1 < len(cmd):
-			has = true
-			i++
-			cur.WriteByte(cmd[i])
-		case c == ' ' || c == '\t':
-			flush()
-		case c == '(' || c == ')':
-			end()
-			out = append(out, stmt{open: c == '(', close: c == ')'})
-		case c == ';' || c == '&' || c == '|' || c == '\n':
-			end()
-		default:
-			has = true
-			cur.WriteByte(c)
-		}
-	}
-	end()
-	return out
-}
-
 // Advice is what to do instead, printed with a refusal.
 const Advice = `Parallel agents of one session share the scratchpad root, so a message file
 written directly in it can be read, or overwritten, by another agent. Write it
@@ -896,4 +486,5 @@ where only you use it:
     a subdirectory of your own, or ~/Documents/VCS/GIT/localhost/
 
 and pass that path to -F / --file / --body-file. A path through an unexpanded
-$VAR or a command substitution cannot be read here and is not judged.`
+$VAR or a command substitution cannot be read here and is not judged. A command
+this check cannot parse as shell is refused too: write it plainly.`
