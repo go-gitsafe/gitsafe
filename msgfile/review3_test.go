@@ -254,6 +254,11 @@ func TestDeadlineFailsClosed(t *testing.T) {
 	if got := check(cmd, durable, home, b, 0); got.Found() {
 		t.Errorf("with time: %+v", got)
 	}
+	// with no time left nothing is started: no goroutine, no channel, no timer.
+	past := time.Now().Add(-time.Second)
+	if n := testing.AllocsPerRun(50, func() { resolveWithin(durable, past) }); n != 0 {
+		t.Errorf("resolveWithin with no time left allocates %v times", n)
+	}
 	// with no time left even an instant resolution is not taken: without the
 	// guard the answer and the timer race, so ask many times.
 	for i := 0; i < 200; i++ {
