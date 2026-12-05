@@ -2065,6 +2065,30 @@ repository's own directory or `~/Library/Application Support/<tool>/`.
 asks it four extra questions with the flag set, and `guardscan` counts the
 commands it would refuse if they had been backgrounded.
 
+### `msgfile`: a message file in the shared scratchpad root
+
+Parallel agents of one session share their parent's scratchpad root. Two of them
+once collided there: one wrote a commit message to a file in the root, the other
+ran `git commit -F` on it, and the wrong text reached a public pull request. The
+command succeeded and nothing looked wrong, so `guard-bash` refuses the read
+(`msgfile`, no escape):
+
+```
+git commit -F f   -Ff   --file f   --file=f   -aF f      refused when f is directly in
+git tag    -F f   (the same spellings)                   .../claude-*/.../scratchpad/
+ghissue | ghpr | ghrel | ghrelease  --body-file f        likewise (also --body-file=f)
+scratchpad/<subdirectory>/f   <clone>/.git/f   ~/Documents/VCS/GIT/localhost/...   allowed
+```
+
+`f` is resolved the way the shell would: against the hook payload's `cwd`, moved
+by `cd` and `git -C`; `~`, `$HOME` and `${HOME}` are expanded; quotes and `..` are
+read; and symlinks are followed, so a link from an allowed place into the root is
+refused and a link out of it is not. A file that does not exist yet is judged by
+its directory. Any other `$VAR`, a command substitution or a backtick cannot be
+read from the command text and is let through, like everything the guard cannot
+read; so is a command inside `bash -c '...'`. Write the message under your own
+clone's `.git/` (`git rev-parse --git-dir`) or a directory only you use.
+
 ### The newest rule was the one `hookcheck` never asked about
 
 On 2026-10-31, `grep -c volatile cmd/hookcheck/main.go` printed **0**. The rule

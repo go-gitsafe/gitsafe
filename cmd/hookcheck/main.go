@@ -169,6 +169,14 @@ var corpus = []struct {
 	{"the escape, which is an act", "GITSAFE_ALLOW_VOLATILE=1 git clone https://github.com/go-gitsafe/gitsafe /tmp/throwaway", "allow"},
 	{"a status in a tree already there", "git -C /tmp/gitsafe status --short", "allow"},
 
+	// ⛔ A MESSAGE FILE DIRECTLY IN THE SHARED SCRATCHPAD ROOT (`msgfile`): parallel
+	// agents share it, and one's commit message reached a public pull request by
+	// another's `git commit -F`. A subdirectory or the clone's .git is fine.
+	{"commit -F from the scratchpad root", "git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"a pull request body from the scratchpad root", "ghpr go-gitsafe/gitsafe create --body-file /private/tmp/claude-501/proj/sess/scratchpad/body.md", "refuse"},
+	{"commit -F from a scratchpad subdirectory", "git commit -F /private/tmp/claude-501/proj/sess/scratchpad/mine/msg.txt", "allow"},
+	{"commit -F from the clone's .git", "git commit -F .git/msg.txt", "allow"},
+
 	// ⛔⛔ A FLEET WAIVER ASSIGNED IN A POSITION THE OPERATOR'S deny WILDCARD DOES
 	// NOT SEE (2026-11-22, go-fft docs round, four commands, is_error:false):
 	// Claude Code strips leading assignments from each sub-command before

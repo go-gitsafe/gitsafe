@@ -40,6 +40,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/discard"
 	"github.com/go-gitsafe/gitsafe/ghbyhand"
 	"github.com/go-gitsafe/gitsafe/literaltick"
+	"github.com/go-gitsafe/gitsafe/msgfile"
 	"github.com/go-gitsafe/gitsafe/pipestatus"
 	"github.com/go-gitsafe/gitsafe/readback"
 	"github.com/go-gitsafe/gitsafe/secretarg"
@@ -139,6 +140,15 @@ func run(stdin io.Reader, stdout io.Writer) int {
 				"Refused (volatile redirect): %s — %s.\n\nIt matched %s\n\n%s",
 				f.Dir, f.Why, f.Match, volatile.RedirectAdvice))
 		}
+	}
+	// ⛔ A MESSAGE FILE IN THE SHARED SCRATCHPAD ROOT. Parallel agents of one
+	// session share that root; one wrote a commit message there, another ran
+	// `git commit -F` on it, and the text reached a public pull request. NO
+	// ESCAPE: the correct form is a different path. See [msgfile].
+	if f := msgfile.Check(p.ToolInput.Command, p.Cwd, os.Getenv("HOME")); f.Found() {
+		return deny(stdout, fmt.Sprintf(
+			"Refused: %s — %s.\n\nIt matched %s\n\n%s",
+			f.Path, f.Why, f.Match, msgfile.Advice))
 	}
 	// ⛔ A pipeline's status is its LAST stage's. On 2026-10-11 this shape was
 	// written three times in one afternoon — after `go build | head`, after
