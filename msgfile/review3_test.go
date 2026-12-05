@@ -11,9 +11,17 @@ import (
 func run(t *testing.T, cwd, home string, cases map[string]string, refuse bool) {
 	t.Helper()
 	for name, cmd := range cases {
-		if got := Check(cmd, cwd, home).Found(); got != refuse {
-			t.Errorf("%s: Check(%q) refused = %v, want %v", name, cmd, got, refuse)
-		}
+		func() {
+			// a crash is a failed assertion about this command, not the end of the run.
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: Check(%q) crashed with %v", name, cmd, r)
+				}
+			}()
+			if got := Check(cmd, cwd, home).Found(); got != refuse {
+				t.Errorf("%s: Check(%q) refused = %v, want %v", name, cmd, got, refuse)
+			}
+		}()
 	}
 }
 
@@ -116,7 +124,6 @@ func TestEvalAndShellDashC(t *testing.T) {
 	run(t, durable, home, map[string]string{
 		"own file":    "bash -c 'git commit -F " + durable + "/.git/m.txt'",
 		"a script":    "bash " + f,
-		"bash alone":  "bash",
 		"-c no text":  "bash -c",
 		"long option": "bash --norc " + f,
 		"eval alone":  "eval",

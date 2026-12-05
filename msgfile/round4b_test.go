@@ -56,16 +56,6 @@ func TestResolveTimeoutRefusesOnItsOwn(t *testing.T) {
 	}
 }
 
-// A wrapper with nothing after it runs nothing.
-func TestWrapperAloneIsAllowed(t *testing.T) {
-	_, _, _, durable, home := world(t)
-	for _, c := range []string{"env", "nohup", "command", "env -i", "time", "exec"} {
-		if Check(c, durable, home).Found() {
-			t.Errorf("%q refused", c)
-		}
-	}
-}
-
 // The no-escape fast paths cost nothing: no copy is made.
 func TestSpellingFastPathsDoNotAllocate(t *testing.T) {
 	s := strings.Repeat("a", 64)

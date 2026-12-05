@@ -44,8 +44,10 @@
 // a heredoc or a here-string. Quotes, `$'..'`, backslashes, `$HOME`, `${HOME}`
 // and `$PWD` (the directory the walk is in) are read; redirections are not
 // words. `env -C d` / `--chdir d`, `cd`, `pushd`, `popd` and `git -C` move the
-// directory. Not covered: a script piped into a shell (`echo ... | bash`),
-// aliases, `source`.
+// directory. A shell that reads its script from a pipe, a redirection or the
+// terminal (`echo ... | bash`, `sh -s`) and `source` / `.` are refused: they run
+// text the check cannot see. Not covered: aliases, shell functions defined
+// elsewhere, the contents of a script file (`sh script.sh`).
 //
 // # Bounds
 //

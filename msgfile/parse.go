@@ -175,17 +175,26 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 			w.script(text, d)
 			return
 		}
+		seen := false
 		for _, r := range redirs {
 			switch {
 			case r.Hdoc != nil && (r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc):
+				seen = true
 				w.script(w.word(r.Hdoc, true), d)
 			case r.Word != nil && r.Op == syntax.WordHdoc:
+				seen = true
 				w.script(w.word(r.Word, false), d)
 			}
 			if w.found.Found() {
 				return
 			}
 		}
+		if !seen && readsStdin(args) {
+			w.found = refuse(name, "a shell reading its script from a pipe, a redirection or the terminal runs text this check cannot see, so it cannot tell whether it names a message file in the scratchpad root; pass the script with -c '...' or a heredoc, or run a script file", "")
+		}
+		return
+	case name == "source" || name == ".":
+		w.found = refuse(name, "`"+name+"` runs a file whose commands this check cannot read, so it cannot tell whether they name a message file in the scratchpad root; run the script as `sh file` or put the commands in the command line", "")
 		return
 	}
 	switch name {
@@ -238,6 +247,37 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 			return
 		}
 	}
+}
+
+// readsStdin reports whether a shell run with args (no -c) takes its script from
+// standard input: `-s`, a lone `-`, or no script file at all. --version and
+// --help read nothing.
+func readsStdin(a []string) bool {
+	for i := 0; i < len(a); i++ {
+		x := a[i]
+		switch {
+		case x == "--version" || x == "--help":
+			return false
+		case x == "--":
+			return i+1 >= len(a)
+		case x == "-":
+			return true
+		case x == "-o" || x == "+o" || x == "-O" || x == "+O" || x == "--rcfile" || x == "--init-file":
+			i++
+		case strings.HasPrefix(x, "--"):
+		case len(x) > 1 && x[0] == '-':
+			if strings.Contains(x, "c") {
+				return false // -c without a string is a usage error: nothing runs
+			}
+			if strings.Contains(x, "s") {
+				return true
+			}
+		case len(x) > 1 && x[0] == '+':
+		default:
+			return false // a script file
+		}
+	}
+	return true
 }
 
 // shellScript returns the text a shell run with -c executes.

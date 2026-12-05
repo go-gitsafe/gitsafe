@@ -2100,8 +2100,11 @@ loops and case arms, and text that neither dialect parses is refused.
 `eval`, `sh|bash|zsh|dash|ksh -c '...'` and a shell fed by a heredoc or a
 here-string are re-parsed as commands of their own; quotes, `$'..'`, `$HOME` and
 `$PWD` are read; `env -C d`, `--chdir d`, `cd`, `pushd`, `popd` and `git -C` move
-the directory; `noglob`, `nocorrect`, `stdbuf` and `xargs` are wrappers. A script
-piped into a shell, aliases and `source` are not followed. Any
+the directory; `noglob`, `nocorrect`, `stdbuf` and `xargs` are wrappers. A shell
+that reads its script from a pipe, a redirection or the terminal (`echo ... | bash`,
+`bash`, `sh -s`), and `source` / `.`, run text the guard cannot see and are
+refused. Aliases, shell functions defined elsewhere and the contents of a script
+file (`sh script.sh`) are not followed. Any
 other `$VAR` cannot be read from the command text and is let through, like
 everything the guard cannot read. Not covered: `git merge -F`, `git notes add -F`,
 `git commit-tree -F`, and a file read by redirection. Write the message under your

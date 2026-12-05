@@ -4,7 +4,26 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mvdan.cc/sh/v3/syntax"
 )
+
+// emptyHeredoc reports whether s has a heredoc with no body: unterminated, so the
+// text a wrapper appends would become its body.
+func emptyHeredoc(s string) bool {
+	f, err := syntax.NewParser().Parse(strings.NewReader(s), "")
+	if err != nil {
+		return false
+	}
+	found := false
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if r, ok := n.(*syntax.Redirect); ok && (r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc) && (r.Hdoc == nil || len(r.Hdoc.Parts) == 0) {
+			found = true
+		}
+		return true
+	})
+	return found
+}
 
 // FuzzCheck holds two properties over any text: Check returns in bounded time
 // without panicking, and a command refused for the file it names is still
@@ -41,6 +60,9 @@ func FuzzCheck(f *testing.F) {
 		}
 		if !base.Found() || base.Path == "" {
 			return // allowed, or refused for a bound or a parse: nothing to compare
+		}
+		if emptyHeredoc(s) {
+			return // an unterminated heredoc takes the wrapper's closing line as its body
 		}
 		for _, w := range []string{"(" + s + "\n)", "{ " + s + "\n}", "echo $(" + s + "\n)", "if true; then " + s + "\nfi"} {
 			if !Check(w, "/x/claude-1/scratchpad", "/h").Found() {
