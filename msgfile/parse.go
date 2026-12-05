@@ -72,6 +72,9 @@ type scope struct {
 	sub   bool
 }
 
+// onStmt is called at each statement walked; a test counts them.
+var onStmt = func() {}
+
 func (w *walker) run(f *syntax.File) Finding {
 	syntax.Walk(f, func(n syntax.Node) bool {
 		if w.found.Found() {
@@ -91,6 +94,7 @@ func (w *walker) run(f *syntax.File) Finding {
 		s := scope{}
 		switch x := n.(type) {
 		case *syntax.Stmt:
+			onStmt()
 			if !time.Now().Before(w.b.deadline) {
 				w.found = refuse("", "the command took too long to read; split it", "")
 				return false
@@ -107,9 +111,6 @@ func (w *walker) run(f *syntax.File) Finding {
 			}
 			w.nest++
 			s = scope{dir: w.dir, reset: true, sub: true}
-		}
-		if w.found.Found() {
-			return false
 		}
 		w.stack = append(w.stack, s)
 		return true
