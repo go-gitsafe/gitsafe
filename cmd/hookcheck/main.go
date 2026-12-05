@@ -176,6 +176,10 @@ var corpus = []struct {
 	{"a pull request body from the scratchpad root", "ghpr go-gitsafe/gitsafe create --body-file /private/tmp/claude-501/proj/sess/scratchpad/body.md", "refuse"},
 	{"commit -F from a scratchpad subdirectory", "git commit -F /private/tmp/claude-501/proj/sess/scratchpad/mine/msg.txt", "allow"},
 	{"commit -F from the clone's .git", "git commit -F .git/msg.txt", "allow"},
+	{"release notes from the scratchpad root", "ghrelease go-gitsafe/gitsafe 1 v1.0.0 --notes-file /private/tmp/claude-501/proj/sess/scratchpad/n.md", "refuse"},
+	{"a signed commit from the scratchpad root", "git commit -S -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"an abbreviated --file from the scratchpad root", "git commit --fil=/private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"commit -F behind env", "env git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
 
 	// ⛔⛔ A FLEET WAIVER ASSIGNED IN A POSITION THE OPERATOR'S deny WILDCARD DOES
 	// NOT SEE (2026-11-22, go-fft docs round, four commands, is_error:false):

@@ -3,7 +3,9 @@ package msgfile
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // world builds a real scratchpad root, a subdirectory, a clone's .git and a
@@ -43,8 +45,40 @@ func TestRefusesEverySpelling(t *testing.T) {
 		{"git -c", "git -c user.name=x commit -F " + f},
 		{"ghissue", "ghissue go-gitsafe/gitsafe --new --body-file " + f},
 		{"ghpr", "ghpr go-gitsafe/gitsafe create --body-file " + f},
-		{"ghrel", "ghrel go-gitsafe/gitsafe edit v1 --body-file=" + f},
-		{"ghrelease", "ghrelease --body-file " + f},
+		{"ghrel", "ghrel go-gitsafe/gitsafe v1 edit --notes-file=" + f},
+		{"ghrel separate", "ghrel go-gitsafe/gitsafe v1 edit --notes-file " + f},
+		{"ghrelease", "ghrelease go-gitsafe/gitsafe 1 v1.0.0 --notes-file " + f},
+		{"ghrelease equals", "ghrelease go-gitsafe/gitsafe 1 v1.0.0 --notes-file=" + f},
+		{"ghissue one dash", "ghissue go-gitsafe/gitsafe --new -body-file " + f},
+		{"ghpr one dash equals", "ghpr go-gitsafe/gitsafe create -body-file=" + f},
+		{"ghrelease one dash", "ghrelease go-gitsafe/gitsafe 1 v1.0.0 -notes-file " + f},
+		{"signed commit", "git commit -S -F " + f},
+		{"signed with a key", "git commit -SABCD -F " + f},
+		{"untracked mode", "git commit -u -F " + f},
+		{"cluster with S", "git commit -aS -F " + f},
+		{"tag local user", "git tag -u KEY -F " + f + " v1"},
+		{"commit abbreviated equals", "git commit --fil=" + f},
+		{"commit abbreviated separate", "git commit --fil " + f},
+		{"tag abbreviated", "git tag --fi=" + f + " v1"},
+		{"tag abbreviated separate", "git tag --fi " + f + " v1"},
+		{"after a long valued option", "git commit --message subject --file=" + f},
+		{"env", "env git commit -F " + f},
+		{"env with an assignment and option", "env -u X A=1 git commit -F " + f},
+		{"command", "command git commit -F " + f},
+		{"time", "time git commit -F " + f},
+		{"nice", "nice -n 5 git commit -F " + f},
+		{"brief", "brief -n 40 -- git commit -F " + f},
+		{"env ghpr", "env ghpr go-gitsafe/gitsafe create --body-file " + f},
+		{"then", "if true; then git commit -F " + f + "; fi"},
+		{"do", "for x in a; do git commit -F " + f + "; done"},
+		{"brace", "{ git commit -F " + f + "; }"},
+		{"bang", "! git commit -F " + f},
+		{"config-env", "git --config-env a.b=X commit -F " + f},
+		{"cd --", "cd -- " + root + " && git commit -F m.txt"},
+		{"pushd", "pushd " + root + " && git commit -F m.txt"},
+		{"line continuation", "git \\\n commit -F \\\n " + f},
+		{"cd in a subshell kept by a brace", "{ cd " + root + "; git commit -F m.txt; }"},
+		{"subshell cd and commit inside", "(cd " + root + " && git commit -F m.txt)"},
 		{"double quoted", `git commit -F "` + f + `"`},
 		{"single quoted", "git commit -F '" + f + "'"},
 		{"chained", "git add -A && git commit -F " + f},
@@ -86,6 +120,13 @@ func TestAllows(t *testing.T) {
 		{"backtick", "git commit -F `mktemp`", durable},
 		{"dangling flag", "git commit -F", durable},
 		{"empty command", "", durable},
+		{"ghrelease body-file is not its flag", "ghrelease go-gitsafe/gitsafe 1 v1 --body-file " + root + "/m.txt", durable},
+		{"ghissue notes-file is not its flag", "ghissue go-gitsafe/gitsafe --notes-file " + root + "/m.txt", durable},
+		{"subshell cd is given back", "(cd " + root + "); git commit -F m.txt", durable},
+		{"commit --fi is ambiguous in git", "git commit --fi=" + root + "/m.txt", durable},
+		{"long valued option's value", "git commit --message --file=" + sub + "/m.txt", durable},
+		{"scratchpad under the durable root", "git commit -F " + durable + "/../claude-hooks/scratchpad/m.txt", durable},
+		{"env wrapper then subdirectory", "env git commit -F " + sub + "/m.txt", durable},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -197,6 +238,46 @@ func TestSymlinks(t *testing.T) {
 	}
 }
 
+func TestDurableWinsOverScratchpadName(t *testing.T) {
+	_, _, _, durable, home := world(t)
+	dir := filepath.Join(filepath.Dir(durable), "claude-hooks", "scratchpad")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := Check("git commit -F "+dir+"/m.txt", durable, home); got.Found() {
+		t.Fatalf("a clone's scratchpad directory under the durable root was refused: %+v", got)
+	}
+	if !InScratchRoot(dir + "/m.txt") {
+		t.Fatal("the name test alone still matches; durable() is what exempts it")
+	}
+}
+
+func TestLongPathFailsClosed(t *testing.T) {
+	_, _, _, durable, home := world(t)
+	long := "/" + strings.Repeat("a", MaxPath)
+	for _, cmd := range []string{
+		"git commit -F " + long,
+		"ghpr o/r create --body-file " + long,
+		"cd " + long + " && git commit -F m.txt",
+	} {
+		start := time.Now()
+		got := Check(cmd, durable, home)
+		if !got.Found() || got.Rule != "msgfile" {
+			t.Errorf("not refused: %.40s...", cmd)
+		}
+		if len(got.Match) > 200 || len(got.Path) > 200 || len(got.Why) > 200 {
+			t.Errorf("the refusal echoes the whole path: %d %d", len(got.Match), len(got.Path))
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("took %v", d)
+		}
+	}
+	short := "/" + strings.Repeat("a", 100)
+	if Check("git commit -F "+short, durable, home).Found() {
+		t.Error("an ordinary path was refused")
+	}
+}
+
 func TestInScratchRoot(t *testing.T) {
 	for p, want := range map[string]bool{
 		"/private/tmp/claude-501/a/b/scratchpad/m.txt":       true,
@@ -217,17 +298,24 @@ func TestInScratchRoot(t *testing.T) {
 func TestStatements(t *testing.T) {
 	got := statements(`a 'b c' "d \"e\"" f\ g ; h && i | j
 k (l) m=n ''`)
-	want := [][]string{{"a", "b c", `d "e"`, "f g"}, {"h"}, {"i"}, {"j"}, {"k"}, {"l"}, {"m=n", ""}}
+	want := [][]string{{"a", "b c", `d "e"`, "f g"}, {"h"}, {"i"}, {"j"}, {"k"}, {"("}, {"l"}, {")"}, {"m=n", ""}}
 	if len(got) != len(want) {
-		t.Fatalf("got %q, want %q", got, want)
+		t.Fatalf("got %v, want %q", got, want)
 	}
 	for i := range want {
-		if len(got[i]) != len(want[i]) {
-			t.Fatalf("statement %d: got %q, want %q", i, got[i], want[i])
+		w := got[i].words
+		switch {
+		case got[i].open:
+			w = []string{"("}
+		case got[i].close:
+			w = []string{")"}
+		}
+		if len(w) != len(want[i]) {
+			t.Fatalf("statement %d: got %q, want %q", i, w, want[i])
 		}
 		for j := range want[i] {
-			if got[i][j] != want[i][j] {
-				t.Fatalf("statement %d word %d: got %q, want %q", i, j, got[i][j], want[i][j])
+			if w[j] != want[i][j] {
+				t.Fatalf("statement %d word %d: got %q, want %q", i, j, w[j], want[i][j])
 			}
 		}
 	}
@@ -243,20 +331,28 @@ func TestHelpers(t *testing.T) {
 			t.Errorf("isAssign(%q) = %v, want %v", in, got, want)
 		}
 	}
-	if v, sep, ok := shortF("-Fx"); v != "x" || sep || !ok {
-		t.Errorf("shortF(-Fx) = %q %v %v", v, sep, ok)
+	if v, sep, isF, _ := shortCluster("commit", "-Fx"); v != "x" || sep || !isF {
+		t.Errorf("-Fx = %q %v %v", v, sep, isF)
 	}
-	if v, sep, ok := shortF("-aF"); v != "" || !sep || !ok {
-		t.Errorf("shortF(-aF) = %q %v %v", v, sep, ok)
+	if v, sep, isF, _ := shortCluster("commit", "-aF"); v != "" || !sep || !isF {
+		t.Errorf("-aF = %q %v %v", v, sep, isF)
 	}
-	if _, _, ok := shortF("-mFx"); ok {
-		t.Error("shortF(-mFx): F is message text")
+	if _, _, isF, _ := shortCluster("commit", "-mFx"); isF {
+		t.Error("-mFx: F is message text")
 	}
-	if _, _, ok := shortF("-a"); ok {
-		t.Error("shortF(-a)")
+	if _, _, isF, skip := shortCluster("commit", "-a"); isF || skip {
+		t.Error("-a")
 	}
-	if !valuedShort("-m") || !valuedShort("-am") || valuedShort("-mx") || valuedShort("-a") {
-		t.Error("valuedShort")
+	for a, want := range map[string]bool{"-m": true, "-am": true, "-mx": false, "-a": false, "-S": false, "-u": false, "-aS": false} {
+		if _, _, _, skip := shortCluster("commit", a); skip != want {
+			t.Errorf("commit %s skip = %v", a, skip)
+		}
+	}
+	if _, _, _, skip := shortCluster("tag", "-u"); !skip {
+		t.Error("tag -u takes the next word")
+	}
+	if _, _, _, skip := shortCluster("tag", "-n"); skip {
+		t.Error("tag -n takes an attached value only")
 	}
 	if got := absolute("/d", "x"); got != "/d/x" {
 		t.Errorf("absolute = %q", got)

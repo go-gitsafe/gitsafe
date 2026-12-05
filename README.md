@@ -2076,18 +2076,28 @@ command succeeded and nothing looked wrong, so `guard-bash` refuses the read
 ```
 git commit -F f   -Ff   --file f   --file=f   -aF f      refused when f is directly in
 git tag    -F f   (the same spellings)                   .../claude-*/.../scratchpad/
-ghissue | ghpr | ghrel | ghrelease  --body-file f        likewise (also --body-file=f)
+ghissue | ghpr  --body-file f   (also --body-file=f, -body-file)   likewise
+ghrel | ghrelease  --notes-file f   (also --notes-file=f)          likewise
 scratchpad/<subdirectory>/f   <clone>/.git/f   ~/Documents/VCS/GIT/localhost/...   allowed
 ```
 
 `f` is resolved the way the shell would: against the hook payload's `cwd`, moved
-by `cd` and `git -C`; `~`, `$HOME` and `${HOME}` are expanded; quotes and `..` are
-read; and symlinks are followed, so a link from an allowed place into the root is
-refused and a link out of it is not. A file that does not exist yet is judged by
-its directory. Any other `$VAR`, a command substitution or a backtick cannot be
-read from the command text and is let through, like everything the guard cannot
-read; so is a command inside `bash -c '...'`. Write the message under your own
-clone's `.git/` (`git rev-parse --git-dir`) or a directory only you use.
+by `cd`, `pushd` and `git -C` (a subshell gives the directory back); `~`, `$HOME`
+and `${HOME}` are expanded; quotes and `..` are read; and symlinks are followed,
+so a link from an allowed place into the root is refused and a link out of it is
+not. The command is found behind `env`, `command`, `time`, `nice`, `nohup`,
+`exec`, `sudo`, `timeout`, `brief --` and the keywords `if then do else { !`. The
+abbreviations of `--file` that git accepts are read (`--fil` for commit, `--fi`
+for tag), and `-S` and commit `-u` never swallow the next word, as in git. A file
+that does not exist yet is judged by its directory; anything under
+`~/Documents/VCS/GIT/localhost/` is allowed even below a `claude-*` directory. A
+path over 4096 bytes is refused rather than resolved (resolution is costly and a
+hook that times out lets the command through). Any other `$VAR`, a command
+substitution or a backtick cannot be read from the command text and is let
+through, like everything the guard cannot read; so is a command inside
+`bash -c '...'`. Not covered: `git merge -F`, `git notes add -F`,
+`git commit-tree -F`, and a file read by redirection. Write the message under your
+own clone's `.git/` (`git rev-parse --git-dir`) or a directory only you use.
 
 ### The newest rule was the one `hookcheck` never asked about
 
