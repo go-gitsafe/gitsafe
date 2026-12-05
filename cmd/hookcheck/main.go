@@ -180,6 +180,9 @@ var corpus = []struct {
 	{"a signed commit from the scratchpad root", "git commit -S -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
 	{"an abbreviated --file from the scratchpad root", "git commit --fil=/private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
 	{"commit -F behind env", "env git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"commit -F after a comment with an apostrophe", "# don't forget\ngit commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"commit -F in a command substitution", "out=\"$(git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt 2>&1)\"", "refuse"},
+	{"commit -F inside sh -c", "sh -c 'git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt'", "refuse"},
 
 	// ⛔⛔ A FLEET WAIVER ASSIGNED IN A POSITION THE OPERATOR'S deny WILDCARD DOES
 	// NOT SEE (2026-11-22, go-fft docs round, four commands, is_error:false):

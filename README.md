@@ -2092,10 +2092,15 @@ for tag), and `-S` and commit `-u` never swallow the next word, as in git. A fil
 that does not exist yet is judged by its directory; anything under
 `~/Documents/VCS/GIT/localhost/` is allowed even below a `claude-*` directory. A
 path over 4096 bytes is refused rather than resolved (resolution is costly and a
-hook that times out lets the command through). Any other `$VAR`, a command
-substitution or a backtick cannot be read from the command text and is let
-through, like everything the guard cannot read; so is a command inside
-`bash -c '...'`. Not covered: `git merge -F`, `git notes add -F`,
+hook that times out lets the command through); so is a command needing more than
+8 resolutions, 16 KiB of paths, 8 levels of nesting or 2 seconds. Command
+substitutions and backticks (also in double quotes and unquoted heredoc bodies),
+`eval` and `sh|bash|zsh|dash|ksh -c '...'` are read as commands of their own; a
+`#` comment and heredoc bodies are skipped (an apostrophe there opens no string);
+`2>&1`, `&>f`, `>|f` and `>f cmd` are redirections, not separators; `popd` and
+`~+` are followed; `noglob`, `nocorrect`, `stdbuf` and `xargs` are wrappers. Any
+other `$VAR` cannot be read from the command text and is let through, like
+everything the guard cannot read. Not covered: `git merge -F`, `git notes add -F`,
 `git commit-tree -F`, and a file read by redirection. Write the message under your
 own clone's `.git/` (`git rev-parse --git-dir`) or a directory only you use.
 

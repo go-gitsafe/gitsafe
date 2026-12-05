@@ -33,10 +33,26 @@
 // named `claude-*`), and `-` (stdin). Not covered: `git merge -F`,
 // `git notes add -F`, `git commit-tree -F`, and a file read by redirection.
 //
-// Every doubt allows: a path with any other `$VAR`, a command substitution or a
-// backtick cannot be read from the text and is let through, as is a command
-// inside `bash -c '...'`. A file that does not exist yet is judged by its
-// directory, resolved through symlinks.
+// # What it reads
+//
+// Command substitutions `$(...)` and backticks (also inside double quotes and in
+// an unquoted heredoc body), `eval ...`, and `sh|bash|zsh|dash|ksh -c '...'` are
+// read as commands of their own. A `#` comment and a heredoc body (quoted or not)
+// are skipped, so an apostrophe there opens no string; a quoted heredoc body is
+// data, an unquoted one is read only for its substitutions. Redirections
+// (`2>&1`, `&>f`, `>|f`, `>f cmd`) are not separators. `popd` and `~+` are
+// followed; the wrappers noglob, nocorrect, stdbuf and xargs are skipped, with
+// the separate-value options of env, timeout (`--signal`), exec (`-a`).
+//
+// # Bounds
+//
+// Work is bounded and fails CLOSED: more than MaxResolves resolved paths,
+// MaxBytes of paths, nesting deeper than MaxDepth, or MaxTime spent are all
+// refused with a reason, because a hook that times out lets the command through.
+//
+// A path with any other `$VAR` cannot be read from the text and is let through.
+// A file that does not exist yet is judged by its directory, resolved through
+// symlinks.
 //
 // There is no escape: the correct form costs one path change.
 package msgfile
@@ -45,6 +61,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Finding is why a command was refused. The zero value means nothing was found.
@@ -62,8 +79,65 @@ func (f Finding) Found() bool { return f.Rule != "" }
 // Check reports whether cmd, run in cwd, reads a message from a file directly in
 // a scratchpad root. home is $HOME.
 func Check(cmd, cwd, home string) Finding {
+	b := &budget{deadline: time.Now().Add(MaxTime)}
+	return check(cmd, cwd, home, b, 0)
+}
+
+// The bounds of one Check. ⛔ Resolving a path through symlinks costs far more
+// than its length (a chain of links, each a long path, took seconds for a
+// command of 70 bytes), and a hook that times out lets the command through. So
+// the work is bounded and every bound FAILS CLOSED: a command above one is
+// refused, never let through.
+const (
+	// MaxPath is the longest path Check resolves.
+	MaxPath = 4096
+	// MaxResolves is how many message files one command may name.
+	MaxResolves = 8
+	// MaxBytes is the total length of the paths resolved for one command.
+	MaxBytes = 16 << 10
+	// MaxDepth is how deep command substitutions, eval and `sh -c` may nest.
+	MaxDepth = 8
+	// MaxTime is the wall clock one Check may spend; the hook's own is 10 s.
+	MaxTime = 2 * time.Second
+)
+
+// budget is what is left of the bounds.
+type budget struct {
+	resolves, bytes int
+	deadline        time.Time
+}
+
+// resolveFn resolves a path; a test replaces it with one that never returns.
+var resolveFn = resolve
+
+// resolveWithin resolves p within what is left of the time; ok is false when it
+// is not done by then (the goroutine is left to finish, the hook exits anyway).
+func resolveWithin(p string, deadline time.Time) (string, bool) {
+	left := time.Until(deadline)
+	if left <= 0 {
+		return "", false
+	}
+	done := make(chan string, 1)
+	go func() { done <- resolveFn(p) }()
+	t := time.NewTimer(left)
+	defer t.Stop()
+	select {
+	case r := <-done:
+		return r, true
+	case <-t.C:
+		return "", false
+	}
+}
+
+func refuse(match, why, path string) Finding {
+	return Finding{"msgfile", clip(match), why, clip(path)}
+}
+
+// check is Check with its bounds; depth is how deep a nested command is.
+func check(cmd, cwd, home string, b *budget, depth int) Finding {
 	dir := cwd
-	var stack []string // the directory to return to at each `)`
+	var stack []string  // the directory to return to at each `)`
+	var pushed []string // the directories pushd left, for popd
 	for _, st := range statements(cmd) {
 		switch {
 		case st.open:
@@ -74,13 +148,30 @@ func Check(cmd, cwd, home string) Finding {
 				dir, stack = stack[n-1], stack[:n-1]
 			}
 			continue
+		case st.sub != "":
+			if f := nested(st.sub, dir, home, b, depth); f.Found() {
+				return f
+			}
+			continue
 		}
 		w := lead(st.words)
 		if len(w) == 0 {
 			continue
 		}
 		name := filepath.Base(w[0])
-		if name == "cd" || name == "pushd" {
+		if text, ok := inner(name, w[1:]); ok {
+			if f := nested(text, dir, home, b, depth); f.Found() {
+				return f
+			}
+			continue
+		}
+		switch name {
+		case "popd":
+			if n := len(pushed); n > 0 {
+				dir, pushed = pushed[n-1], pushed[:n-1]
+			}
+			continue
+		case "cd", "pushd":
 			switch args := skipDashes(w[1:]); {
 			case len(args) == 0:
 				if name == "cd" {
@@ -89,24 +180,33 @@ func Check(cmd, cwd, home string) Finding {
 			case args[0] == "-":
 				// the previous directory: not known from the text.
 			default:
-				if p, ok := expand(args[0], home); ok {
+				if p, ok := expandIn(args[0], home, dir); ok {
+					if name == "pushd" {
+						pushed = append(pushed, dir)
+					}
 					dir = absolute(dir, p)
 				}
 			}
 			continue
 		}
 		for _, t := range targets(name, w[1:], &dir, home) {
-			p, ok := expand(t.path, home)
+			p, ok := expandIn(t.path, home, t.dir)
 			if !ok {
 				continue
 			}
 			abs := absolute(t.dir, p)
 			if len(abs) > MaxPath {
-				// ⛔ FAIL CLOSED: resolving a path costs more than linearly in its
-				// length, and a hook that times out lets the command through.
-				return Finding{"msgfile", clip(t.match), "a message file whose path is over " + strconv.Itoa(MaxPath) + " bytes is not resolved here; use a shorter path", clip(abs)}
+				return refuse(t.match, "a message file whose path is over "+strconv.Itoa(MaxPath)+" bytes is not resolved here; use a shorter path", abs)
 			}
-			dest := resolve(abs)
+			b.resolves++
+			b.bytes += len(abs)
+			if b.resolves > MaxResolves || b.bytes > MaxBytes {
+				return refuse(t.match, "more than "+strconv.Itoa(MaxResolves)+" message files, or "+strconv.Itoa(MaxBytes)+" bytes of paths, in one command are not resolved here; split it", abs)
+			}
+			dest, ok := resolveWithin(abs, b.deadline)
+			if !ok {
+				return refuse(t.match, "the message file's path took too long to resolve; use a path without long chains of symbolic links", abs)
+			}
 			if InScratchRoot(dest) && !durable(dest, home) {
 				return Finding{"msgfile", t.match, "a message file directly in the scratchpad root is shared with every parallel agent of the session, and another one may have written it", dest}
 			}
@@ -115,8 +215,41 @@ func Check(cmd, cwd, home string) Finding {
 	return Finding{}
 }
 
-// MaxPath is the longest path Check resolves; a longer one is refused.
-const MaxPath = 4096
+// nested checks the text of a command substitution, eval or `sh -c`, which runs
+// in the directory the shell is in.
+func nested(text, dir, home string, b *budget, depth int) Finding {
+	if depth >= MaxDepth {
+		return refuse(text, "commands nested more than "+strconv.Itoa(MaxDepth)+" deep are not read here; flatten it", "")
+	}
+	return check(text, dir, home, b, depth+1)
+}
+
+// inner returns the command text that eval, or a shell run with -c, executes.
+func inner(name string, a []string) (string, bool) {
+	switch name {
+	case "eval":
+		return strings.Join(a, " "), len(a) > 0
+	case "bash", "sh", "zsh", "dash", "ksh":
+		for i, x := range a {
+			if len(x) > 1 && x[0] == '-' && x[1] != '-' && strings.HasSuffix(x, "c") && i+1 < len(a) {
+				return a[i+1], true
+			}
+		}
+	}
+	return "", false
+}
+
+// expandIn is expand that also spells `~+`, the current directory, as zsh and
+// bash do; `~-` is not known from the text and is not expanded.
+func expandIn(p, home, pwd string) (string, bool) {
+	switch {
+	case p == "~+":
+		return pwd, pwd != ""
+	case strings.HasPrefix(p, "~+/"):
+		return pwd + p[2:], pwd != ""
+	}
+	return expand(p, home)
+}
 
 // clip shortens text echoed in a refusal.
 func clip(s string) string {
@@ -159,6 +292,13 @@ func lead(w []string) []string {
 		switch {
 		case isAssign(w[0]) || keywords[w[0]]:
 			w = w[1:]
+		case isRedir(w[0]):
+			// `>f cmd` and `> f cmd`: the redirection stands before the command.
+			n := 1
+			if strings.Trim(w[0], "0123456789<>&|") == "" {
+				n = 2
+			}
+			w = w[min(n, len(w)):]
 		default:
 			rest, ok := unwrap(filepath.Base(w[0]), w[1:])
 			if !ok {
@@ -177,7 +317,13 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 	switch name {
 	case "env":
 		valued = "uCS"
-	case "command", "builtin", "exec", "nohup", "time":
+	case "command", "builtin", "nohup", "time", "noglob", "nocorrect":
+	case "exec":
+		valued = "a"
+	case "stdbuf":
+		valued = "ioe"
+	case "xargs":
+		valued = "IiLnPsdEa"
 	case "nice":
 		valued = "n"
 	case "sudo":
@@ -202,7 +348,7 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 			i++
 			goto done
 		case strings.HasPrefix(x, "--"):
-			if (x == "--unset" || x == "--chdir") && name == "env" {
+			if longSeparate(name, x[2:]) {
 				i++
 			}
 			i++
@@ -225,6 +371,28 @@ done:
 		i++ // the duration
 	}
 	return a[i:], true
+}
+
+// longSeparate reports whether the long option opt of wrapper takes its value
+// as the next word (given with `=` it is one word and this is not asked).
+func longSeparate(wrapper, opt string) bool {
+	if strings.Contains(opt, "=") {
+		return false
+	}
+	switch wrapper {
+	case "env":
+		return opt == "unset" || opt == "chdir"
+	case "timeout":
+		return opt == "signal" || opt == "kill-after"
+	case "stdbuf":
+		return opt == "input" || opt == "output" || opt == "error"
+	case "xargs":
+		switch opt {
+		case "arg-file", "delimiter", "eof", "max-args", "max-lines", "max-procs", "max-chars", "process-slot-var":
+			return true
+		}
+	}
+	return false
 }
 
 // InScratchRoot reports whether p is a file directly in a scratchpad root.
@@ -257,7 +425,7 @@ func targets(name string, args []string, dir *string, home string) []target {
 			a := args[i]
 			switch {
 			case a == "-C" && i+1 < len(args):
-				if p, ok := expand(args[i+1], home); ok {
+				if p, ok := expandIn(args[i+1], home, d); ok {
 					d = absolute(d, p)
 				}
 				i++
@@ -452,6 +620,12 @@ func resolve(p string) string {
 	return filepath.Clean(p)
 }
 
+// isRedir reports whether w is a redirection: optional digits, then < > or &>.
+func isRedir(w string) bool {
+	w = strings.TrimLeft(w, "0123456789")
+	return strings.HasPrefix(w, ">") || strings.HasPrefix(w, "<") || strings.HasPrefix(w, "&>")
+}
+
 // isAssign reports whether w is a NAME=value prefix.
 func isAssign(w string) bool {
 	n, _, ok := strings.Cut(w, "=")
@@ -466,18 +640,158 @@ func isAssign(w string) bool {
 	return true
 }
 
-// stmt is one simple command, or the `(` or `)` of a subshell.
+// stmt is one simple command, the `(` or `)` of a subshell, or the text of a
+// command substitution (`$(...)` or backticks) found where it stands.
 type stmt struct {
 	words       []string
 	open, close bool
+	sub         string
+}
+
+// substAt reads the command substitution that starts at cmd[i], `$(` or a
+// backtick, and returns its text and the index of its last byte. One that is
+// never closed runs to the end: it is read, not skipped, so a stray quote
+// cannot hide what follows.
+func substAt(cmd string, i int) (text string, last int) {
+	if cmd[i] == '`' {
+		for j := i + 1; j < len(cmd); j++ {
+			switch cmd[j] {
+			case '\\':
+				j++
+			case '`':
+				return cmd[i+1 : j], j
+			}
+		}
+		return cmd[i+1:], len(cmd) - 1
+	}
+	depth := 1
+	for j := i + 2; j < len(cmd); j++ {
+		switch cmd[j] {
+		case '\\':
+			j++
+		case '\'':
+			if k := strings.IndexByte(cmd[j+1:], '\''); k >= 0 {
+				j += k + 1
+			} else {
+				j = len(cmd)
+			}
+		case '"':
+			for j++; j < len(cmd) && cmd[j] != '"'; j++ {
+				if cmd[j] == '\\' {
+					j++
+				}
+			}
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return cmd[i+2 : j], j
+			}
+		}
+	}
+	return cmd[min(i+2, len(cmd)):], len(cmd) - 1
+}
+
+// isSubst reports whether a command substitution starts at cmd[i].
+func isSubst(cmd string, i int) bool {
+	return cmd[i] == '`' || cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '('
+}
+
+// heredoc is one `<<DELIM` waiting for its body, which starts on the next line.
+type heredoc struct {
+	delim         string
+	dash, literal bool // <<-, and a quoted delimiter (no expansion in the body)
+}
+
+// readHeredoc reads the operator at cmd[i:] (which starts with `<<` and is not
+// `<<<`); it returns the heredoc and the index of the last byte it used.
+func readHeredoc(cmd string, i int) (heredoc, int, bool) {
+	j := i + 2
+	var h heredoc
+	if j < len(cmd) && cmd[j] == '-' {
+		h.dash = true
+		j++
+	}
+	for j < len(cmd) && (cmd[j] == ' ' || cmd[j] == '\t') {
+		j++
+	}
+	var d strings.Builder
+	for ; j < len(cmd); j++ {
+		c := cmd[j]
+		switch {
+		case c == '\'' || c == '"':
+			h.literal = true
+			k := strings.IndexByte(cmd[j+1:], c)
+			if k < 0 {
+				d.WriteString(cmd[j+1:])
+				j = len(cmd)
+			} else {
+				d.WriteString(cmd[j+1 : j+1+k])
+				j += k + 1
+			}
+		case c == '\\' && j+1 < len(cmd):
+			h.literal = true
+			j++
+			d.WriteByte(cmd[j])
+		case strings.IndexByte(" \t\n;&|()<>", c) >= 0:
+			h.delim = d.String()
+			return h, j - 1, h.delim != ""
+		default:
+			d.WriteByte(c)
+		}
+	}
+	h.delim = d.String()
+	return h, len(cmd) - 1, h.delim != ""
+}
+
+// skipBodies reads the bodies of the heredocs pending at cmd[pos:], one after
+// the other, and returns where the command goes on. The body is data, except
+// that one with an unquoted delimiter runs its command substitutions, which are
+// returned to be read.
+func skipBodies(cmd string, pos int, pending []heredoc) (next int, subs []string) {
+	for _, h := range pending {
+		for pos < len(cmd) {
+			end := strings.IndexByte(cmd[pos:], '\n')
+			line, after := cmd[pos:], len(cmd)
+			if end >= 0 {
+				line, after = cmd[pos:pos+end], pos+end+1
+			}
+			l := line
+			if h.dash {
+				l = strings.TrimLeft(l, "\t")
+			}
+			if l == h.delim {
+				pos = after
+				break
+			}
+			if !h.literal {
+				for i := 0; i < len(line); i++ {
+					switch {
+					case line[i] == '\\':
+						i++
+					case isSubst(line, i):
+						t, last := substAt(line, i)
+						subs = append(subs, t)
+						i = last
+					}
+				}
+			}
+			pos = after
+		}
+	}
+	return pos, subs
 }
 
 // statements splits cmd into commands at ; & | newline outside quotes, and each
-// command into words with the quotes removed. Heredoc bodies are not read.
+// command into words with the quotes removed. A # at the start of a word begins
+// a comment, which is skipped to the end of its line, and a heredoc body is data:
+// a quote in either does not open a string. A command substitution is returned as
+// a statement of its own, so what it runs is read too.
 func statements(cmd string) []stmt {
 	var out []stmt
 	var words []string
 	var cur strings.Builder
+	var pending []heredoc
 	has := false
 	flush := func() {
 		if has {
@@ -511,8 +825,48 @@ func statements(cmd string) []stmt {
 			for i++; i < len(cmd) && cmd[i] != '"'; i++ {
 				if cmd[i] == '\\' && i+1 < len(cmd) {
 					i++
+				} else if isSubst(cmd, i) {
+					t, last := substAt(cmd, i)
+					out = append(out, stmt{sub: t})
+					cur.WriteString(cmd[i : last+1])
+					i = last
+					continue
 				}
 				cur.WriteByte(cmd[i])
+			}
+		case isSubst(cmd, i):
+			has = true
+			t, last := substAt(cmd, i)
+			out = append(out, stmt{sub: t})
+			cur.WriteString(cmd[i : last+1])
+			i = last
+		case c == '#' && !has:
+			// a comment: to the end of the line, which is not part of it.
+			for i+1 < len(cmd) && cmd[i+1] != '\n' {
+				i++
+			}
+		case c == '<' && i+1 < len(cmd) && cmd[i+1] == '<' && !(i+2 < len(cmd) && cmd[i+2] == '<') && (i == 0 || cmd[i-1] != '<'):
+			if h, last, ok := readHeredoc(cmd, i); ok {
+				flush()
+				pending = append(pending, h)
+				i = last
+			} else {
+				has = true
+				cur.WriteByte(c)
+			}
+		case c == '&' && (i > 0 && (cmd[i-1] == '>' || cmd[i-1] == '<') || i+1 < len(cmd) && cmd[i+1] == '>'),
+			c == '|' && i > 0 && cmd[i-1] == '>':
+			// `2>&1`, `<&3`, `&>f` and `>|f` are redirections, not a separator.
+			has = true
+			cur.WriteByte(c)
+		case c == '\n' && len(pending) > 0:
+			end()
+			var subs []string
+			i, subs = skipBodies(cmd, i+1, pending)
+			i-- // the loop's own i++ lands on the first byte after the bodies.
+			pending = nil
+			for _, t := range subs {
+				out = append(out, stmt{sub: t})
 			}
 		case c == '\\' && i+1 < len(cmd) && cmd[i+1] == '\n':
 			i++ // a line continuation joins the lines.
