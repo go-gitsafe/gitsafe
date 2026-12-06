@@ -154,8 +154,8 @@ func TestEverySiteChargesTheBudget(t *testing.T) {
 	}
 	w = fresh()
 	w.script("a", "/tmp")
-	if w.b.mem != 2+TreeFactor { // the text, its tree, and the word "a" it spells
-		t.Errorf("script: charged %d bytes, want %d", w.b.mem, 2+TreeFactor)
+	if want := 2 + TreeFactor + ParseCost*len(variants); w.b.mem != want { // the text, its tree, two readings, and the word "a" it spells
+		t.Errorf("script: charged %d bytes, want %d", w.b.mem, want)
 	}
 	if w = fresh(); true {
 		w.script("a", "/tmp")
@@ -257,6 +257,60 @@ func TestWrapperWithNoCommandIsNotACrash(t *testing.T) {
 		}()
 		if got := <-done; got != "" {
 			t.Errorf("%q: %s", cmd, got)
+		}
+	}
+}
+
+// the shapes the round-8 reviews measured: each is a command a few hundred KB
+// long whose cost is in the tree and in the expansions, not in one big word.
+func growthShapes() map[string]string {
+	return map[string]string{
+		"one word of expansions":    ": " + strings.Repeat("$x", 30000),
+		"re-read builtins":          strings.Repeat("eval :;", 11000),
+		"many expansion arguments":  ": " + strings.Repeat("$x ", 25000),
+		"braced in a quoted word":   ": \"" + strings.Repeat("${x}", 17000) + "\"",
+		"pwd copies re-read":        "cd /" + strings.Repeat("a", 3000) + ";eval : " + strings.Repeat("${PWD}", 600),
+		"many git -C":               "git " + strings.Repeat("-C aaaaaaaa ", 20000) + "status",
+		"many git -C one statement": "git " + strings.Repeat("-C ../aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ", 1400) + "commit -F /x/claude-1/scratchpad/m",
+	}
+}
+
+// every shape allocates less than memCeiling in TOTAL, allowed or refused: the
+// README claims a bound on the live heap, and a total under the ceiling is what
+// keeps that claim honest. Each shape starts with a word that sends it to the
+// parser, or the pre-check would dismiss it with no allocation at all.
+func TestTotalAllocationStaysUnderTheCeiling(t *testing.T) {
+	shapes := growthShapes()
+	shapes["re-read expansion of a short command"] = "x=" + strings.Repeat("b", 600) + ";eval : " + strings.Repeat("$x ", 600)
+	for name, cmd := range shapes {
+		cmd = "eval :;" + cmd
+		before := allocated()
+		Check(cmd, "/tmp", "/h")
+		if used, ceil := allocated()-before, memCeiling(len(cmd)); used > ceil {
+			t.Errorf("%s: %d bytes in, %d allocated, over the ceiling %d", name, len(cmd), used, ceil)
+		}
+	}
+}
+
+// many relative -C operands in one statement: each is charged and the path bound
+// refuses the statement, so the allocation stays a small multiple of the input.
+func TestManyGitDirOperandsAreRefusedCheaply(t *testing.T) {
+	cmd := growthShapes()["many git -C one statement"]
+	before := allocated()
+	f := Check(cmd, "/tmp", "/h")
+	if !f.Found() {
+		t.Fatalf("a path built past the bound was not refused: %+v", f)
+	}
+	if used := allocated() - before; used > uint64(64*len(cmd)) {
+		t.Errorf("%d bytes in, %d allocated: more than 64 times the input", len(cmd), used)
+	}
+}
+
+// the sharp s and the ligatures fold to their letters on a case-folding volume.
+func TestFoldSpellsOutLigaturesAndSharpS(t *testing.T) {
+	for in, want := range map[string]string{"paß": "pass", "ﬁsh": "fish", "ﬀ": "ff", "ﬆ": "st", "BASH": "bash"} {
+		if got := fold(in); got != want {
+			t.Errorf("fold(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

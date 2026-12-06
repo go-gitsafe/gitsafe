@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -36,7 +37,11 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 	parsed := 0
 	// the parser's tree is memory too, and the tree of a script lives while the
 	// scripts nested in it are read: it is charged before it is built.
-	if b.mem += TreeFactor * len(cmd); b.mem > MaxMemory {
+	// and each reading allocates a parser (about 12 KiB measured) whatever the
+	// text: thousands of short nested scripts are charged for it.
+	// a `$` is the costliest node (a parameter expansion with its parts, 0.9 to
+	// 1.5 KiB per reading measured), so each is charged on top of the text.
+	if b.mem += TreeFactor*len(cmd) + ParseCost*len(variants) + ExpansionCost*strings.Count(cmd, "$"); b.mem > MaxMemory {
 		return refuse(cmd, "the command makes this check build more than "+strconv.Itoa(MaxMemory)+" bytes of text and syntax tree (nested scripts, $PWD copies, long words); split it", "")
 	}
 	start := *b
@@ -63,6 +68,15 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 	}
 	return Finding{}
 }
+
+// printed is a syntax printer with its buffer. A printer holds a 4 KiB writer,
+// so one per expansion was growth the budget did not see: they are reused.
+type printed struct {
+	p   *syntax.Printer
+	buf bytes.Buffer
+}
+
+var printers = sync.Pool{New: func() any { return &printed{p: syntax.NewPrinter()} }}
 
 // walker follows the commands of one parsed script in the order they run.
 type walker struct {
@@ -133,7 +147,13 @@ func (w *walker) run(f *syntax.File) Finding {
 // fold lower-cases a command name the way a volume that ignores case compares
 // it: through upper case, so the long s of "ſh" is the s of "sh" (APFS folds
 // it, strings.ToLower does not).
-func fold(name string) string { return strings.ToLower(strings.ToUpper(name)) }
+// The sharp s and the Latin ligatures U+FB00 to U+FB06 are spelled out too: the
+// volume folds them to their letters and Go's case mapping does not.
+func fold(name string) string {
+	return strings.ToLower(strings.ToUpper(ligatures.Replace(name)))
+}
+
+var ligatures = strings.NewReplacer("ß", "ss", "ẞ", "ss", "ﬀ", "ff", "ﬁ", "fi", "ﬂ", "fl", "ﬃ", "ffi", "ﬄ", "ffl", "ﬅ", "st", "ﬆ", "st")
 
 // isShell reports whether name is a shell that runs a script it is given with
 // -c, on a here-document or on a here-string.
@@ -293,7 +313,7 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		}
 		return
 	}
-	for _, t := range targets(name, args, &d, w.home) {
+	for _, t := range targets(w, name, args, &d, w.home) {
 		p, ok := expandIn(t.path, w.home, t.dir)
 		if !ok {
 			continue
@@ -588,9 +608,12 @@ func (w *walker) parts(sb *strings.Builder, ps []syntax.WordPart, dq, raw bool) 
 		case *syntax.DblQuoted:
 			w.parts(sb, x.Parts, true, raw)
 		case *syntax.ParamExp:
-			var buf bytes.Buffer
-			_ = syntax.NewPrinter().Print(&buf, x)
-			switch s := buf.String(); s {
+			pp := printers.Get().(*printed)
+			pp.buf.Reset()
+			_ = pp.p.Print(&pp.buf, x)
+			s := pp.buf.String()
+			printers.Put(pp)
+			switch s {
 			case "$HOME", "${HOME}":
 				sb.WriteString(s)
 			case "$PWD", "${PWD}":

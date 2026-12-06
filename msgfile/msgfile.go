@@ -129,9 +129,16 @@ const (
 	// repeated expansion, with one $PWD per word, reached 1 GiB from 404 bytes.
 	MaxMemory = 16 << 20
 	// TreeFactor is the bytes of syntax tree charged for each byte of a script
-	// the parser reads (measured: the tree of a run of `a;` is about 30 times its
-	// text, the parser's own nodes are not otherwise bounded).
-	TreeFactor = 40
+	// the parser reads: the worst measured allocation of a reading of short
+	// statements is about 170 bytes per script byte, garbage included.
+	TreeFactor = 170
+	// ParseCost is the bytes charged for each reading of a text, whatever its
+	// length: a parser and its buffers cost about 12 KiB before the first byte.
+	ParseCost = 12 << 10
+	// ExpansionCost is the bytes of syntax tree charged for each `$` of a script,
+	// above the TreeFactor of its text: a parameter expansion costs the parser
+	// 0.9 to 1.5 KiB for each reading, and the script is read twice.
+	ExpansionCost = 3 << 10
 )
 
 // budget is what is left of the bounds.
@@ -323,7 +330,7 @@ type target struct{ path, dir, match string }
 
 // targets lists the message files one command reads. dir is the directory the
 // shell is in; `git -C` moves it for this command only.
-func targets(name string, args []string, dir *string, home string) []target {
+func targets(w *walker, name string, args []string, dir *string, home string) []target {
 	var out []target
 	switch name {
 	case "git":
@@ -333,8 +340,12 @@ func targets(name string, args []string, dir *string, home string) []target {
 			a := args[i]
 			switch {
 			case a == "-C" && i+1 < len(args):
-				if p, ok := expandIn(args[i+1], home, d); ok {
+				// the same bound and charge as cd: each -C copies the directory
+				// built so far, so many of them are quadratic if left free.
+				if p, ok := w.dirOf("git -C", args[i+1], d); ok {
 					d = absolute(d, p)
+				} else if w.found.Found() {
+					return nil
 				}
 				i++
 			case a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace" ||

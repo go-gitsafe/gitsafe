@@ -2113,12 +2113,21 @@ volume ignores case (also for a name outside ASCII, such as the long s of `ſh`)
 `ash`, `rbash`, `mksh`, `yash`, `busybox sh` and `fish -C`/`--init-command` are
 read like the other shells. One memory budget (16 MiB, `MaxMemory`) is charged by
 every word, `$PWD` copy, `cd`/`pushd`/`env -C` directory and nested script, and
-the parser's tree is charged at 40 bytes per script byte; a command that exceeds
-it is refused ("build more than ... bytes"), so a short command cannot make the
-check allocate a gigabyte. A command over 256 KiB that may name a message file or
-a shell is refused, not parsed (bounded CPU and memory); this refuses unrelated
-commands too, such as a large `git commit -m` or a long here-document that
-mentions `sh`, which must then be split or written to a file.
+the parser's tree is charged at 170 bytes per script byte (the worst measured),
+plus 3 KiB per `$` and 12 KiB per reading of a script; a command that exceeds
+it is refused ("build more than ... bytes"). This bounds the LIVE heap (peak
+resident set at most 221 MiB in every shape measured), not the total allocated:
+the parser's garbage is collectable and a test holds the total under a stated
+multiple of the input. A command over 256 KiB that may name a message file or
+a shell is refused, not parsed (bounded CPU and memory), and so is one whose
+tree charge passes the budget (about 95 KiB of plain script); this refuses
+unrelated commands too, such as a large `git commit -m` or a long here-document
+that mentions `sh`, which must then be split or written to a file. Known and
+fail-open (a stated limit): an expansion that is empty at run time in or before
+the command NAME (`$x git commit`), an expansion glued to the command name, a
+shell outside the list (versioned names such as `bash-5.2`, `ksh93`), and fish
+options spelled as a short option in a cluster, an abbreviated long option or a
+second command option after a first one.
 `source` / `.` are NOT refused (activating a virtual environment is a normal
 command): a stated limit. The parser is built only when the command can involve a
 message file (commit or tag with `-F`/`--file`, `--body-file`, `--notes-file`, a

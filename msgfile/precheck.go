@@ -13,7 +13,9 @@ import "strings"
 // backslash or a brace expansion can build a word from pieces, so either one
 // sends the command to the parser.
 func mayInvolve(cmd string) bool {
-	if strings.ContainsAny(cmd, "\\{`") || strings.Contains(cmd, "$'") || strings.Contains(cmd, "$\"") {
+	// a `$` may expand to nothing and so join the pieces of `com$x mit`: the
+	// parser decides (a round-8 fuzz found 3,676 such cases the scan dismissed).
+	if strings.ContainsAny(cmd, "\\{`$") {
 		return true
 	}
 	// a name outside ASCII may fold to a shell on a volume that ignores case
