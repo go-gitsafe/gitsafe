@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // repro404 is the 404-byte command that made the check build a gigabyte: each
@@ -131,6 +133,28 @@ func TestRound8Shells(t *testing.T) {
 		if got := Check(cmd, "/tmp", home).Found(); got != want {
 			t.Errorf("%s: %q found=%v, the bare command found=%v", name, cmd, got, want)
 		}
+	}
+}
+
+// a $PWD copy is charged by the length of the directory BEFORE it is written,
+// and a spent budget refuses it without writing.
+func TestPwdCopyIsChargedBeforeItIsWritten(t *testing.T) {
+	f, err := syntax.NewParser().Parse(strings.NewReader(": $PWD"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	word := f.Stmts[0].Cmd.(*syntax.CallExpr).Args[1]
+	w := &walker{home: "/h", dir: "/tmp/dir", b: &budget{deadline: time.Now().Add(MaxTime)}}
+	var sb strings.Builder
+	w.parts(&sb, word.Parts, false, false)
+	if w.b.mem != len("/tmp/dir") || sb.String() != "/tmp/dir" {
+		t.Errorf("charged %d, wrote %q", w.b.mem, sb.String())
+	}
+	w = &walker{home: "/h", dir: "/tmp/dir", b: &budget{mem: MaxMemory, deadline: time.Now().Add(MaxTime)}}
+	sb.Reset()
+	w.parts(&sb, word.Parts, false, false)
+	if !w.found.Found() || sb.Len() != 0 {
+		t.Errorf("a spent budget must refuse before writing: %+v, wrote %q", w.found, sb.String())
 	}
 }
 

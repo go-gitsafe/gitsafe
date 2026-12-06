@@ -91,8 +91,8 @@ func TestHasWord(t *testing.T) {
 func TestCommandOverTheCapIsRefused(t *testing.T) {
 	_, _, _, _, home := world(t)
 	big := "bash -c 'echo " + strings.Repeat("a", MaxCommand) + "'"
-	if f := Check(big, "/", home); !f.Found() {
-		t.Error("a command over the cap that names a shell was not refused")
+	if f := Check(big, "/", home); !f.Found() || !strings.Contains(f.Why, "a command over") {
+		t.Errorf("a command over the cap that names a shell was not refused by the cap: %+v", f)
 	}
 	// a long command that cannot name a shell or a message file stays cheap and allowed.
 	if f := Check("echo "+strings.Repeat("a", MaxCommand), "/", home); f.Found() {
