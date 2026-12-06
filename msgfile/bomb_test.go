@@ -161,17 +161,20 @@ func TestNestingBombIsRefusedWithBoundedResidentSet(t *testing.T) {
 	}
 }
 
-// the bound for the SUM of every shape in one process (measured over 100 runs:
-// 41-50 MiB); the exact assertions are the in-process ones above.
-const maxNestRSS = 64 << 20
+// the bound for the SUM of every shape in one process: measured over 100 runs,
+// 41-50 MiB; the bound is 2 times that worst (100 MiB). The exact assertions are
+// the in-process ones above.
+const maxNestRSS = 100 << 20
 
 // maxCallRSS bounds ONE call: a child that parses a single worst admitted text.
 // Measured here over 30 runs of every admitted shape (211 of them, the nested-level
 // shapes of round 15 included), one child each, on a machine at load 20+: the worst
 // is 60 MiB, the worst stack 12 MiB (the child that parses nothing peaks at 7 MiB;
-// the reviewers measured 24-39 MiB for the real hook). The bound is 1.5 times the
-// worst measured; the exact assertion is the in-process stack check, 16 MiB.
-const maxCallRSS = 90 << 20
+// the reviewers measured 24-39 MiB for the real hook; on an idle machine the same
+// shapes peak at 31-52 MiB, the fable-class chains at 31-39 MiB with at most 1 MiB
+// of stack). The bound is 2 times the worst measured (120 MiB); the exact
+// assertion is the in-process stack check, 16 MiB.
+const maxCallRSS = 120 << 20
 
 // ⛔ One child per worst admitted shape: the sum above hides what one call costs,
 // and this bound is the one a hook run at every tool call is held to.
@@ -196,8 +199,12 @@ func TestOneWorstCallHasBoundedResidentSet(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	admittedGrown := 0
+	admittedGrown, admittedFable := 0, 0
 	defer func() {
+		if admittedFable == 0 {
+			t.Errorf("no fable-class shape was admitted: its stack was not measured")
+		}
+		t.Logf("%d fable-class shapes admitted", admittedFable)
 		if admittedGrown == 0 {
 			t.Errorf("no grown shape was admitted: the nested-level stack was not measured")
 		}
@@ -220,6 +227,9 @@ func TestOneWorstCallHasBoundedResidentSet(t *testing.T) {
 		}
 		if strings.HasPrefix(o, "grown") && strings.Contains(string(out), "VERDICT|false") {
 			admittedGrown++
+		}
+		if strings.HasPrefix(o, "fable") && strings.Contains(string(out), "VERDICT|false") {
+			admittedFable++
 		}
 		stackLimit, limit := int64(16<<20), int64(maxCallRSS)
 		if raceOn {

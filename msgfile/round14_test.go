@@ -2,12 +2,16 @@ package msgfile
 
 import (
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -41,67 +45,99 @@ func TestGrownNestedTextIsRefusedBySize(t *testing.T) {
 
 const shSyntax = "mvdan.cc/sh/v3/syntax"
 
-// parserUse lists what is wrong with the package in dir: any non-test file but
-// parse.go that imports the shell parser (whatever its local name, a dot or a
-// blank import too), and a parse.go that constructs a parser other than once.
-// It reads the imports and the calls with go/parser, so an alias does not hide a
-// second reader.
-func parserUse(t *testing.T, dir string) []string {
+// modImporter resolves the shell parser's package from source (so its objects are
+// the real ones) and gives every other import an empty package: the type checker
+// goes on past the errors that follow, and it still records what each identifier
+// of the shell parser's package resolves to.
+type modImporter struct {
+	real types.Importer
+	fake map[string]*types.Package
+}
+
+func (m *modImporter) Import(path string) (*types.Package, error) {
+	if path == shSyntax {
+		return m.real.Import(path)
+	}
+	if p, ok := m.fake[path]; ok {
+		return p, nil
+	}
+	p := types.NewPackage(path, filepath.Base(path))
+	p.MarkComplete()
+	m.fake[path] = p
+	return p, nil
+}
+
+var (
+	sourceOnce sync.Once
+	sourceImp  types.Importer
+)
+
+// parserUse lists what is wrong with the module under root: every identifier that
+// RESOLVES (go/types, info.Uses) to the shell parser's constructor `NewParser` or
+// its type `Parser`, in any non-test file of any package, under any import name
+// (alias, dot), as a call, a function value, a package-level var or a wrapper
+// function, is a reader. Only one is allowed: the constructor, once, in
+// msgfile/parse.go (check).
+func parserUse(t *testing.T, root string) []string {
 	t.Helper()
-	var files []string
-	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".go") {
-			files = append(files, p)
+	sourceOnce.Do(func() { sourceImp = importer.ForCompiler(token.NewFileSet(), "source", nil) })
+	byDir := map[string][]string{}
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		return err
+		if d.IsDir() {
+			if n := d.Name(); p != root && (strings.HasPrefix(n, ".") || n == "testdata") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go") {
+			byDir[filepath.Dir(p)] = append(byDir[filepath.Dir(p)], p)
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var bad []string
 	constructions := 0
-	for _, path := range files {
-		rel, _ := filepath.Rel(dir, path)
-		base := filepath.ToSlash(rel)
-		if strings.HasSuffix(base, "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
-		local := ""
-		for _, im := range f.Imports {
-			if p, _ := strconv.Unquote(im.Path.Value); p != shSyntax {
-				continue
+	for dir, paths := range byDir {
+		fset := token.NewFileSet()
+		byPkg := map[string][]*ast.File{}
+		for _, path := range paths {
+			f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if base != "msgfile/parse.go" {
-				bad = append(bad, base+" imports the shell parser; only parse.go (check) may")
-				continue
-			}
-			local = "syntax"
-			if im.Name != nil {
-				local = im.Name.Name
-			}
-			if local == "." || local == "_" {
-				bad = append(bad, base+": a "+local+" import hides the parser's use")
-			}
+			byPkg[f.Name.Name] = append(byPkg[f.Name.Name], f)
 		}
-		if local == "" {
-			continue
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			if s, ok := n.(*ast.SelectorExpr); ok && s.Sel.Name == "NewParser" {
-				if x, ok := s.X.(*ast.Ident); ok && x.Name == local {
-					constructions++ // a call or a function value alike
+		for name, files := range byPkg {
+			info := &types.Info{Uses: map[*ast.Ident]types.Object{}}
+			conf := types.Config{
+				Importer:    &modImporter{real: sourceImp, fake: map[string]*types.Package{}},
+				Error:       func(error) {},
+				FakeImportC: true,
+			}
+			conf.Check(name, fset, files, info)
+			for id, obj := range info.Uses {
+				if obj.Pkg() == nil || obj.Pkg().Path() != shSyntax || (obj.Name() != "NewParser" && obj.Name() != "Parser") {
+					continue
 				}
+				rel, _ := filepath.Rel(root, fset.Position(id.Pos()).Filename)
+				base := filepath.ToSlash(rel)
+				if base == "msgfile/parse.go" && obj.Name() == "NewParser" {
+					constructions++
+					continue
+				}
+				bad = append(bad, base+" uses the shell parser's "+obj.Name()+" ("+filepath.Base(dir)+"); only check in parse.go may construct one")
 			}
-			return true
-		})
+		}
 	}
 	if constructions != 1 {
 		bad = append(bad, "parse.go must construct the parser exactly once (in check), found "+strconv.Itoa(constructions))
 	}
+	sort.Strings(bad)
 	return bad
 }
 
@@ -134,6 +170,9 @@ func TestEveryParseGoesThroughTheChokePoint(t *testing.T) {
 		"other package":        {"cmd/x/main.go", "package main\n\nimport s \"" + shSyntax + "\"\n\nfunc main() { _ = s.NewParser() }\n"},
 		"function value":       {"other/f.go", "package other\n\nimport \"" + shSyntax + "\"\n\nvar f = syntax.NewParser\n"},
 		"function value alias": {"other/f.go", "package other\n\nimport z \"" + shSyntax + "\"\n\nvar mk = z.NewParser\n\nfunc g() { mk() }\n"},
+		"package-level var":    {"msgfile/second.go", "package msgfile\n\nimport \"" + shSyntax + "\"\n\nvar ctor = syntax.NewParser\n\nfunc g() { _ = ctor() }\n"},
+		"wrapper in a package": {"other/w.go", "package other\n\nimport s \"" + shSyntax + "\"\n\nfunc New() *s.Parser { return s.NewParser() }\n"},
+		"type literal":         {"other/t.go", "package other\n\nimport \"" + shSyntax + "\"\n\nvar p = &syntax.Parser{}\n"},
 	} {
 		d := t.TempDir()
 		put(d, "msgfile/parse.go", string(parseGo))

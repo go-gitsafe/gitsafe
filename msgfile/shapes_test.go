@@ -101,6 +101,17 @@ func callShapes() map[string]callShape {
 			}
 		}
 	}
+	// the class the round-14 fable review reported at 16.4 MiB of stack (not
+	// reproduced here: 0.8-1.4 MiB): a right-nested reserved-word prefix chain
+	// grown from a long directory at each level, the next carrier at its deepest
+	// leaf, 6 to 8 nested texts. Named explicitly so the stack assertion runs on it.
+	for _, w := range []string{"time ", "! ", "time ! "} {
+		for _, n := range []int{400, 600, 800, 1000} {
+			for _, levels := range []int{6, 7, 8} {
+				out[fmt.Sprintf("fable %q chain %d x %d", w, n, levels)] = nestedByDirectory(w, `eval "$PWD"`, n, levels)
+			}
+		}
+	}
 	return out
 }
 

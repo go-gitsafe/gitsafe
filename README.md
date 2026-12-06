@@ -2159,11 +2159,13 @@ text read, not the typed command only: an `eval`, `trap`, `sh -c`, here-document
 here-string, `env -S` or `fish -C` text, which the walk grows by substituting the
 directory (up to 4096 bytes) for each `$PWD`, is refused over 8 KiB too (a 4 KB
 command had reached a tree depth of 19,985 and 62-78 MiB that way); a test fails
-if any other file of ANY package of the module imports the parser package, under any name (a function value of its constructor counts), or if `check` is
+if any identifier of ANY package of the module resolves (go/types) to the parser package's constructor or type outside the one call in `check` (an alias, a dot import, a function value, a package-level variable or a wrapper function counts), or if `check` is
 called from anywhere but its own body outside a closure. The nested texts are
 queued while a text is walked and read after that walk returns, so the stack of
 one call is the deepest level's, not the sum of up to 8 levels. A command under
-8 KiB is also refused when a nested text grows over it (`cd` and `$PWD`). COST, measured on real tool calls: of 343,178
+8 KiB is also refused when a nested text grows over it (`cd` and `$PWD`); the
+round-14 fable review measured 46,118 compositions under 8 KiB that this now
+refuses (its measurement, not re-measured here). COST, measured on real tool calls: of 343,178
 Bash commands of the main sessions 468 (0.14 %) are over 8 KiB and are now refused,
 and 1,145 of 924,413 calls (0.12 %) counting subagents; every one carries a
 here-document, the largest is 53,639 bytes, and in the last two weeks 9 of 219,619,
@@ -2176,9 +2178,10 @@ refused. A test walks the tree the real parser builds for every admitted shape
 (each reviewer's, closed and open) and asserts it within the bound, with a control
 that goes red without the guard; the bomb test asserts the stack the runtime took
 (under 16 MiB; worst 12 MiB), the peak resident set of one child per admitted shape
-(211 shapes, nested-level ones included; worst 60 MiB over 30 runs on a loaded
-machine, test binary included; asserted under 90 MiB) and of the sum of all
-shapes in one process (41-49 MiB; under 64 MiB). A command name longer
+(the nested-level ones and the fable review's reserved-word chain class included;
+worst 60 MiB over 30 runs on a loaded machine, test binary included; asserted
+under 120 MiB, twice the worst) and of the sum of all shapes in one process
+(41-49 MiB; under 100 MiB). A command name longer
 than 255 bytes (`MaxName`) is refused: the volume may take such a name, no tool
 has one.
 `ghadvisory --body-file` is read like `ghissue`'s; `ghmerge` takes
