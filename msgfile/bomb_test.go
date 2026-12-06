@@ -96,6 +96,17 @@ func TestNestingBombIsRefusedWithBoundedResidentSet(t *testing.T) {
 				t.Errorf("the deepest admitted %q nesting is refused: %q", o, f.Why)
 			}
 		}
+		// the grown class (reviewers' round 13): a 4 KB command whose nested text
+		// is the long directory repeated; each must be refused by size.
+		dir := "/" + strings.Repeat("d", 4000)
+		for _, c := range []string{
+			`eval "$PWD$PWD$PWD"`, `eval "$PWD&&$PWD&&$PWD"`, `eval "$PWD;$PWD;$PWD"`,
+			`sh -c "$PWD$PWD$PWD"`, "sh <<EOF\n$PWD$PWD$PWD\nEOF", `trap "$PWD$PWD$PWD" EXIT`,
+		} {
+			if f := Check(c, dir, "/h"); !f.Found() || !strings.Contains(f.Why, "bytes that may name") {
+				t.Errorf("grown %q: want the size refusal, got found=%v why=%q", c, f.Found(), f.Why)
+			}
+		}
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
 		fmt.Printf("NEST|admitted=%d|refused=%d|stacksys=%d\n", admitted, refused, m.StackSys)
@@ -150,10 +161,76 @@ func TestNestingBombIsRefusedWithBoundedResidentSet(t *testing.T) {
 	}
 }
 
-// the bound: the test binary itself (about 40 MiB) and the worst input admitted.
-// Measured over 100 runs: 42-50 MiB, so the bound is twice the worst; the exact
-// assertions are the in-process ones above.
-const maxNestRSS = 100 << 20
+// the bound for the SUM of every shape in one process (measured over 100 runs:
+// 41-50 MiB); the exact assertions are the in-process ones above.
+const maxNestRSS = 64 << 20
+
+// maxCallRSS bounds ONE call: a child that parses a single worst admitted text.
+// Measured here over 100 runs of every admitted shape, one child each: the worst
+// is 51 MiB (the child that parses nothing peaks at 7 MiB; the reviewers measured
+// 24-29 MiB for the real hook, which is not a test binary on a loaded machine).
+// The bound sits under the 64-77 MiB the grown texts reached before this round; the
+// exact assertion is the in-process stack check.
+const maxCallRSS = 64 << 20
+
+// ⛔ One child per worst admitted shape: the sum above hides what one call costs,
+// and this bound is the one a hook run at every tool call is held to.
+func TestOneWorstCallHasBoundedResidentSet(t *testing.T) {
+	// every recursion shape the cap admits, one child each
+	var shapes []string
+	for name, c := range recursionShapes() {
+		if len(c) <= MaxCommand {
+			shapes = append(shapes, name)
+		}
+	}
+	if o := os.Getenv("GITSAFE_CALL_CHILD"); o != "" {
+		Check(recursionShapes()[o], "/tmp", "/h")
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		fmt.Printf("CALL|stacksys=%d\n", m.StackSys)
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skip(err)
+	}
+	for _, o := range shapes {
+		cmd := exec.Command(exe, "-test.run", "^TestOneWorstCallHasBoundedResidentSet$", "-test.count=1")
+		cmd.Env = append(os.Environ(), "GITSAFE_CALL_CHILD="+o, "GOMEMLIMIT=256MiB")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%q: the child failed: %v\n%.2000s", o, err, out)
+		}
+		var stack int64
+		for _, l := range strings.Split(string(out), "\n") {
+			if strings.HasPrefix(l, "CALL|") {
+				if _, err := fmt.Sscanf(l, "CALL|stacksys=%d", &stack); err != nil {
+					t.Fatalf("unreadable child line %q: %v", l, err)
+				}
+			}
+		}
+		stackLimit, limit := int64(16<<20), int64(maxCallRSS)
+		if raceOn {
+			stackLimit *= 4
+			limit *= 4
+		}
+		if stack > stackLimit {
+			t.Errorf("%q: stacks %d MiB, over %d MiB", o, stack>>20, stackLimit>>20)
+		}
+		ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage)
+		if !ok {
+			t.Skip("no rusage")
+		}
+		peak := int64(ru.Maxrss)
+		if runtime.GOOS == "linux" {
+			peak <<= 10
+		}
+		t.Logf("%q: stacks %d MiB, peak resident set %d MiB", o, stack>>20, peak>>20)
+		if peak > limit {
+			t.Errorf("%q: peak resident set %d MiB, over %d MiB", o, peak>>20, limit>>20)
+		}
+	}
+}
 
 // a refused directory of git -C ends the call, as env -C does: the command it
 // wraps is not read after the refusal.

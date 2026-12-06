@@ -2153,13 +2153,27 @@ nested construct), and no lexical count of the depth is a root bound: quoted,
 escaped or commented closers, `${a:-)}` and operator chains (`a|a|a...`) each
 got round one. The ROOT bound is the size of the text: a level of the tree
 costs at least a byte or two, so a command over 8 KiB (`MaxCommand`) that may
-name a message file or a shell is refused (put long text in a file), and a text
+name a message file or a shell is refused (put long text in a file). The cap is
+applied in `check`, the one function that builds a parser, so it holds for EVERY
+text read, not the typed command only: an `eval`, `trap`, `sh -c`, here-document,
+here-string, `env -S` or `fish -C` text, which the walk grows by substituting the
+directory (up to 4096 bytes) for each `$PWD`, is refused over 8 KiB too (a 4 KB
+command had reached a tree depth of 19,985 and 62-78 MiB that way); a test fails
+if any other file builds a parser. COST, measured on real tool calls: of 343,178
+Bash commands of the main sessions 468 (0.14 %) are over 8 KiB and are now refused,
+and 1,145 of 924,413 calls (0.12 %) counting subagents; every one carries a
+here-document, the largest is 53,639 bytes, and in the last two weeks 9 of 219,619,
+since files are written with an editing tool. Exempting the literal quoted
+here-document body from the cap was considered and NOT done: the body of
+`sh <<'EOF'` is the shell's program, and padding a command is the bypass the cap
+exists to close, so the refusal is kept and the message says what to do. A text
 with more than 512 openers `( [ {` in all (`MaxNest`, never decremented) is
 refused. A test walks the tree the real parser builds for every admitted shape
 (each reviewer's, closed and open) and asserts it within the bound, with a control
 that goes red without the guard; the bomb test asserts the stack the runtime took
-(under 16 MiB) and the child's peak resident set (42-50 MiB over 100 runs, the
-test binary itself being about 40; asserted under 100 MiB). A command name longer
+(under 16 MiB), the peak resident set of one child per admitted shape (worst 51 MiB
+over 100 runs, test binary included; asserted under 64 MiB) and of the sum of all
+shapes in one process (41-49 MiB; under 64 MiB). A command name longer
 than 255 bytes (`MaxName`) is refused: the volume may take such a name, no tool
 has one.
 `ghadvisory --body-file` is read like `ghissue`'s; `ghmerge` takes

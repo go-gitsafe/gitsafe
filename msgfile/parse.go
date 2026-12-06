@@ -23,9 +23,6 @@ func Check(cmd, cwd, home string) Finding {
 	if !mayInvolve(cmd) {
 		return Finding{} // cannot name a message file: the parser is not even built
 	}
-	if len(cmd) > MaxCommand {
-		return refuse("", "a command over "+strconv.Itoa(MaxCommand)+" bytes that may name a message file or run a shell is not read here; split it or put the long text in a file", "")
-	}
 	b := &budget{deadline: time.Now().Add(MaxTime), seen: map[seenKey]struct{}{}}
 	return check(cmd, cwd, home, b, 0)
 }
@@ -33,6 +30,13 @@ func Check(cmd, cwd, home string) Finding {
 // check is Check with its bounds; depth is how deep a nested command is.
 func check(cmd, cwd, home string, b *budget, depth int) Finding {
 	parsed := 0
+	// ⛔ THE choke point: every text the parser reads (the command, and each eval,
+	// trap, `sh -c`, here-document, here-string, `env -S`, `fish -C` text, which the
+	// walk builds and may GROW by substituting a directory of up to MaxPath bytes)
+	// passes here, so the size cap holds per text, not only for the outer command.
+	if len(cmd) > MaxCommand {
+		return refuse("", "a command over "+strconv.Itoa(MaxCommand)+" bytes that may name a message file or run a shell (this counts each nested text, grown by $PWD, too) is not read here; split it or put the long text in a file", "")
+	}
 	// ⛔ The parser recurses one level per opener, and its goroutine stack is outside
 	// every budget: 8 KiB of `(` cost 104 MiB resident. The depth is counted on the
 	// text, before the parser sees it, and a deeper text is refused.
@@ -46,9 +50,8 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 	// a `$` is the costliest node (a parameter expansion with its parts, 0.9 to
 	// 1.5 KiB per reading measured), so each is charged on top of the text.
 	// a `$` inside single quotes is text, not an expansion, and is not charged.
-	// Since MaxCommand bounds every text to 8 KiB (and quoting makes a nested text
-	// longer than its payload, so the nesting cannot hold more), this refusal is a
-	// second line behind the size cap and no input reaches it: defence in depth.
+	// MaxCommand bounds every text read here, so one text costs at most that; this
+	// refusal bounds the SUM over the nested texts of one command.
 	if b.mem += TreeFactor*len(cmd) + ParseCost*len(variants) + ExpansionCost*expansions(cmd); b.mem > MaxMemory {
 		return refuse(cmd, "the command makes this check build more than "+strconv.Itoa(MaxMemory)+" bytes of text and syntax tree (nested scripts, $PWD copies, long words); split it", "")
 	}
