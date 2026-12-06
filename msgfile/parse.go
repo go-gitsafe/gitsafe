@@ -49,7 +49,7 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 		parsed++
 		// each reading spends from the same start: they are one command.
 		vb := start
-		w := &walker{home: home, b: &vb, depth: depth, dir: cwd}
+		w := &walker{home: home, b: &vb, depth: depth, dir: cwd} //budgetgate:ok vb copies the one budget and the readings fold back by max: a fixed few variants
 		if fd := w.run(f); fd.Found() {
 			return fd
 		}
