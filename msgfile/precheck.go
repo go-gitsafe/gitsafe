@@ -2,6 +2,23 @@ package msgfile
 
 import "strings"
 
+// nestingDepth is the deepest running count of openers ( [ { not yet closed by ) ] }
+// in cmd, quotes not read: a quoted opener counts, which only refuses more. One
+// linear pass with no allocation; the count never goes below zero.
+func nestingDepth(cmd string) int {
+	depth, deepest := 0, 0
+	for i := 0; i < len(cmd); i++ {
+		switch cmd[i] {
+		case '(', '[', '{':
+			depth++
+			deepest = max(deepest, depth)
+		case ')', ']', '}':
+			depth = max(depth-1, 0)
+		}
+	}
+	return deepest
+}
+
 // mayInvolve is the cheap test that keeps the parser out of most Bash calls:
 // building and running it costs allocations the hook would pay on every
 // command. It answers false only when the text cannot name a message file for

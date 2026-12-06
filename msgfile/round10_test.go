@@ -41,7 +41,10 @@ func adversarial() map[string]string {
 		"long directory, short evals":        longDir + strings.Repeat("eval 'a'; ", 15000),
 		"long directory, short evals, nl":    longDir + strings.Repeat("eval 'a'\n", 17000),
 		"long directory, here-string shells": longDir + strings.Repeat("sh <<< a; ", 15000),
-		"long directory, repeated eval text": longDir + "eval " + quote1(strings.Repeat("eval 'a'; ", 300)),
+		// round 12: a command NAME that expands to the long directory was folded, uncharged
+		"long directory as the command name":   longDir + strings.Repeat("$PWD;\n", 2000),
+		"long non-ASCII directory as the name": "cd /" + strings.Repeat("ȿ", 1900) + "; " + strings.Repeat("$PWD;\n", 3000),
+		"long directory, repeated eval text":   longDir + "eval " + quote1(strings.Repeat("eval 'a'; ", 300)),
 	}
 }
 

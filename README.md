@@ -2148,10 +2148,14 @@ after a first one are not read: fish is not installed on these machines (inferre
 not measured). A `cd` made inside `eval` text is applied to that text only, not to
 the statements after it (a real shell keeps it): the nested reading cannot hand its
 directory back without reading the text twice, and it needs a deliberate spelling.
-The parser's own stack is not in `MaxMemory`: text made of one opening grouping
-character repeated to the 155 KiB threshold is refused as unreadable, but its
-recursion grew the goroutine stack to 33 MiB and the resident set to 112 MiB
-(measured by the reviewer), so `MaxMemory` bounds the heap, not the process.
+The parser's own stack is not in `MaxMemory` (the parser recurses one level per
+opener), so the nesting of `(`, `[` and `{` is counted on the text BEFORE it is
+parsed and a text nested more than 128 deep (`MaxNest`) is refused, closed or
+not. Without that cap 8 KiB of `(` reached 104 MiB resident and the worst input
+155 MiB (64 MiB of goroutine stack); with it the worst input measured (128
+levels after 140 KB of flat statements) peaks at 47 MiB resident, and a test reads
+the child's peak from its rusage and asserts under 64 MiB. A command name longer
+than 255 bytes (`MaxName`) is not case-folded: no tool has one.
 `ghadvisory --body-file` is read like `ghissue`'s; `ghmerge` takes
 no file.
 `source` / `.` are NOT refused (activating a virtual environment is a normal

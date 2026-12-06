@@ -33,6 +33,12 @@ func Check(cmd, cwd, home string) Finding {
 // check is Check with its bounds; depth is how deep a nested command is.
 func check(cmd, cwd, home string, b *budget, depth int) Finding {
 	parsed := 0
+	// ⛔ The parser recurses one level per opener, and its goroutine stack is outside
+	// every budget: 8 KiB of `(` cost 104 MiB resident. The depth is counted on the
+	// text, before the parser sees it, and a deeper text is refused.
+	if nestingDepth(cmd) > MaxNest {
+		return refuse(cmd, "groupings nested more than "+strconv.Itoa(MaxNest)+" deep are not read here; flatten it", "")
+	}
 	// the parser's tree is memory too, and the tree of a script lives while the
 	// scripts nested in it are read: it is charged before it is built.
 	// and each reading allocates a parser (about 12 KiB measured) whatever the
@@ -163,6 +169,11 @@ func (w *walker) run(f *syntax.File) Finding {
 // The sharp s and the Latin ligatures U+FB00 to U+FB06 are spelled out too: the
 // volume folds them to their letters and Go's case mapping does not.
 func fold(name string) string {
+	// ⛔ no file system has a name longer than MaxName bytes, so no tool and no shell
+	// has one; folding it allocated several copies the budget never charged.
+	if len(name) > MaxName {
+		return name
+	}
 	return strings.ToLower(strings.ToUpper(ligatures.Replace(name)))
 }
 

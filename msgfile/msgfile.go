@@ -135,6 +135,14 @@ const (
 	TreeFactor = 420
 	// MaxSeen is how many nested texts a Check remembers as read clean.
 	MaxSeen = 1024
+
+	// MaxNest is how deep openers ( [ { may nest in a text the parser reads: the
+	// parser's stack grows with it and is outside MaxMemory. At 128 levels the
+	// worst shape measured under 20 MiB resident; real commands use under ten.
+	MaxNest = 128
+
+	// MaxName is the longest file name (NAME_MAX), so the longest tool name.
+	MaxName = 255
 	// ParseCost is the bytes charged for each reading of a text, whatever its
 	// length: a parser and its buffers cost about 12 KiB before the first byte.
 	ParseCost = 12 << 10
