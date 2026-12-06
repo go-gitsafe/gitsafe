@@ -79,6 +79,59 @@ func recursionShapes() map[string]string {
 	return out
 }
 
+// callShape is one call to Check: a text and the directory it is checked in.
+type callShape struct{ cmd, dir string }
+
+// callShapes are recursionShapes in a short directory, plus the shapes whose
+// nested texts are GROWN from a long directory at every level (round 15): the
+// directory is a prefix chain (a right-nested tree one level per word) ending in
+// the next carrier, so each of up to MaxDepth nested texts is a deep tree. The
+// walks must not stack: nested texts are read after the outer walk returns.
+func callShapes() map[string]callShape {
+	out := map[string]callShape{}
+	for name, c := range recursionShapes() {
+		out[name] = callShape{c, "/tmp"}
+	}
+	for _, w := range []string{"time ", "! ", "a&&", "a|"} {
+		for _, carrier := range []string{`eval "$PWD"`, `sh -c "$PWD"`, `bash -c "$PWD"`} {
+			for _, n := range []int{100, 300, 500, 800, 1000} {
+				for _, levels := range []int{1, 4, 8} {
+					out[fmt.Sprintf("grown %q chain %d x %d %s", w, n, levels, carrier)] = nestedByDirectory(w, carrier, n, levels)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// dq is s as one double-quoted word.
+func dq(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", "$", `\$`).Replace(s) + `"`
+}
+
+// nestedByDirectory is a text of `levels` nested texts, each a prefix chain of
+// about n bytes (a right-nested tree, one level per word) that changes the directory
+// to the next level's text and runs it: cd "<next>"; eval "$PWD".
+func nestedByDirectory(word, carrier string, n, levels int) callShape {
+	chain := strings.Repeat(word, max(n/len(word), 1))
+	// the carrier must sit at the DEEPEST leaf of its text: after a prefix chain
+	// (time time ... carrier), or first of a left-nested operator chain
+	// (carrier && a && a ...), so each level's walk is at full depth when the
+	// next text is read.
+	step := func(next string) string {
+		if strings.HasSuffix(word, " ") {
+			return "cd " + dq(next) + "; " + chain + carrier
+		}
+		op := strings.TrimPrefix(word, "a")
+		return "cd " + dq(next) + " && " + carrier + strings.Repeat(" "+op+" a", max(n/len(word), 1))
+	}
+	text := "a" // the innermost text
+	for i := 1; i < levels; i++ {
+		text = step(text)
+	}
+	return callShape{step(text), "/"}
+}
+
 // astDepth is the depth of the tree the parser built: what its recursion, and the
 // walk's, paid a stack for.
 func astDepth(f *syntax.File) int {

@@ -181,6 +181,11 @@ func TestEverySiteChargesTheBudget(t *testing.T) {
 	}
 	w = fresh()
 	w.script("a", "/tmp")
+	for _, n := range w.pending { // the queue is read after the ancestor's walk
+		if f := check(n.text, n.dir, w.home, w.b, n.depth); f.Found() {
+			w.found = f
+		}
+	}
 	if want := 1 + len(variants) + TreeFactor + ParseCost*len(variants); w.b.mem != want { // the text, its tree, two readings, and the word "a" each reading spells
 		t.Errorf("script: charged %d bytes, want %d", w.b.mem, want)
 	}

@@ -166,25 +166,27 @@ func TestNestingBombIsRefusedWithBoundedResidentSet(t *testing.T) {
 const maxNestRSS = 64 << 20
 
 // maxCallRSS bounds ONE call: a child that parses a single worst admitted text.
-// Measured here over 100 runs of every admitted shape, one child each: the worst
-// is 51 MiB (the child that parses nothing peaks at 7 MiB; the reviewers measured
-// 24-29 MiB for the real hook, which is not a test binary on a loaded machine).
-// The bound sits under the 64-77 MiB the grown texts reached before this round; the
-// exact assertion is the in-process stack check.
-const maxCallRSS = 64 << 20
+// Measured here over 30 runs of every admitted shape (211 of them, the nested-level
+// shapes of round 15 included), one child each, on a machine at load 20+: the worst
+// is 60 MiB, the worst stack 12 MiB (the child that parses nothing peaks at 7 MiB;
+// the reviewers measured 24-39 MiB for the real hook). The bound is 1.5 times the
+// worst measured; the exact assertion is the in-process stack check, 16 MiB.
+const maxCallRSS = 90 << 20
 
 // ⛔ One child per worst admitted shape: the sum above hides what one call costs,
 // and this bound is the one a hook run at every tool call is held to.
 func TestOneWorstCallHasBoundedResidentSet(t *testing.T) {
 	// every recursion shape the cap admits, one child each
 	var shapes []string
-	for name, c := range recursionShapes() {
-		if len(c) <= MaxCommand {
+	for name, c := range callShapes() {
+		if len(c.cmd) <= MaxCommand {
 			shapes = append(shapes, name)
 		}
 	}
 	if o := os.Getenv("GITSAFE_CALL_CHILD"); o != "" {
-		Check(recursionShapes()[o], "/tmp", "/h")
+		c := callShapes()[o]
+		f := Check(c.cmd, c.dir, "/h")
+		fmt.Printf("VERDICT|%v\n", f.Found())
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
 		fmt.Printf("CALL|stacksys=%d\n", m.StackSys)
@@ -194,6 +196,13 @@ func TestOneWorstCallHasBoundedResidentSet(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
+	admittedGrown := 0
+	defer func() {
+		if admittedGrown == 0 {
+			t.Errorf("no grown shape was admitted: the nested-level stack was not measured")
+		}
+		t.Logf("%d grown shapes admitted", admittedGrown)
+	}()
 	for _, o := range shapes {
 		cmd := exec.Command(exe, "-test.run", "^TestOneWorstCallHasBoundedResidentSet$", "-test.count=1")
 		cmd.Env = append(os.Environ(), "GITSAFE_CALL_CHILD="+o, "GOMEMLIMIT=256MiB")
@@ -208,6 +217,9 @@ func TestOneWorstCallHasBoundedResidentSet(t *testing.T) {
 					t.Fatalf("unreadable child line %q: %v", l, err)
 				}
 			}
+		}
+		if strings.HasPrefix(o, "grown") && strings.Contains(string(out), "VERDICT|false") {
+			admittedGrown++
 		}
 		stackLimit, limit := int64(16<<20), int64(maxCallRSS)
 		if raceOn {

@@ -69,7 +69,12 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 		vb := start
 		vb.mem = most.mem
 		w := &walker{home: home, b: &vb, depth: depth, dir: cwd} //budgetgate:ok vb copies the one budget and the readings fold back: a fixed few variants
-		if fd := w.run(f); fd.Found() {
+		fd := w.run(f)
+		for i := 0; !fd.Found() && i < len(w.pending); i++ {
+			n := w.pending[i]
+			fd = check(n.text, n.dir, home, &vb, n.depth)
+		}
+		if fd.Found() {
 			return fd
 		}
 		most.resolves = max(most.resolves, vb.resolves)
@@ -113,6 +118,16 @@ type walker struct {
 	pushed []string // the directories pushd left, for popd
 	stack  []scope
 	found  Finding
+	// pending holds the nested texts the walk met: they are read AFTER this
+	// text's Walk returned (see check), so the parser stacks of the nesting levels
+	// never add up: one level's recursion is over when the next one's begins.
+	pending []nested
+}
+
+// nested is a text to read, in the directory and at the depth it runs at.
+type nested struct {
+	text, dir string
+	depth     int
 }
 
 // scope is what Walk's closing call must undo: a subshell, `$( )` or `<( )`
@@ -230,10 +245,10 @@ func (w *walker) script(text, dir string) {
 	if _, ok := w.b.seen[key]; ok {
 		return
 	}
-	if f := check(text, dir, w.home, w.b, w.depth+w.nest+1); f.Found() {
-		w.found = f
-		return
-	}
+	// queued, not read here: this runs inside the ancestor's Walk, whose parser
+	// stack is still held. A refusal found later refuses the whole command, so the
+	// text is recorded as seen now.
+	w.pending = append(w.pending, nested{text, dir, w.depth + w.nest + 1})
 	if w.b.seen != nil && len(w.b.seen) < MaxSeen {
 		w.b.seen[key] = struct{}{}
 	}
