@@ -14,6 +14,7 @@
 //	git commit -F <file>   -Ffile   --file <file>   --file=<file>
 //	git tag    -F <file>   (same spellings)
 //	ghissue | ghpr            ... --body-file <file>    --body-file=<file>
+//	ghadvisory                ... --body-file <file>    --body-file=<file>
 //	ghrel   | ghrelease       ... --notes-file <file>   --notes-file=<file>
 //
 // (also with one dash, as the fleet shims accept; and the abbreviations of
@@ -127,11 +128,13 @@ const (
 	// each copy of $PWD) is charged to it, and a command that would build more is
 	// refused. ⛔ Bounding the named copy was not enough: a cd to a path built by
 	// repeated expansion, with one $PWD per word, reached 1 GiB from 404 bytes.
-	MaxMemory = 16 << 20
+	MaxMemory = 64 << 20
 	// TreeFactor is the bytes of syntax tree charged for each byte of a script
 	// the parser reads: the worst measured allocation of a reading of short
-	// statements is about 170 bytes per script byte, garbage included.
-	TreeFactor = 170
+	// statements (`a;`) is about 405 bytes per script byte, garbage included.
+	TreeFactor = 420
+	// MaxSeen is how many nested texts a Check remembers as read clean.
+	MaxSeen = 1024
 	// ParseCost is the bytes charged for each reading of a text, whatever its
 	// length: a parser and its buffers cost about 12 KiB before the first byte.
 	ParseCost = 12 << 10
@@ -146,6 +149,7 @@ type budget struct {
 	resolves, bytes int
 	mem             int // bytes charged to MaxMemory, on the heaviest reading
 	deadline        time.Time
+	seen            map[string]struct{} // nested texts already read clean (depth, dir, text)
 }
 
 // resolveFn resolves a path; a test replaces it with one that never returns.
@@ -401,7 +405,7 @@ func targets(w *walker, name string, args []string, dir *string, home string) []
 				}
 			}
 		}
-	case "ghissue", "ghpr", "ghrel", "ghrelease":
+	case "ghissue", "ghpr", "ghrel", "ghrelease", "ghadvisory":
 		// ⛔ Each tool's own flag: ghrel and ghrelease take --notes-file and have
 		// no --body-file (their --help). The fleet shims also accept one dash.
 		flag := "body-file"

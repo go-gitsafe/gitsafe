@@ -24,11 +24,12 @@ func allocated() uint64 {
 	return m.TotalAlloc
 }
 
-// memCeiling is what one Check may allocate for a command of n bytes: the
-// parser's tree (a few times the text, three readings of it), the bound of the
-// one budget, and a constant. Anything above is an allocation the budget does
+// memCeiling is what one Check may allocate for a command of n bytes: twice the
+// bound of the one budget (the worst measured is 0.93 of it, `a;` x 75000: every
+// charge is at least what the parser allocates, garbage included), 64 bytes per
+// input byte and a constant. Anything above is an allocation the budget does
 // not charge.
-func memCeiling(n int) uint64 { return uint64(64*n) + 6*MaxMemory + 8<<20 }
+func memCeiling(n int) uint64 { return uint64(64*n) + 2*MaxMemory + 8<<20 }
 
 // the path bound stops the doubling of the directory first; with a directory
 // just under it, the copies of $PWD in one word are what only the budget stops.
@@ -178,7 +179,7 @@ func TestEverySiteChargesTheBudget(t *testing.T) {
 	}
 	w = fresh()
 	w.script("a", "/tmp")
-	if want := 2 + TreeFactor + ParseCost*len(variants); w.b.mem != want { // the text, its tree, two readings, and the word "a" it spells
+	if want := 1 + len(variants) + TreeFactor + ParseCost*len(variants); w.b.mem != want { // the text, its tree, two readings, and the word "a" each reading spells
 		t.Errorf("script: charged %d bytes, want %d", w.b.mem, want)
 	}
 	if w = fresh(); true {

@@ -22,8 +22,8 @@ func TestPrecheckIsLinear(t *testing.T) {
 		if el := time.Since(start); el > time.Second {
 			t.Errorf("%q x N: %v for %d bytes, want under 1s", shape, el, len(in))
 		}
-		// at most two steps back per occurrence of the two-letter needle.
-		if limit := 2 * (len(in)/len(shape) + 1) * strings.Count(shape, "sh"); steps > limit {
+		// at most three steps back per occurrence of the two-letter needle.
+		if limit := 3 * (len(in)/len(shape) + 1) * strings.Count(shape, "sh"); steps > limit {
 			t.Errorf("%q x N: %d steps for %d bytes, want at most %d", shape, steps, len(in), limit)
 		}
 	}

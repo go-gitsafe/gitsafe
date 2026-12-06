@@ -1,11 +1,9 @@
 package msgfile
 
 import (
-	"bytes"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -28,7 +26,7 @@ func Check(cmd, cwd, home string) Finding {
 	if len(cmd) > MaxCommand {
 		return refuse("", "a command over "+strconv.Itoa(MaxCommand)+" bytes that may name a message file or run a shell is not read here; split it or put the long text in a file", "")
 	}
-	b := &budget{deadline: time.Now().Add(MaxTime)}
+	b := &budget{deadline: time.Now().Add(MaxTime), seen: map[string]struct{}{}}
 	return check(cmd, cwd, home, b, 0)
 }
 
@@ -41,7 +39,8 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 	// text: thousands of short nested scripts are charged for it.
 	// a `$` is the costliest node (a parameter expansion with its parts, 0.9 to
 	// 1.5 KiB per reading measured), so each is charged on top of the text.
-	if b.mem += TreeFactor*len(cmd) + ParseCost*len(variants) + ExpansionCost*strings.Count(cmd, "$"); b.mem > MaxMemory {
+	// a `$` inside single quotes is text, not an expansion, and is not charged.
+	if b.mem += TreeFactor*len(cmd) + ParseCost*len(variants) + ExpansionCost*expansions(cmd); b.mem > MaxMemory {
 		return refuse(cmd, "the command makes this check build more than "+strconv.Itoa(MaxMemory)+" bytes of text and syntax tree (nested scripts, $PWD copies, long words); split it", "")
 	}
 	start := *b
@@ -52,15 +51,18 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 			continue
 		}
 		parsed++
-		// each reading spends from the same start: they are one command.
+		// the readings are one command, so the files they resolve are counted once
+		// (the larger), but the memory each builds is CUMULATIVE: each variant's walk
+		// used to restart from the same start, so work doubled per nested level.
 		vb := start
-		w := &walker{home: home, b: &vb, depth: depth, dir: cwd} //budgetgate:ok vb copies the one budget and the readings fold back by max: a fixed few variants
+		vb.mem = most.mem
+		w := &walker{home: home, b: &vb, depth: depth, dir: cwd} //budgetgate:ok vb copies the one budget and the readings fold back: a fixed few variants
 		if fd := w.run(f); fd.Found() {
 			return fd
 		}
 		most.resolves = max(most.resolves, vb.resolves)
 		most.bytes = max(most.bytes, vb.bytes)
-		most.mem = max(most.mem, vb.mem)
+		most.mem = vb.mem
 	}
 	b.resolves, b.bytes, b.mem = most.resolves, most.bytes, most.mem
 	if parsed == 0 {
@@ -69,14 +71,25 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 	return Finding{}
 }
 
-// printed is a syntax printer with its buffer. A printer holds a 4 KiB writer,
-// so one per expansion was growth the budget did not see: they are reused.
-type printed struct {
-	p   *syntax.Printer
-	buf bytes.Buffer
+// plainParam spells x when it is exactly $HOME, ${HOME}, $PWD or ${PWD} and is
+// "" for any other expansion: it reads the node, so its cost does not depend on
+// how deeply the expansion nests.
+func plainParam(x *syntax.ParamExp) string {
+	if x.Param == nil || x.Flags != nil || x.Excl || x.Length || x.Width || x.IsSet ||
+		x.Split != syntax.OptUnset || x.GlobSubst != syntax.OptUnset || x.RcExpand != syntax.OptUnset ||
+		x.NestedParam != nil || x.Index != nil || len(x.Subscripts) != 0 || len(x.Modifiers) != 0 ||
+		x.Slice != nil || x.Repl != nil || x.Names != 0 || x.Exp != nil {
+		return ""
+	}
+	switch x.Param.Value {
+	case "HOME", "PWD":
+		if x.Short {
+			return "$" + x.Param.Value
+		}
+		return "${" + x.Param.Value + "}"
+	}
+	return ""
 }
-
-var printers = sync.Pool{New: func() any { return &printed{p: syntax.NewPrinter()} }}
 
 // walker follows the commands of one parsed script in the order they run.
 type walker struct {
@@ -175,9 +188,45 @@ func (w *walker) script(text, dir string) {
 		w.found = refuse(text, "commands nested more than "+strconv.Itoa(MaxDepth)+" deep are not read here; flatten it", "")
 		return
 	}
+	// a nested text read clean once, in the same directory and at the same depth,
+	// reads clean again: the second dialect (and a repeated text) do not re-read it.
+	// ⛔ Without this each level was read once per dialect of the level above: 2^depth.
+	key := strconv.Itoa(w.depth+w.nest) + "\x00" + dir + "\x00" + text
+	if _, ok := w.b.seen[key]; ok {
+		return
+	}
 	if f := check(text, dir, w.home, w.b, w.depth+w.nest+1); f.Found() {
 		w.found = f
+		return
 	}
+	if w.b.seen != nil && len(w.b.seen) < MaxSeen {
+		w.b.seen[key] = struct{}{}
+	}
+}
+
+// expansions counts the `$` of cmd that can be an expansion: those outside a
+// single-quoted span (a quote that never closes is the parser's error, not ours).
+func expansions(cmd string) int {
+	n := 0
+	dq := false
+	for i := 0; i < len(cmd); i++ {
+		switch cmd[i] {
+		case '\\':
+			i++
+		case '"':
+			dq = !dq
+		case '$':
+			n++
+		case '\'':
+			if dq {
+				continue
+			}
+			if j := strings.IndexByte(cmd[i+1:], '\''); j >= 0 {
+				i += j + 1
+			}
+		}
+	}
+	return n
 }
 
 // call checks one simple command.
@@ -608,11 +657,9 @@ func (w *walker) parts(sb *strings.Builder, ps []syntax.WordPart, dq, raw bool) 
 		case *syntax.DblQuoted:
 			w.parts(sb, x.Parts, true, raw)
 		case *syntax.ParamExp:
-			pp := printers.Get().(*printed)
-			pp.buf.Reset()
-			_ = pp.p.Print(&pp.buf, x)
-			s := pp.buf.String()
-			printers.Put(pp)
+			// the node is read, never printed: printing a nested expansion costs
+			// the square of its depth.
+			s := plainParam(x)
 			switch s {
 			case "$HOME", "${HOME}":
 				sb.WriteString(s)

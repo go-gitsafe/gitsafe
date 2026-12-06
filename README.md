@@ -2111,27 +2111,47 @@ long option with a value) makes it read every operand as text, so the `-c` strin
 is not missed; command names are folded to lower case, since the default macOS
 volume ignores case (also for a name outside ASCII, such as the long s of `ſh`).
 `ash`, `rbash`, `mksh`, `yash`, `busybox sh` and `fish -C`/`--init-command` are
-read like the other shells. One memory budget (16 MiB, `MaxMemory`) is charged by
+read like the other shells. One memory budget (64 MiB, `MaxMemory`) is charged by
 every word, `$PWD` copy, `cd`/`pushd`/`env -C` directory and nested script, and
-the parser's tree is charged at 170 bytes per script byte (the worst measured),
-plus 3 KiB per `$` and 12 KiB per reading of a script; a command that exceeds
-it is refused ("build more than ... bytes"). This bounds the LIVE heap (peak
-resident set at most 221 MiB in every shape measured), not the total allocated:
-the parser's garbage is collectable and a test holds the total under a stated
-multiple of the input. A command over 256 KiB that may name a message file or
-a shell is refused, not parsed (bounded CPU and memory), and so is one whose
-tree charge passes the budget (about 95 KiB of plain script); this refuses
-unrelated commands too, such as a large `git commit -m` or a long here-document
-that mentions `sh`, which must then be split or written to a file. Known and
-fail-open (a stated limit): an expansion that is empty at run time in or before
-the command NAME (`$x git commit`), an expansion glued to the command name, a
-shell outside the list (versioned names such as `bash-5.2`, `ksh93`), and fish
-options spelled as a short option in a cluster, an abbreviated long option or a
-second command option after a first one.
+the parser's tree is charged at 420 bytes per script byte (the measured worst is
+405, for `a;` repeated), plus 3 KiB per `$` outside single quotes and 12 KiB per
+reading of a script; a command that exceeds it is refused ("build more than ...
+bytes"). The threshold is about 155 KiB of text, less 3 KiB per `$`, once the
+command holds any of the bytes that send it to the parser. A nested text (eval,
+`sh -c`, trap, a heredoc fed to a shell) is read once per depth and directory,
+not once per dialect of the level above, and the memory the two dialects build is
+added, not overlapped: seven nested `eval` words around 10 KB read in 2.9 MB
+(222 bytes per input byte), where the work used to double at each level (355 MiB).
+A parameter expansion is read from its node, never printed, so nesting costs
+linear (32 KiB of `${a:-` nested allocates 5 MB, 152 bytes per byte). Nesting is
+capped at 8 levels (`MaxDepth`): real commands use two or three. The budget
+bounds the LIVE heap (a 150 KB script reached 53 MiB of memory from the system);
+a test holds the TOTAL allocated under 2 x `MaxMemory` + 64 bytes per input byte
++ 8 MiB, on every shape measured, and the fuzz target asserts the same for any
+input up to 64 KiB, with the nested-eval and nested-expansion shapes as seeds. A
+command over 256 KiB that may name a message file or a shell is refused, not
+parsed (bounded CPU and memory). A large `git commit -m`, a quoted here-document
+of 100 KB, or an `echo` of single-quoted `$` are read and pass. Each fail-open
+below is a stated limit with its reason: #214 is an accident model (parallel
+agents sharing a scratchpad root), not an adversary, and each case needs a
+deliberate spelling. The command NAME in the tool position is read as written: a
+variable that is the name (`$GIT commit -F f`), a name with a literal default, a
+command substitution that locates the tool and a prefix variable before it are
+not followed, because the value is only known at run time and reading every
+unknown name as every tool would refuse unrelated commands such as `$EDITOR f`
+(the subcommand position, where the cost is only a refusal of a scratchpad path,
+IS read pessimistically). A shell outside the list (versioned names such as
+`bash-5.2`, `ksh93`) is not read: no such name exists on the machines this runs
+on, and the path of a shell is read correctly. fish options spelled as a short
+option in a cluster, an abbreviated long option or a second command option
+after a first one are not read: fish is not installed on these machines (inferred,
+not measured). `ghadvisory --body-file` is read like `ghissue`'s; `ghmerge` takes
+no file.
 `source` / `.` are NOT refused (activating a virtual environment is a normal
-command): a stated limit. The parser is built only when the command can involve a
+command): a stated limit. The parser is built when the command can involve a
 message file (commit or tag with `-F`/`--file`, `--body-file`, `--notes-file`, a
-nested shell, `eval`, `trap`); other commands are not parsed. Aliases, shell
+nested shell, `eval`, `trap`) or holds any `$`, `{`, `\` or backquote (so that a
+name spelled by an expansion is not missed); other commands are not parsed. Aliases, shell
 functions defined elsewhere, the contents of a script file (`sh script.sh`,
 `source f`), a message given by a stdin redirection or a `cat` pipe,
 `-m "$(cat ...)"`, a path held in a variable and a script produced by a

@@ -57,14 +57,14 @@ func hasWord(t, w string) bool {
 		}
 		j += i
 		end := j + len(w)
-		// a shell may be bash, zsh, dash, ksh, csh, tcsh or fish. The longest
-		// name is four letters, so the walk back stops after two letters before
-		// "sh": a third letter makes the byte before the name a name byte and the
+		// a shell may be bash, zsh, dash, ksh, csh, tcsh, fish, rbash or pdksh. The
+		// longest name is five letters, so the walk back stops after three letters
+		// before "sh": a fourth letter makes the byte before the name a name byte and the
 		// test below fails. An unbounded walk was quadratic on a long run of
 		// letters.
 		start := j
 		if w == "sh" {
-			for n := 0; n < 2 && start > 0 && isLetter(t[start-1]); n++ {
+			for n := 0; n < 3 && start > 0 && isLetter(t[start-1]); n++ {
 				onBack()
 				start--
 			}

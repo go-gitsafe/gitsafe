@@ -47,10 +47,14 @@ func FuzzCheck(f *testing.F) {
 	} {
 		f.Add(s)
 	}
+	// the shapes that multiplied work by depth (rounds 9 and 10) are seeds.
+	for _, s := range adversarial() {
+		f.Add(s)
+	}
 	f.Fuzz(func(t *testing.T, s string) {
 		// a trailing backslash joins the wrapper's newline into the command: the
 		// wrapped text is a different command, not the same one.
-		if len(s) > 4<<10 || strings.HasSuffix(s, `\`) {
+		if len(s) > 64<<10 || strings.HasSuffix(s, `\`) {
 			return
 		}
 		start := time.Now()
