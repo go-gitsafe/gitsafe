@@ -118,6 +118,10 @@ const (
 	MaxDepth = 8
 	// MaxTime is the wall clock one Check may spend; the hook's own is 10 s.
 	MaxTime = 2 * time.Second
+	// MaxCommand is the longest command Check parses. A longer one that may
+	// involve a message file or a shell is refused: parsing one just under the
+	// hook's own 2 MiB input cap peaked at 892 MiB resident.
+	MaxCommand = 256 << 10
 )
 
 // budget is what is left of the bounds.
@@ -202,7 +206,14 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 	switch name {
 	case "env":
 		valued = "uCSPa" // -S is read by envSplit before this; kept so a lone -S never reads as a command
-	case "command", "builtin", "nohup", "time", "noglob", "nocorrect", "xcrun", "arch":
+	case "command", "builtin", "nohup", "noglob", "nocorrect", "xcrun":
+	case "time":
+		valued = "of" // /usr/bin/time -o file, -f format
+	case "arch":
+		// `arch -arch name cmd`: a one-dash word, so it is read here.
+		if len(a) > 1 && a[0] == "-arch" {
+			a = a[2:]
+		}
 	case "caffeinate":
 		valued = "tw"
 	case "exec":
@@ -210,7 +221,7 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 	case "stdbuf":
 		valued = "ioe"
 	case "xargs":
-		valued = "IiLnPsdEa"
+		valued = "IiLnPsdEaJRS" // J, R, S are BSD xargs
 	case "nice":
 		valued = "n"
 	case "sudo":
@@ -241,7 +252,7 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 			i++
 		case len(x) > 1 && x[0] == '-':
 			i++
-			if len(x) == 2 && strings.IndexByte(valued, x[1]) >= 0 {
+			if l, g := valuedIn(x, valued); l != 0 && g == "" {
 				i++
 			}
 		case name == "env" && (isAssign(x) || x == "-"):

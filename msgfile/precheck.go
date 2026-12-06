@@ -27,6 +27,8 @@ func mayInvolve(cmd string) bool {
 	if strings.Contains(t, "body-file") || strings.Contains(t, "notes-file") {
 		return true
 	}
+	// the default macOS volume ignores case, so BASH runs bash.
+	t = strings.ToLower(t)
 	for _, w := range []string{"sh", "eval", "trap"} {
 		if hasWord(t, w) {
 			return true
@@ -46,11 +48,15 @@ func hasWord(t, w string) bool {
 		}
 		j += i
 		end := j + len(w)
-		// a shell may be bash, zsh, dash, ksh, csh, tcsh or fish: walk back over
-		// the letters of such a name when w is "sh".
+		// a shell may be bash, zsh, dash, ksh, csh, tcsh or fish. The longest
+		// name is four letters, so the walk back stops after two letters before
+		// "sh": a third letter makes the byte before the name a name byte and the
+		// test below fails. An unbounded walk was quadratic on a long run of
+		// letters.
 		start := j
 		if w == "sh" {
-			for start > 0 && isLetter(t[start-1]) {
+			for n := 0; n < 2 && start > 0 && isLetter(t[start-1]); n++ {
+				onBack()
 				start--
 			}
 		}
@@ -62,6 +68,10 @@ func hasWord(t, w string) bool {
 		i = j + 1
 	}
 }
+
+// onBack is called at each step back over a letter; a test counts them to show
+// the cost stays linear whatever the machine's load.
+var onBack = func() {}
 
 func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 

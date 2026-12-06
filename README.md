@@ -2104,7 +2104,13 @@ the directory; `noglob`, `nocorrect`, `stdbuf` and `xargs` are wrappers. A shell
 that reads its script from a pipe, a redirection or the terminal (`echo ... | bash`,
 `bash`, `sh -s`) runs text the guard cannot see and is refused; so is a shell
 `-c` whose string cannot be located. `eval --`, `trap`, `env -S` and the wrappers
-`env` (with its valued options), `xcrun`, `arch` and `caffeinate` are read.
+`env` (with its valued options, also clustered: `env -iS`, `sudo -Eu`), `xcrun`,
+`arch` and `caffeinate` are read. A shell option shape the guard does not know
+(a bash long option with one dash, an option name glued to its letter, an unknown
+long option with a value) makes it read every operand as text, so the `-c` string
+is not missed; command names are folded to lower case, since the default macOS
+volume ignores case. A command over 256 KiB that may name a message file or a
+shell is refused, not parsed (bounded CPU and memory).
 `source` / `.` are NOT refused (activating a virtual environment is a normal
 command): a stated limit. The parser is built only when the command can involve a
 message file (commit or tag with `-F`/`--file`, `--body-file`, `--notes-file`, a
@@ -2115,7 +2121,7 @@ functions defined elsewhere, the contents of a script file (`sh script.sh`,
 substitution are not followed. Also not tracked: uncertain `cd`/`cd -`/bare
 `pushd`, zsh paired default values, brace expansion, `=name`, glob-bracket or
 case-insensitive path spellings, `find -exec`, `script`, process-substitution
-shells. Any
+shells, and the zsh glob qualifier that evaluates a string. Any
 other `$VAR` cannot be read from the command text and is let through, like
 everything the guard cannot read. Not covered: `git merge -F`, `git notes add -F`,
 `git commit-tree -F`, and a file read by redirection. Write the message under your

@@ -24,6 +24,9 @@ func Check(cmd, cwd, home string) Finding {
 	if !mayInvolve(cmd) {
 		return Finding{} // cannot name a message file: the parser is not even built
 	}
+	if len(cmd) > MaxCommand {
+		return refuse("", "a command over "+strconv.Itoa(MaxCommand)+" bytes that may name a message file or run a shell is not read here; split it or put the long text in a file", "")
+	}
 	b := &budget{deadline: time.Now().Add(MaxTime)}
 	return check(cmd, cwd, home, b, 0)
 }
@@ -150,11 +153,13 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	}
 	d := w.dir
 	for len(words) > 0 {
-		name := filepath.Base(words[0])
+		name := strings.ToLower(filepath.Base(words[0]))
 		if name == "env" {
 			if text, rest, ok := envSplit(words[1:]); ok {
 				// env -S 'words': the string is split into the command to run.
-				w.script(strings.Join(append([]string{text}, rest...), " "), d)
+				// the string may start with env's own options, so it is read as
+				// env's arguments again, not as a command named after one.
+				w.script(strings.Join(append([]string{"env", text}, rest...), " "), d)
 				return
 			}
 			if p := envChdir(words[1:]); p != "" {
@@ -172,7 +177,7 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	if len(words) == 0 {
 		return
 	}
-	name := filepath.Base(words[0])
+	name := strings.ToLower(filepath.Base(words[0]))
 	args := words[1:]
 	switch {
 	case name == "eval":
@@ -289,53 +294,84 @@ type shellRun struct {
 // options as the command string; -o, +o, -O, +O, --rcfile and --init-file take
 // a word; `--` ends the options. When c is present and no operand is left,
 // located is false and the caller refuses.
+//
+// A shell's option shapes are many (a bash long option with one dash, an option
+// name glued to its letter, a long option this table does not know with a value
+// of its own), and an option this reading misjudges would hide the -c. So the
+// words after the first operand are still read for a -c cluster, and when any
+// option is of a shape the table does not know, every operand is taken as text
+// to check, not the first alone: the string is among them, and a word that is
+// not shell is refused.
 func parseShell(a []string) shellRun {
 	var r shellRun
-	i := 0
-	hasS := false
-loop:
-	for ; i < len(a); i++ {
+	hasS, amb := false, false
+	var operands []string
+	for i := 0; i < len(a); i++ {
 		x := a[i]
+		first := len(operands) == 0
 		switch {
-		case x == "--version" || x == "--help":
-			return shellRun{inert: true}
 		case x == "--":
-			i++
-			break loop
-		case x == "-":
+			operands = append(operands, a[i+1:]...)
+			i = len(a)
+		case x == "-" && first:
 			hasS = true
-			i++
-			break loop
-		case x == "--rcfile" || x == "--init-file":
-			i++
+			operands = append(operands, a[i+1:]...)
+			i = len(a)
+		case (x == "--version" || x == "--help") && first:
+			return shellRun{inert: true}
+		case x == "--rcfile" || x == "--init-file" || x == "--emulate" ||
+			x == "-rcfile" || x == "-init-file":
+			i++ // the word is the option's value, not an operand
+		case oneDashLong[x] || x == "-" || x == "+":
 		case strings.HasPrefix(x, "--"):
+			name, _, _ := strings.Cut(x, "=")
+			if !longShell[name] {
+				amb = true // a long option this table does not know may take a value
+			}
 		case len(x) > 1 && (x[0] == '-' || x[0] == '+'):
 			if x[0] == '-' && strings.Contains(x, "c") {
 				r.c = true
 			}
-			if x[0] == '-' && strings.Contains(x, "s") {
+			if x[0] == '-' && first && strings.Contains(x, "s") {
 				hasS = true
 			}
-			if strings.ContainsAny(x[1:], "oO") {
-				i++ // -o, -O (and a cluster holding them) name an option
+			if o := strings.IndexAny(x[1:], "oO"); o >= 0 {
+				if o == len(x)-2 {
+					i++ // -o, -O, -eo: the next word names an option
+				} else {
+					amb = true // -oname, -Oname: glued to its letter
+				}
 			}
 		default:
-			break loop
+			operands = append(operands, x)
 		}
-	}
-	operands := []string(nil)
-	if i < len(a) {
-		operands = a[i:]
 	}
 	switch {
 	case r.c:
 		if len(operands) > 0 {
 			r.text, r.located = operands[0], true
+			if amb {
+				r.text = strings.Join(operands, "\n")
+			}
 		}
 	case hasS || len(operands) == 0:
 		r.stdin = true
 	}
 	return r
+}
+
+// oneDashLong are the bash long options that take one dash and no value.
+var oneDashLong = map[string]bool{
+	"-posix": true, "-norc": true, "-noprofile": true, "-login": true, "-restricted": true,
+	"-verbose": true, "-noediting": true, "-debugger": true, "-pretty-print": true,
+	"-dump-strings": true, "-dump-po-strings": true,
+}
+
+// longShell are the long options of bash and zsh that take no value.
+var longShell = map[string]bool{
+	"--posix": true, "--norc": true, "--noprofile": true, "--login": true, "--restricted": true,
+	"--verbose": true, "--noediting": true, "--debugger": true, "--pretty-print": true,
+	"--dump-strings": true, "--dump-po-strings": true,
 }
 
 // envSplit reads `env -S string` (also -Sstring, --split-string string and
@@ -358,11 +394,18 @@ func envSplit(a []string) (text string, rest []string, ok bool) {
 			if longSeparate("env", x[2:]) {
 				i++
 			}
-		case len(x) > 2 && x[0] == '-' && x[1] == 'S':
-			return x[2:], a[i+1:], true
-		case len(x) == 2 && x[0] == '-' && strings.IndexByte("uCPa", x[1]) >= 0:
-			i++
 		case len(x) > 1 && x[0] == '-':
+			switch l, g := valuedIn(x, "uCPaS"); {
+			case l == 'S' && g != "":
+				return g, a[i+1:], true
+			case l == 'S':
+				if i+1 < len(a) {
+					return a[i+1], a[i+2:], true
+				}
+				return "", nil, true
+			case l != 0 && g == "":
+				i++
+			}
 		case isAssign(x):
 		default:
 			return "", nil, false
@@ -390,17 +433,40 @@ func envChdir(a []string) (dir string) {
 			if longSeparate("env", x[2:]) {
 				i++
 			}
-		case len(x) > 2 && x[0] == '-' && x[1] == 'C':
-			dir = x[2:]
-		case len(x) == 2 && x[0] == '-' && strings.IndexByte("uSPa", x[1]) >= 0:
-			i++
 		case len(x) > 1 && x[0] == '-':
+			switch l, g := valuedIn(x, "uSPaC"); {
+			case l == 'C' && g != "":
+				dir = g
+			case l == 'C':
+				if i+1 < len(a) {
+					dir = a[i+1]
+				}
+				i++
+			case l != 0 && g == "":
+				i++
+			}
 		case isAssign(x):
 		default:
 			return dir
 		}
 	}
 	return dir
+}
+
+// valuedIn reads the short-option cluster x (`-iS`, `-Eu`, `-sx5`) of a wrapper
+// whose options taking a value are the letters of valued: the first such letter
+// takes the rest of the cluster as its value, or the next word when it ends the
+// cluster. letter is 0 when the cluster has none; glued is that rest.
+func valuedIn(x, valued string) (letter byte, glued string) {
+	if len(x) < 2 || x[0] != '-' || x[1] == '-' {
+		return 0, ""
+	}
+	for p := 1; p < len(x); p++ {
+		if strings.IndexByte(valued, x[p]) >= 0 {
+			return x[p], x[p+1:]
+		}
+	}
+	return 0, ""
 }
 
 // isAssign reports whether w is a NAME=value prefix.
