@@ -38,8 +38,10 @@ func TestBudgetRefusesWhatThePathBoundDoesNot(t *testing.T) {
 	before := allocated()
 	f := Check(cmd, "/tmp", "/h")
 	used := allocated() - before
-	if !f.Found() || !strings.Contains(f.Why, "build more than") {
-		t.Fatalf("want the memory budget's refusal, got found=%v why=%q", f.Found(), f.Why)
+	// the size cap (MaxCommand) now stops this text before the budget is reached;
+	// either refusal stands, and the cost stays under the ceiling.
+	if !f.Found() || !(strings.Contains(f.Why, "build more than") || strings.Contains(f.Why, "bytes that may name")) {
+		t.Fatalf("want a refusal, got found=%v why=%q", f.Found(), f.Why)
 	}
 	if used > memCeiling(len(cmd)) {
 		t.Fatalf("allocated %d bytes, over %d", used, memCeiling(len(cmd)))
@@ -238,13 +240,12 @@ func TestEnvChdirRefusalEndsTheCall(t *testing.T) {
 // the syntax tree of a script is charged before it is built, and nested scripts
 // add up: two reads of a 200 KB script do not fit, one does.
 func TestTreeIsChargedBeforeItIsBuilt(t *testing.T) {
+	// the size cap stops a 240 KB script before any tree is charged
 	body := strings.Repeat(":;", 120000)
-	if f := Check("eval '"+body+"'", "/tmp", "/h"); f.Found() && strings.Contains(f.Why, "syntax tree") {
-		// one read of the outer text and one of the nested: 2 x 40 x 200 KB over 16 MiB.
-	} else {
-		t.Errorf("nested 200 KB scripts must be refused by the tree charge, got found=%v why=%q", f.Found(), f.Why)
+	if f := Check("eval '"+body+"'", "/tmp", "/h"); !f.Found() || !strings.Contains(f.Why, "bytes that may name") {
+		t.Errorf("a 240 KB script must be refused by the size cap, got found=%v why=%q", f.Found(), f.Why)
 	}
-	one := strings.Repeat(":;", 5000) // small enough for the time bound under -race too
+	one := strings.Repeat(":;", 3000) // inside the cap
 	if f := Check("eval '"+one+"'", "/tmp", "/h"); f.Found() {
 		t.Errorf("a nested 100 KB script fits the budget: %+v", f)
 	}

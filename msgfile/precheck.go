@@ -2,21 +2,18 @@ package msgfile
 
 import "strings"
 
-// nestingDepth is the deepest running count of openers ( [ { not yet closed by ) ] }
-// in cmd, quotes not read: a quoted opener counts, which only refuses more. One
-// linear pass with no allocation; the count never goes below zero.
-func nestingDepth(cmd string) int {
-	depth, deepest := 0, 0
+// openers is how many ( [ { cmd holds, quotes not read and no closer subtracted:
+// the count of a text is at least its depth in any reading, so a closer that is
+// quoted, escaped or in a comment cannot lower it. One linear pass, no allocation.
+func openers(cmd string) int {
+	n := 0
 	for i := 0; i < len(cmd); i++ {
 		switch cmd[i] {
 		case '(', '[', '{':
-			depth++
-			deepest = max(deepest, depth)
-		case ')', ']', '}':
-			depth = max(depth-1, 0)
+			n++
 		}
 	}
-	return deepest
+	return n
 }
 
 // mayInvolve is the cheap test that keeps the parser out of most Bash calls:

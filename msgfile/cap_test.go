@@ -46,7 +46,7 @@ func TestLongLegitimateCommandsPassAndOverTheCapFails(t *testing.T) {
 	body := func(n int) string {
 		return strings.Repeat("fix the file handling in the parser. ", n/37+1)[:n]
 	}
-	for _, n := range []int{40 << 10, 90 << 10} {
+	for _, n := range []int{2 << 10, MaxCommand - 64} {
 		cmd := "git commit -m '" + body(n) + "'"
 		if len(cmd) > MaxCommand {
 			t.Fatalf("test command is %d bytes, over the cap", len(cmd))

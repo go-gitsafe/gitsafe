@@ -1,0 +1,166 @@
+package msgfile
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// shRepeat is prefix, unit repeated to about total bytes, suffix.
+func shRepeat(prefix, unit, suffix string, total int) string {
+	n := max((total-len(prefix)-len(suffix))/len(unit), 0)
+	return prefix + strings.Repeat(unit, n) + suffix
+}
+
+// shNest is prefix, open repeated, mid, close repeated, suffix, to about total bytes.
+func shNest(prefix, open, mid, cl, suffix string, total int) string {
+	n := max((total-len(prefix)-len(suffix)-len(mid))/(len(open)+len(cl)), 0)
+	return prefix + strings.Repeat(open, n) + mid + strings.Repeat(cl, n) + suffix
+}
+
+// recursionShapes are the texts whose parse recurses one level per repetition,
+// by CLASS: grouping openers; openers whose closer the parser ignores (quoted,
+// escaped, in a comment, in a parameter default: the round-12 bypasses of a
+// lexical depth); operator chains; reserved-word and prefix-keyword chains;
+// arithmetic and test chains. Each is generated closed and unclosed at sizes
+// from 8 KiB to past the largest the hook's input cap allows.
+func recursionShapes() map[string]string {
+	type sh struct{ id, pre, open, mid, cl, suf string }
+	list := []sh{
+		{"while", "eval a;", "while a;do ", "a;", "done;", ""},
+		{"if", "eval a;", "if a;then ", "a;", "fi;", ""},
+		{"for", "eval a;", "for a in a;do ", "a;", "done;", ""},
+		{"elif-chain", "eval a;if a;then a;", "elif a;then a;", "", "", "fi"},
+		{"bang", "eval a;", "! ", "a", "", ""},
+		{"time", "eval a;", "time ", "a", "", ""},
+		{"test-bang", "eval a;[[ ", "! ", "a", "", " ]]"},
+		{"test-and", "eval a;[[ ", "a && ", "a", "", " ]]"},
+		{"arith-bang", "eval a;echo $((", "!", "1", "", "))"},
+		{"arith-tilde", "eval a;echo $((", "~", "1", "", "))"},
+		{"arith-ternary", "eval a;echo $((", "1?", "1", ":1", "))"},
+		{"arith-assign", "eval a;echo $((", "a=", "1", "", "))"},
+		{"arith-power", "eval a;echo $((", "1**", "1", "", "))"},
+		{"arith-plus", "eval a;echo $((", "1+", "1", "", "))"},
+		{"case", "eval a;", "case a in a) ", "a", ";;esac;", ""},
+		{"funcdecl", "eval a;", "a() ", "{ a; }", "", ""},
+		{"pipe", "eval a;", "a|", "a", "", ""},
+		{"andand", "eval a;", "a&&", "a", "", ""},
+		{"semi-amp", "eval a;", "a&", "a", "", ""},
+		{"paren", "eval a;", "(", "a", ")", ""},
+		{"dollar-paren-arith", "eval a;", "$((", "1", "))", ""},
+		{"bracket", "eval a;", "a[", "1", "]", ""},
+		{"brace", "eval a;", "{ ", "a", "; }", ""},
+		{"paren quoted-closer", "eval a;", "(\")\";", "a", ")", ""},
+		{"paren escaped-closer", "eval a;", "(\\);", "a", ")", ""},
+		{"paren comment-closer", "eval a;", "( #)\n", "a", "\n)", ""},
+		{"brace quoted-closer", "eval a;", "{ \"}\";", "a", ";}", ""},
+		{"cmdsubst quoted-closer", "eval a;", "$(: \")\";", "a", ")", ""},
+		{"param quoted-closer", "eval a;echo ", "${a:-\"}\"", "a", "}", ""},
+		{"param paren-default", "eval a;echo ", "${a:-)}", "a", "}", ""},
+		{"test-paren quoted-closer", "eval a;[[ ", "( \")\" && ", "a", " )", " ]]"},
+	}
+	out := map[string]string{}
+	for _, x := range list {
+		for _, n := range []int{8 << 10, MaxCommand, MaxCommand + 64, 24 << 10, 150000} {
+			if x.cl != "" {
+				out[fmt.Sprintf("%s closed %d", x.id, n)] = shNest(x.pre, x.open, x.mid, x.cl, x.suf, n)
+			}
+			out[fmt.Sprintf("%s open %d", x.id, n)] = shRepeat(x.pre, x.open, x.mid+x.suf, n)
+		}
+	}
+	// the flat text a deep one is hidden behind
+	flat := "eval a;" + strings.Repeat("a;", 1000)
+	for _, o := range []string{"(", "$((", "a[", "{ "} {
+		out["prefixed "+o] = flat + strings.Repeat(o, (MaxCommand-len(flat)-8)/len(o))
+		out["prefixed long "+o] = flat + strings.Repeat(o, 60000/len(o))
+	}
+	return out
+}
+
+// astDepth is the depth of the tree the parser built: what its recursion, and the
+// walk's, paid a stack for.
+func astDepth(f *syntax.File) int {
+	d, deepest := 0, 0
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if n == nil {
+			d--
+			return true
+		}
+		d++
+		deepest = max(deepest, d)
+		return true
+	})
+	return deepest
+}
+
+// maxTreeDepth is the deepest tree (in nodes, as syntax.Walk counts them) an
+// admitted text can build: a node costs at least one byte of text.
+const maxTreeDepth = MaxCommand + MaxNest
+
+func parseBoth(t *testing.T, cmd string) (deepest int, parsed int) {
+	t.Helper()
+	for _, v := range variants {
+		f, err := syntax.NewParser(syntax.Variant(v)).Parse(strings.NewReader(cmd), "")
+		if err != nil {
+			continue
+		}
+		parsed++
+		deepest = max(deepest, astDepth(f))
+	}
+	return
+}
+
+// ⛔ The gate is a PROPERTY of what the parser builds, not of a lexical count: for
+// every input the guard ADMITS, the tree the real parser builds is no deeper than
+// maxTreeDepth, a stack the bomb test measures. A text the guard admits and the
+// tree exceeds fails here.
+func TestAdmittedTextBuildsABoundedTree(t *testing.T) {
+	admitted := 0
+	for name, cmd := range recursionShapes() {
+		if f := Check(cmd, "/tmp", "/h"); f.Found() {
+			continue // refused: nothing is built
+		}
+		admitted++
+		if d, _ := parseBoth(t, cmd); d > maxTreeDepth {
+			t.Errorf("%s (%d bytes) is admitted and builds a tree %d deep, over %d", name, len(cmd), d, maxTreeDepth)
+		}
+	}
+	if admitted == 0 {
+		t.Fatal("no shape was admitted: the property tested nothing")
+	}
+	t.Logf("%d shapes admitted, every tree within %d levels", admitted, maxTreeDepth)
+}
+
+// the control: the property is red for the shapes the guard exists to stop. The
+// same texts, parsed without the guard, build trees far over the bound; and the
+// guard refuses every one by its size or its opener count, never by luck.
+func TestTreeBoundControlGoesRedWithoutTheGuard(t *testing.T) {
+	for _, c := range []struct{ name, text string }{
+		{"pipe chain", shRepeat("eval a;", "a|", "a", 14000+100)},
+		{"and-list", shRepeat("eval a;", "a&&", "a", 21000)},
+		{"quoted-closer groups", shNest("eval a;", "(\")\";", "a", ")", "", 6000)},
+		{"escaped-closer groups", shNest("eval a;", "(\\);", "a", ")", "", 6000)},
+		{"comment-closer groups", shNest("eval a;", "( #)\n", "a", "\n)", "", 6000)},
+		{"param default groups", shNest("eval a;echo ", "${a:-)}", "a", "}", "", 6000)},
+	} {
+		d, parsed := parseBoth(t, c.text)
+		if parsed == 0 {
+			t.Logf("%s: the parser refuses it itself (%d bytes)", c.name, len(c.text))
+		} else if d <= maxTreeDepth && len(c.text) > MaxCommand {
+			// a shape under the bound without the guard is no control: say so
+			t.Logf("%s: %d bytes build only %d levels", c.name, len(c.text), d)
+		}
+		if len(c.text) > MaxCommand {
+			if f := Check(c.text, "/tmp", "/h"); !f.Found() {
+				t.Errorf("%s (%d bytes) is admitted", c.name, len(c.text))
+			}
+		}
+	}
+	// a weakened guard (no size bound) lets a tree over the bound through: the
+	// property would have been red.
+	if d, parsed := parseBoth(t, shRepeat("eval a;", "a|", "a", 16000)); parsed == 0 || d <= maxTreeDepth {
+		t.Errorf("control: a 16 KB pipe chain builds %d levels (parsed %d), not over %d", d, parsed, maxTreeDepth)
+	}
+}

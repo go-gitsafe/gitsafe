@@ -66,6 +66,13 @@ func FuzzCheck(f *testing.F) {
 		if d := time.Since(start); d > 5*time.Second {
 			t.Fatalf("took %v", d)
 		}
+		// round 13: the gate is a property of the tree the parser builds. A text the
+		// guard admits builds a tree no deeper than maxTreeDepth, whatever its shape.
+		if !base.Found() && mayInvolve(s) {
+			if d, _ := parseBoth(t, s); d > maxTreeDepth {
+				t.Fatalf("a %d-byte text is admitted and builds a tree %d deep, over %d", len(s), d, maxTreeDepth)
+			}
+		}
 		if !base.Found() || base.Path == "" {
 			return // allowed, or refused for a bound or a parse: nothing to compare
 		}

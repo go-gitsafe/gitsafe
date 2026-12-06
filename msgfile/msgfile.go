@@ -122,7 +122,15 @@ const (
 	// MaxCommand is the longest command Check parses. A longer one that may
 	// involve a message file or a shell is refused: parsing one just under the
 	// hook's own 2 MiB input cap peaked at 892 MiB resident.
-	MaxCommand = 256 << 10
+	//
+	// ⛔ The size is the ROOT bound of the parser's recursion: a level of the tree
+	// costs at least two bytes of text (`a|`, `! `), whatever the construct, and
+	// the lexical depth of a text (quotes, comments, escapes) cannot be read
+	// without the parser's own lexer. Four rounds counted a proxy and the next
+	// shape got round it (operator chains, closers the parser ignores); a length
+	// is not a proxy. At 8 KiB the deepest tree is about 4,000 levels and the worst
+	// shape measured stays under 32 MiB resident.
+	MaxCommand = 8 << 10
 	// MaxMemory is the one byte budget of a Check: every string the walk builds
 	// (each word, each text passed to eval or a shell, each tracked directory,
 	// each copy of $PWD) is charged to it, and a command that would build more is
@@ -136,10 +144,12 @@ const (
 	// MaxSeen is how many nested texts a Check remembers as read clean.
 	MaxSeen = 1024
 
-	// MaxNest is how deep openers ( [ { may nest in a text the parser reads: the
-	// parser's stack grows with it and is outside MaxMemory. At 128 levels the
-	// worst shape measured under 20 MiB resident; real commands use under ten.
-	MaxNest = 128
+	// MaxNest is how many openers ( [ { a text the parser reads may hold IN ALL,
+	// closed or not, quoted or not: a one-byte level is the costliest (8 KiB of `(`
+	// cost 104 MiB resident), and counting every opener, never subtracting a
+	// closer, cannot be got round by a closer the parser ignores. Real commands
+	// use under a hundred.
+	MaxNest = 512
 
 	// MaxName is the longest file name (NAME_MAX), so the longest tool name.
 	MaxName = 255

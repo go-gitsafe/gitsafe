@@ -2129,9 +2129,9 @@ bounds the LIVE heap (a 150 KB script reached 53 MiB of memory from the system);
 a test holds the TOTAL allocated under 2 x `MaxMemory` + 64 bytes per input byte
 + 8 MiB, on every shape measured, and the fuzz target asserts the same for any
 input up to 64 KiB, with the nested-eval and nested-expansion shapes as seeds. A
-command over 256 KiB that may name a message file or a shell is refused, not
-parsed (bounded CPU and memory). A large `git commit -m`, a quoted here-document
-of 100 KB, or an `echo` of single-quoted `$` are read and pass. Each fail-open
+command over 8 KiB that may name a message file or a shell is refused, not
+parsed (bounded CPU and memory). A `git commit -m` or a quoted here-document
+under 8 KiB, or an `echo` of single-quoted `$`, are read and pass. Each fail-open
 below is a stated limit with its reason: #214 is an accident model (parallel
 agents sharing a scratchpad root), not an adversary, and each case needs a
 deliberate spelling. The command NAME in the tool position is read as written: a
@@ -2149,13 +2149,19 @@ not measured). A `cd` made inside `eval` text is applied to that text only, not 
 the statements after it (a real shell keeps it): the nested reading cannot hand its
 directory back without reading the text twice, and it needs a deliberate spelling.
 The parser's own stack is not in `MaxMemory` (the parser recurses one level per
-opener), so the nesting of `(`, `[` and `{` is counted on the text BEFORE it is
-parsed and a text nested more than 128 deep (`MaxNest`) is refused, closed or
-not. Without that cap 8 KiB of `(` reached 104 MiB resident and the worst input
-155 MiB (64 MiB of goroutine stack); with it the worst input measured (128
-levels after 140 KB of flat statements) peaks at 47 MiB resident, and a test reads
-the child's peak from its rusage and asserts under 64 MiB. A command name longer
-than 255 bytes (`MaxName`) is not case-folded: no tool has one.
+nested construct), and no lexical count of the depth is a root bound: quoted,
+escaped or commented closers, `${a:-)}` and operator chains (`a|a|a...`) each
+got round one. The ROOT bound is the size of the text: a level of the tree
+costs at least a byte or two, so a command over 8 KiB (`MaxCommand`) that may
+name a message file or a shell is refused (put long text in a file), and a text
+with more than 512 openers `( [ {` in all (`MaxNest`, never decremented) is
+refused. A test walks the tree the real parser builds for every admitted shape
+(each reviewer's, closed and open) and asserts it within the bound, with a control
+that goes red without the guard; the bomb test asserts the stack the runtime took
+(under 16 MiB) and the child's peak resident set (42-50 MiB over 100 runs, the
+test binary itself being about 40; asserted under 100 MiB). A command name longer
+than 255 bytes (`MaxName`) is refused: the volume may take such a name, no tool
+has one.
 `ghadvisory --body-file` is read like `ghissue`'s; `ghmerge` takes
 no file.
 `source` / `.` are NOT refused (activating a virtual environment is a normal

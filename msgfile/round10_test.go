@@ -29,7 +29,7 @@ func nestedExpansion(n int) string {
 func adversarial() map[string]string {
 	plain := strings.Repeat("a ", 5000)
 	longDir := "cd /" + strings.Repeat("d", MaxPath-8) + "; "
-	return map[string]string{
+	return mergeShapes(recursionShapes(), map[string]string{
 		"7 nested eval, 10 KB payload":    nestedEval(7, plain),
 		"8 nested eval, 10 KB payload":    nestedEval(8, plain),
 		"sh -c around 6 eval, 10 KB":      "sh -c " + quote1(nestedEval(6, plain)),
@@ -45,7 +45,16 @@ func adversarial() map[string]string {
 		"long directory as the command name":   longDir + strings.Repeat("$PWD;\n", 2000),
 		"long non-ASCII directory as the name": "cd /" + strings.Repeat("ȿ", 1900) + "; " + strings.Repeat("$PWD;\n", 3000),
 		"long directory, repeated eval text":   longDir + "eval " + quote1(strings.Repeat("eval 'a'; ", 300)),
+	})
+}
+
+// mergeShapes is the union of two named sets of texts (round 13: the recursion
+// shapes of every reviewer seed the fuzz target and the allocation ceiling too).
+func mergeShapes(a, b map[string]string) map[string]string {
+	for k, v := range b {
+		a[k] = v
 	}
+	return a
 }
 
 // TotalAlloc is bounded by a constant multiple of the input for every shape that
@@ -78,11 +87,11 @@ func TestNestedEvalIsReadOncePerLevel(t *testing.T) {
 // Only a `$` the parser reads as an expansion is charged: ordinary long commands
 // pass.
 func TestOrdinaryLongCommandsPass(t *testing.T) {
-	code := strings.Repeat("fmt.Println(\"it's $x\")\n", 4300)
+	code := strings.Repeat("fmt.Println(\"it's $x\")\n", 300)
 	for name, cmd := range map[string]string{
 		"echo of single-quoted dollars": "echo " + strings.Repeat("'$' ", 1400),
-		"quoted heredoc script 58 KB":   "cat > x.sh <<'EOF'\n" + strings.Repeat("echo \"$HOME\" $1;\n", 3200) + "EOF",
-		"quoted heredoc Go 100 KB":      "cat > x.go <<'EOF'\n" + strings.Repeat("fmt.Println(\"x\")\n", 5800) + "EOF",
+		"quoted heredoc script":         "cat > x.sh <<'EOF'\n" + strings.Repeat("echo \"$HOME\" $1;\n", 400) + "EOF",
+		"quoted heredoc Go":             "cat > x.go <<'EOF'\n" + strings.Repeat("fmt.Println(\"x\")\n", 400) + "EOF",
 		"git commit -m 98 KB":           "git commit -m " + quote1(strings.Repeat("word ", 19600)),
 		"go heredoc with dollars":       "cat > x.go <<'EOF'\n" + code + "EOF",
 	} {

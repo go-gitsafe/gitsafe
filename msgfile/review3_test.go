@@ -213,12 +213,10 @@ func TestWorkIsBoundedAndFailsClosed(t *testing.T) {
 	if !Check(nested, durable, home).Found() {
 		t.Error("substitutions escape the bound")
 	}
-	// total bytes of paths.
+	// total bytes of paths: MaxBytes exceeds MaxCommand, so the size cap stops a
+	// command of such paths first.
 	p := durable + "/" + strings.Repeat("a", MaxPath-len(durable)-2)
-	if Check("git commit"+strings.Repeat(" -F "+p, MaxBytes/MaxPath-1), durable, home).Found() {
-		t.Error("paths within the byte bound were refused")
-	}
-	if got := Check("git commit"+strings.Repeat(" -F "+p, MaxBytes/MaxPath+1), durable, home); !got.Found() || !strings.Contains(got.Why, "bytes of paths") {
+	if got := Check("git commit"+strings.Repeat(" -F "+p, MaxBytes/MaxPath+1), durable, home); !got.Found() || !strings.Contains(got.Why, "split it") {
 		t.Errorf("paths over the byte bound: %+v", got)
 	}
 	// nesting.

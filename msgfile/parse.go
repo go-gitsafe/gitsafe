@@ -36,8 +36,8 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 	// ⛔ The parser recurses one level per opener, and its goroutine stack is outside
 	// every budget: 8 KiB of `(` cost 104 MiB resident. The depth is counted on the
 	// text, before the parser sees it, and a deeper text is refused.
-	if nestingDepth(cmd) > MaxNest {
-		return refuse(cmd, "groupings nested more than "+strconv.Itoa(MaxNest)+" deep are not read here; flatten it", "")
+	if openers(cmd) > MaxNest {
+		return refuse(cmd, "a text with more than "+strconv.Itoa(MaxNest)+" groupings ( [ { is not read here; flatten it", "")
 	}
 	// the parser's tree is memory too, and the tree of a script lives while the
 	// scripts nested in it are read: it is charged before it is built.
@@ -46,6 +46,9 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 	// a `$` is the costliest node (a parameter expansion with its parts, 0.9 to
 	// 1.5 KiB per reading measured), so each is charged on top of the text.
 	// a `$` inside single quotes is text, not an expansion, and is not charged.
+	// Since MaxCommand bounds every text to 8 KiB (and quoting makes a nested text
+	// longer than its payload, so the nesting cannot hold more), this refusal is a
+	// second line behind the size cap and no input reaches it: defence in depth.
 	if b.mem += TreeFactor*len(cmd) + ParseCost*len(variants) + ExpansionCost*expansions(cmd); b.mem > MaxMemory {
 		return refuse(cmd, "the command makes this check build more than "+strconv.Itoa(MaxMemory)+" bytes of text and syntax tree (nested scripts, $PWD copies, long words); split it", "")
 	}
@@ -169,12 +172,22 @@ func (w *walker) run(f *syntax.File) Finding {
 // The sharp s and the Latin ligatures U+FB00 to U+FB06 are spelled out too: the
 // volume folds them to their letters and Go's case mapping does not.
 func fold(name string) string {
-	// ⛔ no file system has a name longer than MaxName bytes, so no tool and no shell
-	// has one; folding it allocated several copies the budget never charged.
-	if len(name) > MaxName {
-		return name
-	}
 	return strings.ToLower(strings.ToUpper(ligatures.Replace(name)))
+}
+
+// toolName is the folded base name of a command word. ⛔ A name over MaxName bytes
+// is REFUSED, not passed on unfolded: folding it allocated several copies the
+// budget never charged, and a volume may take a longer name than MaxName bytes
+// (APFS counts 255 UTF-16 units: 765 bytes of three-byte letters), so "no tool
+// has one" is the table's property, not the file system's. No tool has such a
+// name, so the refusal costs nothing and rests on no table.
+func (w *walker) toolName(word string) (string, bool) {
+	base := filepath.Base(word)
+	if len(base) > MaxName {
+		w.found = refuse("", "a command name over "+strconv.Itoa(MaxName)+" bytes is not read here; no tool has one", "")
+		return "", false
+	}
+	return fold(base), true
 }
 
 var ligatures = strings.NewReplacer("ß", "ss", "ẞ", "ss", "ﬀ", "ff", "ﬁ", "fi", "ﬂ", "fl", "ﬃ", "ffi", "ﬄ", "ffl", "ﬅ", "st", "ﬆ", "st")
@@ -255,8 +268,12 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		words = append(words, w.word(a, false))
 	}
 	d := w.dir
+	var name string // the name of words[0], whichever way the loop ends
 	for len(words) > 0 {
-		name := fold(filepath.Base(words[0]))
+		// a refused name (w.found is set) comes back as "": no wrapper, shell or
+		// reader is named "", so the rest of the call reads nothing and replaces
+		// no finding (TestLongCommandNameIsRefused holds that, words after it too).
+		name, _ = w.toolName(words[0])
 		if name == "env" {
 			if text, rest, ok := envSplit(words[1:]); ok {
 				// env -S 'words': the string is split into the command to run.
@@ -282,7 +299,6 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	if len(words) == 0 {
 		return
 	}
-	name := fold(filepath.Base(words[0]))
 	args := words[1:]
 	switch {
 	case name == "eval":
