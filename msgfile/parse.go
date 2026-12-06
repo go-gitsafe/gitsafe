@@ -303,8 +303,6 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 			if p := envChdir(words[1:]); p != "" {
 				if q, ok := w.dirOf("env", p, d); ok {
 					d = absolute(d, q) // dirOf has bounded it
-				} else if w.found.Found() {
-					return
 				}
 			}
 		}
@@ -355,9 +353,6 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 				}
 				if has {
 					w.script(text, d)
-					if w.found.Found() {
-						return
-					}
 				}
 			}
 		}
@@ -381,9 +376,6 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 			case r.Word != nil && r.Op == syntax.WordHdoc:
 				seen = true
 				w.script(w.word(r.Word, false), d)
-			}
-			if w.found.Found() {
-				return
 			}
 		}
 		if !seen && sh.stdin {

@@ -2159,7 +2159,7 @@ text read, not the typed command only: an `eval`, `trap`, `sh -c`, here-document
 here-string, `env -S` or `fish -C` text, which the walk grows by substituting the
 directory (up to 4096 bytes) for each `$PWD`, is refused over 8 KiB too (a 4 KB
 command had reached a tree depth of 19,985 and 62-78 MiB that way); a test fails
-if any other file imports the parser package, under any name, or if `check` is
+if any other file of ANY package of the module imports the parser package, under any name (a function value of its constructor counts), or if `check` is
 called from anywhere but its own body outside a closure. The nested texts are
 queued while a text is walked and read after that walk returns, so the stack of
 one call is the deepest level's, not the sum of up to 8 levels. A command under

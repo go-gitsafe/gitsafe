@@ -48,14 +48,21 @@ const shSyntax = "mvdan.cc/sh/v3/syntax"
 // second reader.
 func parserUse(t *testing.T, dir string) []string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	var files []string
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".go") {
+			files = append(files, p)
+		}
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var bad []string
 	constructions := 0
 	for _, path := range files {
-		base := filepath.Base(path)
+		rel, _ := filepath.Rel(dir, path)
+		base := filepath.ToSlash(rel)
 		if strings.HasSuffix(base, "_test.go") {
 			continue
 		}
@@ -68,7 +75,7 @@ func parserUse(t *testing.T, dir string) []string {
 			if p, _ := strconv.Unquote(im.Path.Value); p != shSyntax {
 				continue
 			}
-			if base != "parse.go" {
+			if base != "msgfile/parse.go" {
 				bad = append(bad, base+" imports the shell parser; only parse.go (check) may")
 				continue
 			}
@@ -84,11 +91,9 @@ func parserUse(t *testing.T, dir string) []string {
 			continue
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok {
-				if s, ok := c.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "NewParser" {
-					if x, ok := s.X.(*ast.Ident); ok && x.Name == local {
-						constructions++
-					}
+			if s, ok := n.(*ast.SelectorExpr); ok && s.Sel.Name == "NewParser" {
+				if x, ok := s.X.(*ast.Ident); ok && x.Name == local {
+					constructions++ // a call or a function value alike
 				}
 			}
 			return true
@@ -103,26 +108,36 @@ func parserUse(t *testing.T, dir string) []string {
 // Every parse goes through check: the package is clean, and the check goes RED
 // on a package with a second reader under an alias (the sabotage).
 func TestEveryParseGoesThroughTheChokePoint(t *testing.T) {
-	if bad := parserUse(t, "."); len(bad) != 0 {
-		t.Errorf("the package parses outside check: %v", bad)
+	if bad := parserUse(t, ".."); len(bad) != 0 {
+		t.Errorf("the module parses outside check: %v", bad)
 	}
 
 	parseGo, err := os.ReadFile("parse.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, extra := range map[string]string{
-		"aliased import": "package msgfile\n\nimport sh \"" + shSyntax + "\"\n\nvar _ = sh.NewParser\n",
-		"dot import":     "package msgfile\n\nimport . \"" + shSyntax + "\"\n\nvar _ = NewParser\n",
-		"plain import":   "package msgfile\n\nimport \"" + shSyntax + "\"\n\nvar _ = syntax.NewParser\n",
+	put := func(d, rel, body string) {
+		p := filepath.Join(d, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the sabotages: a second reader in another file or package, under any
+	// import name, as a call or as a function value
+	for name, sab := range map[string]struct{ rel, body string }{
+		"aliased import":       {"msgfile/second.go", "package msgfile\n\nimport sh \"" + shSyntax + "\"\n\nvar _ = sh.NewParser\n"},
+		"dot import":           {"msgfile/second.go", "package msgfile\n\nimport . \"" + shSyntax + "\"\n\nvar _ = NewParser\n"},
+		"plain import":         {"msgfile/second.go", "package msgfile\n\nimport \"" + shSyntax + "\"\n\nvar _ = syntax.NewParser\n"},
+		"other package":        {"cmd/x/main.go", "package main\n\nimport s \"" + shSyntax + "\"\n\nfunc main() { _ = s.NewParser() }\n"},
+		"function value":       {"other/f.go", "package other\n\nimport \"" + shSyntax + "\"\n\nvar f = syntax.NewParser\n"},
+		"function value alias": {"other/f.go", "package other\n\nimport z \"" + shSyntax + "\"\n\nvar mk = z.NewParser\n\nfunc g() { mk() }\n"},
 	} {
 		d := t.TempDir()
-		if err := os.WriteFile(filepath.Join(d, "parse.go"), parseGo, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(d, "second.go"), []byte(extra), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		put(d, "msgfile/parse.go", string(parseGo))
+		put(d, sab.rel, sab.body)
 		if bad := parserUse(t, d); len(bad) == 0 {
 			t.Errorf("%s: a second reader was not detected", name)
 		}
@@ -130,10 +145,8 @@ func TestEveryParseGoesThroughTheChokePoint(t *testing.T) {
 	// a second construction inside parse.go itself, under an alias
 	d := t.TempDir()
 	twice := strings.Replace(string(parseGo), "\"mvdan.cc/sh/v3/syntax\"", "syn \""+shSyntax+"\"", 1)
-	twice = strings.ReplaceAll(twice, "syntax.", "syn.") + "\nvar _ = syn.NewParser()\n"
-	if err := os.WriteFile(filepath.Join(d, "parse.go"), []byte(twice), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	twice = strings.ReplaceAll(twice, "syntax.", "syn.") + "\nvar _ = syn.NewParser\n"
+	put(d, "msgfile/parse.go", twice)
 	if bad := parserUse(t, d); len(bad) == 0 {
 		t.Errorf("a second construction in parse.go was not detected")
 	}
@@ -196,5 +209,23 @@ func TestNestedChecksRunAfterTheAncestorWalk(t *testing.T) {
 	sabotaged := string(src) + "\nfunc (w *walker) sabotage() {\n\tsyntax.Walk(nil, func(n syntax.Node) bool { check(\"a\", \"/\", \"/h\", nil, 0); return true })\n}\n"
 	if bad := checkCalls(t, []byte(sabotaged)); len(bad) == 0 {
 		t.Errorf("a nested check inside the walk callback was not detected")
+	}
+}
+
+// ⛔ a wrapper with nothing left to run (`env`, `nohup`, `command`, `exec`) leaves
+// no words after the unwrap: the guard returns, it does not index. Both sides: the
+// bare wrapper is admitted without a panic, the wrapped dangerous text is found.
+func TestWrapperWithNothingToRunIsAdmitted(t *testing.T) {
+	for _, cmd := range []string{"env", "nohup", "command", "exec", "env -i", "env FOO=1", "nice -n 5", "time"} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%q: panicked: %v", cmd, r)
+				}
+			}()
+			if f := Check(cmd, "/work", "/home/u"); f.Found() {
+				t.Errorf("%q: a wrapper with nothing to run was refused: %q", cmd, f.Why)
+			}
+		}()
 	}
 }
