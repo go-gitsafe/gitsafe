@@ -122,11 +122,22 @@ const (
 	// involve a message file or a shell is refused: parsing one just under the
 	// hook's own 2 MiB input cap peaked at 892 MiB resident.
 	MaxCommand = 256 << 10
+	// MaxMemory is the one byte budget of a Check: every string the walk builds
+	// (each word, each text passed to eval or a shell, each tracked directory,
+	// each copy of $PWD) is charged to it, and a command that would build more is
+	// refused. ⛔ Bounding the named copy was not enough: a cd to a path built by
+	// repeated expansion, with one $PWD per word, reached 1 GiB from 404 bytes.
+	MaxMemory = 16 << 20
+	// TreeFactor is the bytes of syntax tree charged for each byte of a script
+	// the parser reads (measured: the tree of a run of `a;` is about 30 times its
+	// text, the parser's own nodes are not otherwise bounded).
+	TreeFactor = 40
 )
 
 // budget is what is left of the bounds.
 type budget struct {
 	resolves, bytes int
+	mem             int // bytes charged to MaxMemory, on the heaviest reading
 	deadline        time.Time
 }
 
@@ -206,7 +217,7 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 	switch name {
 	case "env":
 		valued = "uCSPa" // -S is read by envSplit before this; kept so a lone -S never reads as a command
-	case "command", "builtin", "nohup", "noglob", "nocorrect", "xcrun":
+	case "command", "builtin", "nohup", "noglob", "nocorrect", "xcrun", "busybox":
 	case "time":
 		valued = "of" // /usr/bin/time -o file, -f format
 	case "arch":
@@ -331,6 +342,13 @@ func targets(name string, args []string, dir *string, home string) []target {
 				i++
 			case !strings.HasPrefix(a, "-"):
 				sub = a
+				if strings.Contains(a, unknown) {
+					// an expansion the text does not give may be empty (the
+					// next word is then the subcommand) or be the subcommand:
+					// read the operands as a commit's, which refuses at worst a
+					// path that would have been refused anyway.
+					sub = "commit"
+				}
 				args = args[i+1:]
 			}
 			if sub != "" {

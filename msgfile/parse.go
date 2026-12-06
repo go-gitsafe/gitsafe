@@ -34,6 +34,11 @@ func Check(cmd, cwd, home string) Finding {
 // check is Check with its bounds; depth is how deep a nested command is.
 func check(cmd, cwd, home string, b *budget, depth int) Finding {
 	parsed := 0
+	// the parser's tree is memory too, and the tree of a script lives while the
+	// scripts nested in it are read: it is charged before it is built.
+	if b.mem += TreeFactor * len(cmd); b.mem > MaxMemory {
+		return refuse(cmd, "the command makes this check build more than "+strconv.Itoa(MaxMemory)+" bytes of text and syntax tree (nested scripts, $PWD copies, long words); split it", "")
+	}
 	start := *b
 	most := start
 	for _, v := range variants {
@@ -50,8 +55,9 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 		}
 		most.resolves = max(most.resolves, vb.resolves)
 		most.bytes = max(most.bytes, vb.bytes)
+		most.mem = max(most.mem, vb.mem)
 	}
-	b.resolves, b.bytes = most.resolves, most.bytes
+	b.resolves, b.bytes, b.mem = most.resolves, most.bytes, most.mem
 	if parsed == 0 {
 		return refuse(cmd, "the command is not shell this check can read, so it cannot tell whether it names a message file in the scratchpad root; rewrite it plainly", "")
 	}
@@ -124,11 +130,17 @@ func (w *walker) run(f *syntax.File) Finding {
 	return w.found
 }
 
+// fold lower-cases a command name the way a volume that ignores case compares
+// it: through upper case, so the long s of "ſh" is the s of "sh" (APFS folds
+// it, strings.ToLower does not).
+func fold(name string) string { return strings.ToLower(strings.ToUpper(name)) }
+
 // isShell reports whether name is a shell that runs a script it is given with
 // -c, on a here-document or on a here-string.
 func isShell(name string) bool {
 	switch name {
-	case "bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish":
+	case "bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish",
+		"rbash", "rzsh", "ash", "mksh", "pdksh", "oksh", "yash", "posh", "pwsh":
 		return true
 	}
 	return false
@@ -136,6 +148,9 @@ func isShell(name string) bool {
 
 // script checks the text of eval, `sh -c` or a shell's input, which runs in dir.
 func (w *walker) script(text, dir string) {
+	if !w.charge(len(text)) {
+		return
+	}
 	if w.depth+w.nest >= MaxDepth {
 		w.found = refuse(text, "commands nested more than "+strconv.Itoa(MaxDepth)+" deep are not read here; flatten it", "")
 		return
@@ -153,7 +168,7 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	}
 	d := w.dir
 	for len(words) > 0 {
-		name := strings.ToLower(filepath.Base(words[0]))
+		name := fold(filepath.Base(words[0]))
 		if name == "env" {
 			if text, rest, ok := envSplit(words[1:]); ok {
 				// env -S 'words': the string is split into the command to run.
@@ -163,8 +178,10 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 				return
 			}
 			if p := envChdir(words[1:]); p != "" {
-				if q, ok := expandIn(p, w.home, d); ok {
-					d = absolute(d, q)
+				if q, ok := w.dirOf("env", p, d); ok {
+					d = absolute(d, q) // dirOf has bounded it
+				} else if w.found.Found() {
+					return
 				}
 			}
 		}
@@ -177,7 +194,7 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	if len(words) == 0 {
 		return
 	}
-	name := strings.ToLower(filepath.Base(words[0]))
+	name := fold(filepath.Base(words[0]))
 	args := words[1:]
 	switch {
 	case name == "eval":
@@ -198,6 +215,30 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		}
 		return
 	case isShell(name):
+		if name == "fish" {
+			// fish -C 'cmd' / --init-command=cmd / --command runs cmd as -c does.
+			for i, x := range args {
+				text, has := "", false
+				switch {
+				case x == "-C" || x == "--init-command" || x == "--command":
+					if i+1 < len(args) {
+						text, has = args[i+1], true
+					}
+				case strings.HasPrefix(x, "--init-command="):
+					text, has = x[len("--init-command="):], true
+				case strings.HasPrefix(x, "--command="):
+					text, has = x[len("--command="):], true
+				case strings.HasPrefix(x, "-C") && len(x) > 2 && x[1] == 'C':
+					text, has = x[2:], true
+				}
+				if has {
+					w.script(text, d)
+					if w.found.Found() {
+						return
+					}
+				}
+			}
+		}
 		sh := parseShell(args)
 		switch {
 		case sh.inert:
@@ -243,7 +284,7 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		case a[0] == "-":
 			// the previous directory: not known from the text.
 		default:
-			if p, ok := expandIn(a[0], w.home, d); ok {
+			if p, ok := w.dirOf(name, a[0], d); ok {
 				if name == "pushd" {
 					w.pushed = append(w.pushed, w.dir)
 				}
@@ -494,7 +535,43 @@ const unknown = "$_"
 func (w *walker) word(wd *syntax.Word, raw bool) string {
 	var sb strings.Builder
 	w.parts(&sb, wd.Parts, false, raw)
+	if !w.charge(sb.Len()) {
+		return ""
+	}
 	return sb.String()
+}
+
+// charge spends n bytes of the one memory budget; it refuses the command, and
+// reports false, when the budget is spent. Every string the walk builds goes
+// through here before it is built: a site that grows memory without charging it
+// is the defect, not the budget.
+func (w *walker) charge(n int) bool {
+	w.b.mem += n
+	if w.b.mem > MaxMemory {
+		if !w.found.Found() {
+			w.found = refuse("", "the command makes this check build more than "+strconv.Itoa(MaxMemory)+" bytes of text ($PWD copies, long words, nested scripts); split it", "")
+		}
+		return false
+	}
+	return true
+}
+
+// dirOf expands a directory operand of cd, pushd or env -C within d and checks
+// that the directory it leads to is within MaxPath and the memory budget. The
+// refusal is in w.found when ok is false and the path was too long or too heavy.
+func (w *walker) dirOf(name, operand, d string) (string, bool) {
+	p, ok := expandIn(operand, w.home, d)
+	if !ok {
+		return "", false
+	}
+	if n := len(absolute(d, p)); n > MaxPath {
+		w.found = refuse(name, "a directory whose path is over "+strconv.Itoa(MaxPath)+" bytes is not tracked here; use a shorter path", "")
+		return "", false
+	}
+	if !w.charge(len(p) + len(d)) {
+		return "", false
+	}
+	return p, true
 }
 
 func (w *walker) parts(sb *strings.Builder, ps []syntax.WordPart, dq, raw bool) {
@@ -517,6 +594,9 @@ func (w *walker) parts(sb *strings.Builder, ps []syntax.WordPart, dq, raw bool) 
 			case "$HOME", "${HOME}":
 				sb.WriteString(s)
 			case "$PWD", "${PWD}":
+				if !w.charge(len(w.dir)) {
+					return
+				}
 				if w.dir == "" {
 					sb.WriteString(unknown)
 				} else {

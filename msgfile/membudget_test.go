@@ -1,0 +1,275 @@
+package msgfile
+
+import (
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// repro404 is the 404-byte command that made the check build a gigabyte: each
+// `cd ${PWD}${PWD}` doubles the directory the walk tracks. It is also a corpus
+// entry of FuzzCheck (testdata/fuzz/FuzzCheck/pwd-doubling-404-bytes).
+func repro404() string {
+	return "cd /aaaaaaaaaaaaaaa;" + strings.Repeat("cd ${PWD}${PWD};", 24)
+}
+
+// allocated is the bytes the program has allocated since it started; the
+// difference of two readings bounds the peak heap of what ran between them.
+func allocated() uint64 {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.TotalAlloc
+}
+
+// memCeiling is what one Check may allocate for a command of n bytes: the
+// parser's tree (a few times the text, three readings of it), the bound of the
+// one budget, and a constant. Anything above is an allocation the budget does
+// not charge.
+func memCeiling(n int) uint64 { return uint64(64*n) + 6*MaxMemory + 8<<20 }
+
+// the path bound stops the doubling of the directory first; with a directory
+// just under it, the copies of $PWD in one word are what only the budget stops.
+func TestBudgetRefusesWhatThePathBoundDoesNot(t *testing.T) {
+	cmd := "cd /" + strings.Repeat("a", 4000) + ";: " + strings.Repeat("${PWD}", 30000)
+	before := allocated()
+	f := Check(cmd, "/tmp", "/h")
+	used := allocated() - before
+	if !f.Found() || !strings.Contains(f.Why, "build more than") {
+		t.Fatalf("want the memory budget's refusal, got found=%v why=%q", f.Found(), f.Why)
+	}
+	if used > memCeiling(len(cmd)) {
+		t.Fatalf("allocated %d bytes, over %d", used, memCeiling(len(cmd)))
+	}
+}
+
+func TestRepro404IsRefusedByTheBudget(t *testing.T) {
+	cmd := repro404()
+	if len(cmd) != 404 {
+		t.Fatalf("the repro is %d bytes, not 404", len(cmd))
+	}
+	before := allocated()
+	f := Check(cmd, "/tmp", "/h")
+	used := allocated() - before
+	if !f.Found() || !(strings.Contains(f.Why, "build more than") || strings.Contains(f.Why, "over 4096 bytes")) {
+		t.Fatalf("want a refusal by a bound, got found=%v why=%q", f.Found(), f.Why)
+	}
+	if used > memCeiling(len(cmd)) {
+		t.Fatalf("a 404-byte command allocated %d bytes, over %d", used, memCeiling(len(cmd)))
+	}
+}
+
+// the budget is the only allocator of growth: each shape that multiplies its
+// input (a copy of the directory, a long word, a script nested in a script) is
+// refused or stays under the ceiling, whatever its length.
+func TestBudgetIsTheOnlyGrowth(t *testing.T) {
+	big := strings.Repeat("a", 3000)
+	for name, cmd := range map[string]string{
+		"pwd doubling":      repro404(),
+		"pwd in one word":   "cd /" + big + ";: ${PWD}" + strings.Repeat("$PWD", 400),
+		"pwd in eval":       "cd /" + big + ";eval : ${PWD}" + strings.Repeat("$PWD", 400),
+		"nested scripts":    "sh -c \"eval \\\"sh -c 'eval " + strings.Repeat("a;", 20000) + "'\\\"\"",
+		"pushd doubling":    "cd /aaaaaaaaaaaaaaa;" + strings.Repeat("pushd ${PWD}${PWD};", 24),
+		"env -C doubling":   "cd /aaaaaaaaaaaaaaa;" + strings.Repeat("env -C ${PWD}${PWD} :;", 24),
+		"heredoc into sh":   "cd /" + big + ";sh <<EOF\n" + strings.Repeat("${PWD}", 600) + "\nEOF",
+		"words of the arg":  "echo " + strings.Repeat("x", 100000),
+		"many short words":  strings.Repeat("echo a;", 30000),
+		"here-string to sh": "cd /" + big + ";sh <<< " + strings.Repeat("${PWD}", 600),
+	} {
+		before := allocated()
+		Check(cmd, "/tmp", "/h")
+		if used := allocated() - before; used > memCeiling(len(cmd)) {
+			t.Errorf("%s: a %d-byte command allocated %d bytes, over %d", name, len(cmd), used, memCeiling(len(cmd)))
+		}
+	}
+}
+
+// the memory budget is charged in one place, and exceeding it is a refusal.
+func TestChargeRefusesOverTheBudget(t *testing.T) {
+	w := &walker{b: &budget{}}
+	if !w.charge(MaxMemory) || w.found.Found() {
+		t.Fatalf("MaxMemory bytes must fit")
+	}
+	if w.charge(1) || !w.found.Found() {
+		t.Fatalf("one byte over must refuse")
+	}
+	w = &walker{b: &budget{}}
+	if w.charge(MaxMemory+1) || !w.found.Found() {
+		t.Fatalf("a single charge over the budget must refuse")
+	}
+}
+
+// the shells and shapes the round-8 reviews named.
+func TestRound8Shells(t *testing.T) {
+	root, _, _, _, home := world(t)
+	_ = root
+	const m = "/x/claude-1/scratchpad/m.txt" // a file outside any scratch root of this machine
+	bad := "git commit -F " + m
+	if !Check(bad, "/tmp", home).Found() {
+		t.Fatalf("the bare command %q must be refused for this test to mean anything", bad)
+	}
+	for name, cmd := range map[string]string{
+		"long s on a folding volume": "ſh -c '" + bad + "'",
+		"fish -C":                    "fish -C '" + bad + "'",
+		"fish -C glued":              "fish -C'" + bad + "'",
+		"fish --init-command=":       "fish --init-command='" + bad + "'",
+		"fish --command":             "fish --command '" + bad + "'",
+		"rbash":                      "rbash -c '" + bad + "'",
+		"ash":                        "ash -c '" + bad + "'",
+		"mksh":                       "mksh -c '" + bad + "'",
+		"yash":                       "yash -c '" + bad + "'",
+		"busybox sh":                 "busybox sh -c '" + bad + "'",
+		"empty expansion":            "E=; git $E commit -F " + m,
+		"dollar-quoted sh":           "$'sh' -c '" + bad + "'",
+		"dollar-quoted escape":       "$'s'h -c '" + bad + "'",
+		"dollar-string sh":           "$\"sh\" -c '" + bad + "'",
+	} {
+		if !mayInvolve(cmd) {
+			t.Errorf("%s: the pre-check dismissed %q", name, cmd)
+		}
+		want := Check(bad, "/tmp", home).Found()
+		if got := Check(cmd, "/tmp", home).Found(); got != want {
+			t.Errorf("%s: %q found=%v, the bare command found=%v", name, cmd, got, want)
+		}
+	}
+}
+
+// the sites that build text each charge the one budget, and each refuses the
+// moment it is spent: one test per site, a verdict on both sides.
+func TestEverySiteChargesTheBudget(t *testing.T) {
+	spent := func() *walker {
+		return &walker{home: "/h", dir: "/tmp", b: &budget{mem: MaxMemory, deadline: time.Now().Add(MaxTime)}}
+	}
+	fresh := func() *walker {
+		return &walker{home: "/h", dir: "/tmp", b: &budget{deadline: time.Now().Add(MaxTime)}}
+	}
+	over := func(w *walker) bool {
+		return w.found.Found() && strings.Contains(w.found.Why, "build more than")
+	}
+
+	w := spent()
+	w.script("a", "/tmp")
+	if !over(w) {
+		t.Errorf("script: a spent budget must refuse, got %+v", w.found)
+	}
+	w = fresh()
+	w.script("a", "/tmp")
+	if w.b.mem != 2+TreeFactor { // the text, its tree, and the word "a" it spells
+		t.Errorf("script: charged %d bytes, want %d", w.b.mem, 2+TreeFactor)
+	}
+	if w = fresh(); true {
+		w.script("a", "/tmp")
+		if w.found.Found() {
+			t.Errorf("script: a fresh budget must not refuse: %+v", w.found)
+		}
+	}
+
+	w = spent()
+	if got := wordOf(t, w, "ab"); got != "" || !over(w) {
+		t.Errorf("word: a spent budget must refuse and build nothing, got %q %+v", got, w.found)
+	}
+	if w = fresh(); wordOf(t, w, "ab") != "ab" || w.found.Found() {
+		t.Errorf("word: a fresh budget must spell the word: %+v", w.found)
+	}
+
+	w = spent()
+	if p, ok := w.dirOf("cd", "x", "/tmp"); ok || p != "" || !over(w) {
+		t.Errorf("dirOf: a spent budget must refuse, got %q %v %+v", p, ok, w.found)
+	}
+	w = fresh()
+	if p, ok := w.dirOf("cd", "x", "/tmp"); !ok || p != "x" || w.found.Found() {
+		t.Errorf("dirOf: a fresh budget must give the directory, got %q %v %+v", p, ok, w.found)
+	}
+	// a path just under and just over MaxPath.
+	w = fresh()
+	if _, ok := w.dirOf("cd", strings.Repeat("a", MaxPath-len("/tmp/")), "/tmp"); !ok || w.found.Found() {
+		t.Errorf("dirOf: a path of exactly MaxPath bytes is allowed: %+v", w.found)
+	}
+	w = fresh()
+	if _, ok := w.dirOf("cd", strings.Repeat("a", MaxPath-len("/tmp/")+1), "/tmp"); ok || !strings.Contains(w.found.Why, "over 4096 bytes") {
+		t.Errorf("dirOf: a path of MaxPath+1 bytes must be refused: %+v", w.found)
+	}
+	// an operand the walk cannot expand is not a refusal: the directory is unknown.
+	w = fresh()
+	if p, ok := w.dirOf("cd", "$(x)", "/tmp"); ok || p != "" || w.found.Found() {
+		t.Errorf("dirOf: an unexpandable operand is unknown, not refused: %q %v %+v", p, ok, w.found)
+	}
+}
+
+// env -C with a directory the walk refuses ends the call (the first refusal
+// stands); with one it cannot expand, the command it wraps is still read.
+func TestEnvChdirRefusalEndsTheCall(t *testing.T) {
+	const m = "/x/claude-1/scratchpad/m.txt"
+	f := Check("env -C "+strings.Repeat("a", MaxPath+1)+" sh -c 'git commit -F "+m+"'", "/tmp", "/h")
+	if !f.Found() || !strings.Contains(f.Why, "over 4096 bytes") {
+		t.Errorf("the path refusal must stand, got %+v", f)
+	}
+	f = Check("env -C \"$(x)\" sh -c 'git commit -F "+m+"'", "/tmp", "/h")
+	if !f.Found() || f.Path != m {
+		t.Errorf("an unknown directory must not hide the wrapped command, got %+v", f)
+	}
+}
+
+// the syntax tree of a script is charged before it is built, and nested scripts
+// add up: two reads of a 200 KB script do not fit, one does.
+func TestTreeIsChargedBeforeItIsBuilt(t *testing.T) {
+	body := strings.Repeat(":;", 120000)
+	if f := Check("eval '"+body+"'", "/tmp", "/h"); f.Found() && strings.Contains(f.Why, "syntax tree") {
+		// one read of the outer text and one of the nested: 2 x 40 x 200 KB over 16 MiB.
+	} else {
+		t.Errorf("nested 200 KB scripts must be refused by the tree charge, got found=%v why=%q", f.Found(), f.Why)
+	}
+	one := strings.Repeat(":;", 5000) // small enough for the time bound under -race too
+	if f := Check("eval '"+one+"'", "/tmp", "/h"); f.Found() {
+		t.Errorf("a nested 100 KB script fits the budget: %+v", f)
+	}
+}
+
+// pre-check: a byte outside ASCII is never dismissed, and the byte below it is.
+func TestPrecheckSendsNonASCIIToTheParser(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"ſh -c echo", true}, {"\x80", true}, {"\xff", true}, {"\x7f", false}, {"ls -l", false},
+	} {
+		if got := mayInvolve(c.cmd); got != c.want {
+			t.Errorf("mayInvolve(%q) = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+// a wrapper with nothing to wrap leaves no command: not a crash, not a finding.
+func TestWrapperWithNoCommandIsNotACrash(t *testing.T) {
+	for _, cmd := range []string{"env -i; sh -c :", "nohup; eval :", "command; bash -c :", "sudo -n; sh -c :"} {
+		done := make(chan string, 1)
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					done <- "the walk crashed on a wrapper with nothing to wrap"
+				}
+			}()
+			if f := Check(cmd, "/tmp", "/h"); f.Found() {
+				done <- "found: " + f.Why
+				return
+			}
+			done <- ""
+		}()
+		if got := <-done; got != "" {
+			t.Errorf("%q: %s", cmd, got)
+		}
+	}
+}
+
+// fish reads every -C: once one is refused, that refusal is the verdict.
+func TestFishInitCommandFirstRefusalWins(t *testing.T) {
+	const a, b = "/x/claude-1/scratchpad/a.txt", "/x/claude-1/scratchpad/b.txt"
+	f := Check("fish -C 'git commit -F "+a+"' -C 'git commit -F "+b+"'", "/tmp", "/h")
+	if !f.Found() || f.Path != a {
+		t.Errorf("the first refusal must stand, got %+v", f)
+	}
+	f = Check("fish -C ':' -C 'git commit -F "+b+"'", "/tmp", "/h")
+	if !f.Found() || f.Path != b {
+		t.Errorf("a clean first -C must not hide the second, got %+v", f)
+	}
+}

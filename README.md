@@ -2109,8 +2109,16 @@ that reads its script from a pipe, a redirection or the terminal (`echo ... | ba
 (a bash long option with one dash, an option name glued to its letter, an unknown
 long option with a value) makes it read every operand as text, so the `-c` string
 is not missed; command names are folded to lower case, since the default macOS
-volume ignores case. A command over 256 KiB that may name a message file or a
-shell is refused, not parsed (bounded CPU and memory).
+volume ignores case (also for a name outside ASCII, such as the long s of `ſh`).
+`ash`, `rbash`, `mksh`, `yash`, `busybox sh` and `fish -C`/`--init-command` are
+read like the other shells. One memory budget (16 MiB, `MaxMemory`) is charged by
+every word, `$PWD` copy, `cd`/`pushd`/`env -C` directory and nested script, and
+the parser's tree is charged at 40 bytes per script byte; a command that exceeds
+it is refused ("build more than ... bytes"), so a short command cannot make the
+check allocate a gigabyte. A command over 256 KiB that may name a message file or
+a shell is refused, not parsed (bounded CPU and memory); this refuses unrelated
+commands too, such as a large `git commit -m` or a long here-document that
+mentions `sh`, which must then be split or written to a file.
 `source` / `.` are NOT refused (activating a virtual environment is a normal
 command): a stated limit. The parser is built only when the command can involve a
 message file (commit or tag with `-F`/`--file`, `--body-file`, `--notes-file`, a

@@ -13,8 +13,15 @@ import "strings"
 // backslash or a brace expansion can build a word from pieces, so either one
 // sends the command to the parser.
 func mayInvolve(cmd string) bool {
-	if strings.ContainsAny(cmd, "\\{") {
+	if strings.ContainsAny(cmd, "\\{`") || strings.Contains(cmd, "$'") || strings.Contains(cmd, "$\"") {
 		return true
+	}
+	// a name outside ASCII may fold to a shell on a volume that ignores case
+	// (the long s of "ſh" is an s there); this test does not fold, the parser does.
+	for i := 0; i < len(cmd); i++ {
+		if cmd[i] >= 0x80 {
+			return true
+		}
 	}
 	t := cmd
 	if strings.ContainsAny(t, "'\"") {

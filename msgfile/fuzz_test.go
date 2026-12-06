@@ -54,7 +54,11 @@ func FuzzCheck(f *testing.F) {
 			return
 		}
 		start := time.Now()
+		mem0 := allocated()
 		base := Check(s, "/x/claude-1/scratchpad", "/h")
+		if used := allocated() - mem0; used > memCeiling(len(s)) {
+			t.Fatalf("a %d-byte command allocated %d bytes, over %d: growth the budget does not charge", len(s), used, memCeiling(len(s)))
+		}
 		if d := time.Since(start); d > 5*time.Second {
 			t.Fatalf("took %v", d)
 		}

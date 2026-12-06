@@ -61,7 +61,7 @@ func wordOf(t *testing.T, w *walker, in string) string {
 
 // The pieces a word is made of.
 func TestWordSpelling(t *testing.T) {
-	w := &walker{dir: "/d"}
+	w := &walker{dir: "/d", b: &budget{}}
 	for in, want := range map[string]string{
 		`a`:        "a",
 		`'a b'`:    "a b",
@@ -85,7 +85,7 @@ func TestWordSpelling(t *testing.T) {
 			t.Errorf("word(%s) = %q, want %q", in, got, want)
 		}
 	}
-	empty := &walker{}
+	empty := &walker{b: &budget{}}
 	if got := wordOf(t, empty, `$PWD`); got != unknown {
 		t.Errorf("$PWD with no directory = %q", got)
 	}
