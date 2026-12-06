@@ -28,6 +28,7 @@ func nestedExpansion(n int) string {
 // adversarial are the shapes of rounds 9 and 10 that multiplied work by depth.
 func adversarial() map[string]string {
 	plain := strings.Repeat("a ", 5000)
+	longDir := "cd /" + strings.Repeat("d", MaxPath-8) + "; "
 	return map[string]string{
 		"7 nested eval, 10 KB payload":    nestedEval(7, plain),
 		"8 nested eval, 10 KB payload":    nestedEval(8, plain),
@@ -36,6 +37,11 @@ func adversarial() map[string]string {
 		"nested expansion 32 KiB":         nestedExpansion(32 << 10),
 		"nested expansion in eval 16 KiB": "eval " + quote1(nestedExpansion(16<<10)),
 		"nested substitution":             strings.Repeat("$(", 7) + plain + strings.Repeat(")", 7),
+		// round 11: the memo key once copied the directory on every call, a hit included
+		"long directory, short evals":        longDir + strings.Repeat("eval 'a'; ", 15000),
+		"long directory, short evals, nl":    longDir + strings.Repeat("eval 'a'\n", 17000),
+		"long directory, here-string shells": longDir + strings.Repeat("sh <<< a; ", 15000),
+		"long directory, repeated eval text": longDir + "eval " + quote1(strings.Repeat("eval 'a'; ", 300)),
 	}
 }
 

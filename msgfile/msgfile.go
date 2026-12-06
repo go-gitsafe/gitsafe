@@ -149,7 +149,7 @@ type budget struct {
 	resolves, bytes int
 	mem             int // bytes charged to MaxMemory, on the heaviest reading
 	deadline        time.Time
-	seen            map[string]struct{} // nested texts already read clean (depth, dir, text)
+	seen            map[seenKey]struct{} // nested texts already read clean (depth, dir, text)
 }
 
 // resolveFn resolves a path; a test replaces it with one that never returns.

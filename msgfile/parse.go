@@ -26,7 +26,7 @@ func Check(cmd, cwd, home string) Finding {
 	if len(cmd) > MaxCommand {
 		return refuse("", "a command over "+strconv.Itoa(MaxCommand)+" bytes that may name a message file or run a shell is not read here; split it or put the long text in a file", "")
 	}
-	b := &budget{deadline: time.Now().Add(MaxTime), seen: map[string]struct{}{}}
+	b := &budget{deadline: time.Now().Add(MaxTime), seen: map[seenKey]struct{}{}}
 	return check(cmd, cwd, home, b, 0)
 }
 
@@ -179,6 +179,12 @@ func isShell(name string) bool {
 	return false
 }
 
+// seenKey names a nested text read clean; comparing it allocates nothing.
+type seenKey struct {
+	depth     int
+	dir, text string
+}
+
 // script checks the text of eval, `sh -c` or a shell's input, which runs in dir.
 func (w *walker) script(text, dir string) {
 	if !w.charge(len(text)) {
@@ -191,7 +197,9 @@ func (w *walker) script(text, dir string) {
 	// a nested text read clean once, in the same directory and at the same depth,
 	// reads clean again: the second dialect (and a repeated text) do not re-read it.
 	// ⛔ Without this each level was read once per dialect of the level above: 2^depth.
-	key := strconv.Itoa(w.depth+w.nest) + "\x00" + dir + "\x00" + text
+	// ⛔ A struct key: a concatenated string allocated len(dir)+len(text) on every call, a
+	// hit included, and the directory (up to MaxPath) was charged nowhere.
+	key := seenKey{depth: w.depth + w.nest, dir: dir, text: text}
 	if _, ok := w.b.seen[key]; ok {
 		return
 	}

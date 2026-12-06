@@ -2145,7 +2145,14 @@ IS read pessimistically). A shell outside the list (versioned names such as
 on, and the path of a shell is read correctly. fish options spelled as a short
 option in a cluster, an abbreviated long option or a second command option
 after a first one are not read: fish is not installed on these machines (inferred,
-not measured). `ghadvisory --body-file` is read like `ghissue`'s; `ghmerge` takes
+not measured). A `cd` made inside `eval` text is applied to that text only, not to
+the statements after it (a real shell keeps it): the nested reading cannot hand its
+directory back without reading the text twice, and it needs a deliberate spelling.
+The parser's own stack is not in `MaxMemory`: text made of one opening grouping
+character repeated to the 155 KiB threshold is refused as unreadable, but its
+recursion grew the goroutine stack to 33 MiB and the resident set to 112 MiB
+(measured by the reviewer), so `MaxMemory` bounds the heap, not the process.
+`ghadvisory --body-file` is read like `ghissue`'s; `ghmerge` takes
 no file.
 `source` / `.` are NOT refused (activating a virtual environment is a normal
 command): a stated limit. The parser is built when the command can involve a
