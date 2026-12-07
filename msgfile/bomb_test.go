@@ -136,7 +136,7 @@ func TestNestingBombIsRefusedWithBoundedResidentSet(t *testing.T) {
 	}
 	// exact under load: the goroutine stacks the runtime reserved. A tree of
 	// maxTreeDepth levels costs about 2 KiB a level.
-	stackLimit := int64(16 << 20)
+	stackLimit := int64(maxStackSys)
 	if raceOn {
 		stackLimit *= 4
 	}
@@ -165,6 +165,17 @@ func TestNestingBombIsRefusedWithBoundedResidentSet(t *testing.T) {
 // 41-50 MiB; the bound is 2 times that worst (100 MiB). The exact assertions are
 // the in-process ones above.
 const maxNestRSS = 100 << 20
+
+// maxStackSys is the authority on nesting: the goroutine stacks the runtime
+// reserved (exact under load). Measured per shape, one child each, over the 121
+// stacking shapes and the 211 admitted call shapes: the worst is 8 MiB on an idle
+// machine and 12 MiB on a loaded one (the reviewers: 8.5 MiB over 634 shapes). The
+// same shapes on a build that reads each nested text inside the ancestor's walk
+// (TestStackingShapesGoRedWhenTheNestedCheckIsInlined) reach 16.8 MiB at least and
+// 64 MiB at most. The bound sits between the two: 1.33 times the loaded worst, 2
+// times the idle worst, and just under the lowest mutant value, so a regression
+// that merely doubles the stacks is red. It is not loosened for load.
+const maxStackSys = 16 << 20
 
 // maxCallRSS bounds ONE call: a child that parses a single worst admitted text.
 // Measured here over 30 runs of every admitted shape (211 of them, the nested-level
@@ -199,8 +210,15 @@ func TestOneWorstCallHasBoundedResidentSet(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	admittedGrown, admittedFable := 0, 0
+	admittedGrown, admittedFable, admittedStack := 0, 0, 0
 	defer func() {
+		if admittedStack == 0 {
+			t.Errorf("no stacking shape was admitted: the sum of nested stacks was not measured")
+		}
+		t.Logf("%d stacking shapes admitted", admittedStack)
+		if os.Getenv("GITSAFE_CALL_ONLY") != "" {
+			return // a class run alone (the mutant test) holds the others unmeasured
+		}
 		if admittedFable == 0 {
 			t.Errorf("no fable-class shape was admitted: its stack was not measured")
 		}
@@ -211,6 +229,9 @@ func TestOneWorstCallHasBoundedResidentSet(t *testing.T) {
 		t.Logf("%d grown shapes admitted", admittedGrown)
 	}()
 	for _, o := range shapes {
+		if p := os.Getenv("GITSAFE_CALL_ONLY"); p != "" && !strings.HasPrefix(o, p) {
+			continue // the mutant test runs the stacking class alone
+		}
 		cmd := exec.Command(exe, "-test.run", "^TestOneWorstCallHasBoundedResidentSet$", "-test.count=1")
 		cmd.Env = append(os.Environ(), "GITSAFE_CALL_CHILD="+o, "GOMEMLIMIT=256MiB")
 		out, err := cmd.CombinedOutput()
@@ -231,7 +252,10 @@ func TestOneWorstCallHasBoundedResidentSet(t *testing.T) {
 		if strings.HasPrefix(o, "fable") && strings.Contains(string(out), "VERDICT|false") {
 			admittedFable++
 		}
-		stackLimit, limit := int64(16<<20), int64(maxCallRSS)
+		if strings.HasPrefix(o, "stack ") && strings.Contains(string(out), "VERDICT|false") {
+			admittedStack++
+		}
+		stackLimit, limit := int64(maxStackSys), int64(maxCallRSS)
 		if raceOn {
 			stackLimit *= 4
 			limit *= 4

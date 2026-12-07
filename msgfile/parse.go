@@ -74,6 +74,9 @@ func check(cmd, cwd, home string, b *budget, depth int) Finding {
 			n := w.pending[i]
 			fd = check(n.text, n.dir, home, &vb, n.depth)
 		}
+		if !fd.Found() && w.late.Found() {
+			fd = w.late
+		}
 		if fd.Found() {
 			return fd
 		}
@@ -122,6 +125,10 @@ type walker struct {
 	// text's Walk returned (see check), so the parser stacks of the nesting levels
 	// never add up: one level's recursion is over when the next one's begins.
 	pending []nested
+	// late is a refusal about the command as a whole (a shell that also reads its
+	// script from stdin): it stands only if no nested text is refused first, so the
+	// reason a caller reads names the bound that refused, not this one.
+	late Finding
 }
 
 // nested is a text to read, in the directory and at the depth it runs at.
@@ -378,8 +385,8 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 				w.script(w.word(r.Word, false), d)
 			}
 		}
-		if !seen && sh.stdin {
-			w.found = refuse(name, "a shell reading its script from a pipe, a redirection or the terminal runs text this check cannot see, so it cannot tell whether it names a message file in the scratchpad root; pass the script with -c '...' or a heredoc, or run a script file", "")
+		if !seen && sh.stdin && !w.found.Found() {
+			w.late = refuse(name, "a shell reading its script from a pipe, a redirection or the terminal runs text this check cannot see, so it cannot tell whether it names a message file in the scratchpad root; pass the script with -c '...' or a heredoc, or run a script file", "")
 		}
 		return
 	}

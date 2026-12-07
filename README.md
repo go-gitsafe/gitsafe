@@ -2158,11 +2158,24 @@ applied in `check`, the one function that builds a parser, so it holds for EVERY
 text read, not the typed command only: an `eval`, `trap`, `sh -c`, here-document,
 here-string, `env -S` or `fish -C` text, which the walk grows by substituting the
 directory (up to 4096 bytes) for each `$PWD`, is refused over 8 KiB too (a 4 KB
-command had reached a tree depth of 19,985 and 62-78 MiB that way); a test fails
-if any identifier of ANY package of the module resolves (go/types) to the parser package's constructor or type outside the one call in `check` (an alias, a dot import, a function value, a package-level variable or a wrapper function counts), or if `check` is
-called from anywhere but its own body outside a closure. The nested texts are
+command had reached a tree depth of 19,985 and 62-78 MiB that way). A test
+checks the source of the module (go/types over every non-test file of every
+package, not a count per file): the shell parser's constructor, its type and its
+methods may be named only inside the body of `check` (an alias, a dot import, a
+function value, a package-level variable, a method value or expression, a helper
+in any file, a type argument of a generic all count and are refused), where
+`NewParser` and `Parse` each appear once; `check` may be named only by `Check` and
+by its own loop, never from a closure; no other package of the shell module
+(`shell`, `interp`, ...) is imported, and the package imports neither `reflect`,
+`unsafe` nor `plugin` and holds no `go:linkname`. The test is run against 34
+sabotaged trees and must be red on each. What it does not cover: code that reaches
+the parser without Go source naming it (assembly, a replaced dependency); that
+needs a review. The nested texts are
 queued while a text is walked and read after that walk returns, so the stack of
-one call is the deepest level's, not the sum of up to 8 levels. A command under
+one call is the deepest level's, not the sum of up to 8 levels; a MUTANT test
+builds the package with the nested text read inside the walk again and runs the
+stacking shapes (the reviewers' prefix, pipe and operator chains, 4 to 8 levels),
+which must exceed the stack bound (16.8 to 64 MiB measured). A command under
 8 KiB is also refused when a nested text grows over it (`cd` and `$PWD`); the
 round-14 fable review measured 46,118 compositions under 8 KiB that this now
 refuses (its measurement, not re-measured here). COST, measured on real tool calls: of 343,178
@@ -2177,7 +2190,8 @@ with more than 512 openers `( [ {` in all (`MaxNest`, never decremented) is
 refused. A test walks the tree the real parser builds for every admitted shape
 (each reviewer's, closed and open) and asserts it within the bound, with a control
 that goes red without the guard; the bomb test asserts the stack the runtime took
-(under 16 MiB; worst 12 MiB), the peak resident set of one child per admitted shape
+(under 16 MiB: the worst is 8 MiB on an idle machine and 12 MiB on a loaded one,
+and the mutant reaches 16.8 MiB or more), the peak resident set of one child per admitted shape
 (the nested-level ones and the fable review's reserved-word chain class included;
 worst 60 MiB over 30 runs on a loaded machine, test binary included; asserted
 under 120 MiB, twice the worst) and of the sum of all shapes in one process

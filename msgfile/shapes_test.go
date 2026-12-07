@@ -112,7 +112,80 @@ func callShapes() map[string]callShape {
 			}
 		}
 	}
+	// the STACKING class (round 16): the reviewers' generators, ported as they ran. A
+	// directory of a deep prefix, pipe or operator chain is substituted at the start of
+	// each nested text, and the next eval is that text's deepest leaf; if a nested
+	// text were read inside the ancestor's walk, the stacks of 4 to 8 levels would
+	// add up (16.8 MiB, 66 MiB measured with the nested check inlined).
+	for _, c := range []struct{ id, head, unit, tail string }{
+		{"bang", "/a;", "! ", ""},
+		{"pipe", "/a", "|a", "|"},
+		{"andand", "/a", "&&a", "&&"},
+		{"oror", "/a", "||a", "||"},
+		{"semi-amp", "/a", "&a", "&"},
+		{"time", "/a;", "time ", ""},
+		{"bangtime", "/a;", "! time ", ""},
+	} {
+		for _, k := range []int{4, 6, 7, 8} {
+			for _, dl := range []int{1900, 2800, 3300, 4000} {
+				dir := c.head + strings.Repeat(c.unit, (dl-len(c.head)-len(c.tail))/len(c.unit)) + c.tail
+				out[fmt.Sprintf("stack chain %s levels=%d dir=%d", c.id, k, dl)] = callShape{"cd '" + dir + "';eval \"" + stackWord(k, "$PWD") + "\"", "/tmp"}
+			}
+		}
+	}
+	for _, st := range []int{1700, 1900, 2000} {
+		out[fmt.Sprintf("stack first pipe %d x 7", st)] = callShape{stackFirst(st, 7), "/tmp"}
+	}
+	for _, lv := range []int{4, 8} {
+		out[fmt.Sprintf("stack pipe last %d", lv)] = callShape{stackLast(1900, lv, "$PWD"), "/tmp"}
+		out[fmt.Sprintf("stack pipe last x2 %d", lv)] = callShape{stackLast(1000, lv, "$PWD$PWD"), "/tmp"}
+		out[fmt.Sprintf("stack time %d", lv)] = callShape{stackTimed(600, lv), "/tmp"}
+	}
 	return out
+}
+
+// stackWord is the body of a double-quoted word that the walk turns into
+// "<dir> eval "<stackWord(k-1)>"".
+func stackWord(k int, copies string) string {
+	if k == 0 {
+		return copies
+	}
+	return copies + ` eval \"` + escDQ(stackWord(k-1, copies)) + `\"`
+}
+
+// escDQ escapes s for a double-quoted shell word.
+func escDQ(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(s)
+}
+
+// stackFirst: the eval is the FIRST stage of each nested pipeline (left-deep).
+func stackFirst(stages, levels int) string {
+	d := strings.Repeat("a|", stages) + "a"
+	arg := `"a"`
+	for k := 0; k < levels; k++ {
+		arg = `"eval ` + escDQ(arg) + `|$PWD|$PWD"`
+	}
+	return "cd '" + d + "'; eval " + arg
+}
+
+// stackLast: the eval is the LAST stage of the pipeline the directory spells.
+func stackLast(stages, levels int, pw string) string {
+	d := "/;" + strings.Repeat("a|", stages) + "a"
+	arg := `"a"`
+	for k := 0; k < levels; k++ {
+		arg = `"` + pw + `|eval ` + escDQ(arg) + `"`
+	}
+	return "cd '" + d + "'; eval " + arg
+}
+
+// stackTimed: the directory is a run of `time` prefixes, the eval the deepest statement.
+func stackTimed(n, levels int) string {
+	d := "/;" + strings.Repeat("time ", n)
+	arg := `"a"`
+	for k := 0; k < levels; k++ {
+		arg = `"$PWD eval ` + escDQ(arg) + `"`
+	}
+	return "cd '" + d + "'; eval " + arg
 }
 
 // dq is s as one double-quoted word.
