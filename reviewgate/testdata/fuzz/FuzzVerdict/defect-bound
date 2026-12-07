@@ -1,0 +1,2 @@
+go test fuzz v1
+string("Verdict: DEFECT at a7d7fd0bcaab54002e7afb2c1279a99bbd78fd3b")

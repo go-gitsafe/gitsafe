@@ -377,7 +377,7 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw, opener
 	if err := sha(it.Body, headSHA); err != nil {
 		return Result{}, fmt.Errorf("review %s: %w", raw, err)
 	}
-	word, err := verdict(it.Body)
+	word, err := verdict(it.Body, headSHA)
 	if err != nil {
 		return Result{}, fmt.Errorf("review %s: %w", raw, err)
 	}
@@ -448,31 +448,78 @@ func sha(body, head string) error {
 // (DEFECT and BLOCK included) refuses. Lines in a fenced code block are quoted
 // text, not the reviewer's, and a Markdown bold (`**Verdict:** SOUND`) is read as
 // the plain line.
-func verdict(body string) (string, error) {
-	var word string
-	for _, rest := range verdictRests(body) {
+//
+// A line may bind its verdict to a commit: `Verdict: MERGE-OK at <40-hex sha>`. The
+// SHA must be the whole head SHA of the pull request (head); another SHA or an
+// abbreviation refuses, naming both. Several lines must agree in word and, where
+// bound, in SHA (a bare line binds nothing, so beside a bound line of the same
+// word it agrees).
+func verdict(body, head string) (string, error) {
+	var word, sha, firstRaw string
+	for _, raw := range verdictRests(body) {
+		rest, bound := splitVerdict(raw) // rest is the word; bound the SHA, "" when bare
 		if blocking[rest] {
 			return "", fmt.Errorf("its verdict is %s", rest)
 		}
 		if !approving[rest] {
-			return "", fmt.Errorf("its verdict line %q is not one of MERGE, MERGE-OK, SOUND, APPROVE", "Verdict:"+rest)
+			return "", fmt.Errorf("its verdict line %q is not one of MERGE, MERGE-OK, SOUND, APPROVE", clip("Verdict:"+raw))
 		}
-		if word == "" {
-			word = rest
+		if bound != "" && bound != strings.ToLower(head) {
+			return "", fmt.Errorf("its verdict line %q is bound to %s, but the head SHA of the pull request is %s", clip("Verdict:"+raw), bound, head)
+		}
+		if firstRaw == "" {
+			word, sha, firstRaw = rest, bound, raw
+			continue
+		}
+		if rest != word || (bound != "" && sha != "" && bound != sha) {
+			return "", fmt.Errorf("its verdict lines disagree: %q and %q", clip("Verdict:"+firstRaw), clip("Verdict:"+raw))
+		}
+		if sha == "" {
+			sha = bound
 		}
 	}
-	if word == "" {
+	if firstRaw == "" {
 		return "", errNoVerdict
 	}
 	return word, nil
+}
+
+// Bounds on the untrusted verdict text: a line longer than maxVerdictLine or a body
+// of more than maxVerdictLines lines is never read past; each yields a
+// non-approving value, so it refuses rather than hides a later line.
+const (
+	maxVerdictLine  = 1024
+	maxVerdictLines = 4096
+	tooLong         = "<line too long>"
+	tooMany         = "<too many lines>"
+)
+
+var boundSHA = regexp.MustCompile(`^([A-Z-]+) at ([0-9a-fA-F]+)$`)
+
+// splitVerdict reads `WORD at HEX` into the word and the lower-case hex; anything
+// else is returned whole as the word with no SHA, as before (so it is judged
+// against the approving and blocking words unchanged).
+func splitVerdict(raw string) (word, sha string) {
+	if m := boundSHA.FindStringSubmatch(raw); m != nil {
+		return m[1], strings.ToLower(m[2])
+	}
+	return raw, ""
+}
+
+// clip bounds a quoted line in an error message.
+func clip(s string) string {
+	if len(s) > 120 {
+		return s[:120] + "..."
+	}
+	return s
 }
 
 // onlyDefect says every Verdict line of body is a DEFECT: a comment that also
 // carries a BLOCK (or any other word) is never superseded, whatever its order.
 func onlyDefect(body string) bool {
 	rests := verdictRests(body)
-	for _, rest := range rests {
-		if rest != "DEFECT" {
+	for _, raw := range rests {
+		if rest, _ := splitVerdict(raw); rest != "DEFECT" {
 			return false
 		}
 	}
@@ -488,7 +535,16 @@ func verdictRests(body string) []string {
 	if i := strings.Index(body, "<!--"); i >= 0 {
 		body = body[:i] // an unclosed comment hides the rest, as in CommonMark
 	}
-	for _, line := range strings.Split(body, "\n") {
+	for n, line := range strings.Split(body, "\n") {
+		if n >= maxVerdictLines {
+			return append(rests, tooMany) // a line never read cannot be allowed to hide a DEFECT
+		}
+		if len(line) > maxVerdictLine {
+			if strings.Contains(line[:maxVerdictLine], "erdict") {
+				rests = append(rests, tooLong)
+			}
+			continue
+		}
 		line = strings.TrimRight(line, " \t\r")
 		indent := len(line) - len(strings.TrimLeft(line, " "))
 		text := strings.TrimLeft(line, " ")
