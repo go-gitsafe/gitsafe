@@ -112,7 +112,7 @@ func TestAPaddedBlockingLineIsNeverHidden(t *testing.T) {
 				if got, err := verdict(body, metallibHead); err == nil {
 					t.Fatalf("accepted %q though the body holds Verdict: %s", got, word)
 				}
-				if word == "BLOCK" && onlyDefect(body) {
+				if word == "BLOCK" && onlyStale(body) {
 					t.Fatal("a body holding a BLOCK is superseded as only a DEFECT")
 				}
 			})
@@ -150,7 +150,7 @@ func FuzzVerdict(f *testing.F) {
 		if err == nil && !approving[word] {
 			t.Fatalf("accepted %q for %q", word, s)
 		}
-		_ = onlyDefect(s)
+		_ = onlyStale(s)
 
 		// Differential: insert a blocking line, at the start of a line, into a body
 		// made only of filler that cannot open a fence, a comment or code, and the

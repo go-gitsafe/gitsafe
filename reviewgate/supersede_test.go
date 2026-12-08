@@ -92,6 +92,8 @@ func TestChangesStaysRefusedUnlessEveryConditionHolds(t *testing.T) {
 		"changes then a BLOCK":             {review(author, agentBody(old, "CHANGES", "a1 (m)")+"Verdict: BLOCK\n"), notOne},
 		"a BLOCK superseded is refused":    {review(author, agentBody(old, "BLOCK", "a1 (m)")), "its verdict is BLOCK"},
 		"changes beside an approving line": {review(author, agentBody(old, "CHANGES", "a1 (m)")+"Verdict: MERGE-OK\n"), notOne},
+		"changes from another PR": {map[string]any{"user": map[string]any{"login": author}, "body": agentBody(old, "CHANGES", "a1 (m)"),
+			"state": "COMMENTED", "issue_url": "https://api.github.com/repos/o/r/issues/9"}, notOne},
 	} {
 		_, err := secRun(t, citing("a1 (m)"), map[string]map[string]any{"issues/comments/101": c.dfct})
 		if err == nil || !strings.Contains(err.Error(), c.want) {

@@ -275,10 +275,10 @@ func supersedable(it item, reviewer, head, citingID string) (why string, ok bool
 	}
 	own := agentIdentity(it.Body)
 	if own == "" || citingID == "" {
-		return " (bound to an older head, but the Reviewer-agent identity is missing on the DEFECT or on the citing review, so it cannot be shown superseded; a `Reviewed-by` line names a model, not an agent)", false
+		return " (bound to an older head, but the Reviewer-agent identity is missing on the DEFECT/CHANGES or on the citing review, so it cannot be shown superseded; a `Reviewed-by` line names a model, not an agent)", false
 	}
 	if own != citingID {
-		return " (bound to an older head, but its Reviewer-agent differs from the citing review's: another agent's DEFECT is not superseded)", false
+		return " (bound to an older head, but its Reviewer-agent differs from the citing review's: another agent's DEFECT or CHANGES is not superseded)", false
 	}
 	if it.User.Login == "" || !strings.EqualFold(it.User.Login, reviewer) {
 		return " (bound to an older head, but written by another account than the citing review)", false
