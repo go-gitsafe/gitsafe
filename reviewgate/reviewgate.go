@@ -536,7 +536,7 @@ func verdictRests(body string) []string {
 		body = body[:i] // an unclosed comment hides the rest, as in CommonMark
 	}
 	for _, line := range strings.Split(body, "\n") {
-		line =strings.TrimRight(line, " \t\r")
+		line = strings.TrimRight(line, " \t\r")
 		indent := len(line) - len(strings.TrimLeft(line, " "))
 		text := strings.TrimLeft(line, " ")
 		if fence != "" {
