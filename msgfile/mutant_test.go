@@ -57,11 +57,11 @@ func TestStackingShapesGoRedWhenTheNestedCheckIsInlined(t *testing.T) {
 		t.Fatalf("the stacking shapes stayed GREEN on a build that reads each nested text inside the walk:\n%.3000s", out)
 	}
 	for _, l := range strings.Split(string(out), "\n") {
-		if strings.Contains(l, "MiB, over 16 MiB") {
+		if strings.Contains(l, " bytes, over the bound of ") {
 			t.Log(strings.TrimSpace(l))
 		}
 	}
-	if !strings.Contains(string(out), "MiB, over 16 MiB") {
+	if !strings.Contains(string(out), " bytes, over the bound of ") {
 		t.Errorf("the mutant failed, but not on the stack bound:\n%.3000s", out)
 	}
 }

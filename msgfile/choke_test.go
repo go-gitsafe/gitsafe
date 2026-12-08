@@ -119,6 +119,26 @@ func parserCapability(obj types.Object) string {
 	return ""
 }
 
+// directCall reports whether the identifier at the top of stack is the function
+// of a call: `f(x)`, or `pkg.F(x)` / `v.M(x)` for the selector it ends. Any other
+// use is a value (an assignment, an argument, a composite literal, a method
+// value) that a later statement could call from anywhere.
+func directCall(stack []ast.Node) bool {
+	n := len(stack)
+	if n < 2 {
+		return false
+	}
+	id := stack[n-1]
+	if call, ok := stack[n-2].(*ast.CallExpr); ok {
+		return call.Fun == id
+	}
+	if sel, ok := stack[n-2].(*ast.SelectorExpr); ok && sel.Sel == id && n >= 3 {
+		call, ok := stack[n-3].(*ast.CallExpr)
+		return ok && call.Fun == sel
+	}
+	return false
+}
+
 // chokeProblems is the REACHABILITY gate of the module under root, over the
 // go/types facts of every non-test file (not a spelling of one file):
 //
@@ -233,13 +253,19 @@ func chokeProblems(t *testing.T, root string) []string {
 						obj := info.Uses[id]
 						if c := parserCapability(obj); c != "" {
 							if rel == parseFile && top == "check" && lits == 0 && (c == "NewParser" || c == "Parse") {
-								counts[c]++
+								if directCall(stack) {
+									counts[c]++
+								} else {
+									bad = append(bad, at(id)+" uses the shell parser's "+c+" as a value, not in a call: an alias would hand the parser out of check")
+								}
 							} else {
 								bad = append(bad, at(id)+" uses the shell parser's "+c+" outside the body of check: check is the only way to the parser")
 							}
 						}
 						if obj != nil && obj == checkObj && !((top == "Check" || top == "check") && lits == 0) {
 							bad = append(bad, at(id)+" names check outside Check and check's own loop (or inside a closure): the nested read would run inside a walk")
+						} else if obj != nil && obj == checkObj && !directCall(stack) {
+							bad = append(bad, at(id)+" names check as a value, not in a call: an alias would let another function run it inside a walk")
 						}
 						if obj != nil && obj == exported {
 							bad = append(bad, at(id)+" names Check inside the package: an entry reached from a walk is a way round check's loop")
@@ -337,7 +363,16 @@ func TestEveryParseGoesThroughTheChokePoint(t *testing.T) {
 		"defer in a method":                                            same(map[string]string{"msgfile/c.go": "package msgfile\n\nfunc (w *walker) g() { defer check(\"a\", \"/\", \"/h\", nil, 0) }\n"}),
 		"closure in check's loop":                                      edit(loop, "func() { "+loop+" }()"),
 		"closure in the walk callback":                                 same(map[string]string{"msgfile/c.go": "package msgfile\n\n" + imp + "func g() { syntax.Walk(nil, func(n syntax.Node) bool { check(\"a\", \"/\", \"/h\", nil, 0); return true }) }\n"}),
-		"exported Check from the walker":                               same(map[string]string{"msgfile/c.go": "package msgfile\n\nfunc (w *walker) g(text string) { Check(text, \"/\", w.home) }\n"}),
+		// round 17 (opus): the three aliasing mutants inside check, each calling the
+		// alias from another file; a reference to check or the parser that is not a
+		// call is refused wherever it is.
+		"check assigned to a var inside check (a)": {strings.Replace(src, opening, opening+"; recur = check", 1),
+			map[string]string{"msgfile/r.go": "package msgfile\n\nvar recur func()\n\nfunc (w *walker) g() { recur() }\n"}},
+		"check assigned and called in place of the queue (b)": {strings.Replace(strings.Replace(src, opening, opening+"; recur = check", 1), queued, "recur(text, dir, w.home, w.b, w.depth+w.nest+1)", 1),
+			map[string]string{"msgfile/r.go": "package msgfile\n\nvar recur func()\n"}},
+		"Parse taken as a value, a second reader (c)": {strings.Replace(src, "syntax.NewParser(syntax.Variant(v)).Parse(", "leak(syntax.NewParser(syntax.Variant(v)).Parse)(", 1),
+			map[string]string{"msgfile/r.go": "package msgfile\n\nvar reader func()\n\nfunc leak(f func()) func() { reader = f; return f }\n"}},
+		"exported Check from the walker": same(map[string]string{"msgfile/c.go": "package msgfile\n\nfunc (w *walker) g(text string) { Check(text, \"/\", w.home) }\n"}),
 	} {
 		d := t.TempDir()
 		for rel, body := range map[string]string{parseFile: sab.parse} {

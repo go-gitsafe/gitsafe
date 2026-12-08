@@ -2100,7 +2100,19 @@ loops and case arms, and text that neither dialect parses is refused.
 `eval`, `sh|bash|zsh|dash|ksh -c '...'` and a shell fed by a heredoc or a
 here-string are re-parsed as commands of their own; quotes, `$'..'`, `$HOME` and
 `$PWD` are read; `env -C d`, `--chdir d`, `cd`, `pushd`, `popd` and `git -C` move
-the directory; `noglob`, `nocorrect`, `stdbuf` and `xargs` are wrappers. A shell
+the directory; `noglob`, `nocorrect`, `stdbuf`, `xargs`, `doas`, `ionice`, `setsid`
+and `unbuffer` are wrappers, and the GNU-prefixed `gtimeout`, `genv`, `gnice`,
+`gnohup`, `gstdbuf` and `gxargs` are read as the name without the `g`. THE RULE for
+a command outside every list above: when its words hold a reader word (`commit`,
+`tag`, `-F`, `--file`...) and a path directly in a scratchpad root, it is REFUSED
+(fail closed), never allowed on the ground that its name is unknown; the message
+points here. For `git`, the global options before the subcommand follow the same
+rule: those of `git help git` (2.54.0: `-c`, `-C`, `--git-dir`, `--work-tree`,
+`--namespace`, `--config-env`, `--super-prefix` (source-only, absent from the help
+text), `--attr-source` with a value, as the next word or after `=`; `-v -h -p -P`,
+`--paginate`, `--no-pager`, `--bare`, `--exec-path[=p]`, `--list-cmds=g`, the
+`--*-pathspecs` and the other no-value options) are skipped, and any other option
+before the subcommand is refused, since its arity is unknown. A shell
 that reads its script from a pipe, a redirection or the terminal (`echo ... | bash`,
 `bash`, `sh -s`) runs text the guard cannot see and is refused; so is a shell
 `-c` whose string cannot be located. `eval --`, `trap`, `env -S` and the wrappers
@@ -2164,18 +2176,28 @@ package, not a count per file): the shell parser's constructor, its type and its
 methods may be named only inside the body of `check` (an alias, a dot import, a
 function value, a package-level variable, a method value or expression, a helper
 in any file, a type argument of a generic all count and are refused), where
-`NewParser` and `Parse` each appear once; `check` may be named only by `Check` and
-by its own loop, never from a closure; no other package of the shell module
+`NewParser` and `Parse` each appear once, and only as a call (`NewParser(...)` and
+`.Parse(...)`: `pp := syntax.NewParser(...).Parse`, a second reader kept as a value,
+is refused); `check` may be named only by `Check` and by its own loop, as a call,
+never as a value (`recur = check`) and never from a closure; no other package of the shell module
 (`shell`, `interp`, ...) is imported, and the package imports neither `reflect`,
-`unsafe` nor `plugin` and holds no `go:linkname`. The test is run against 34
-sabotaged trees and must be red on each. What it does not cover: code that reaches
+`unsafe` nor `plugin` and holds no `go:linkname`. The test is run against 37
+sabotaged trees (among them the aliases `recur = check`, the inline recursion in
+place of the queue, and `Parse` taken as a value) and must be red on each. A runtime
+test hands `check` a nested text over the cap and one grown by `$PWD`: a second
+reader without the 8 KiB cap makes it red. What it does not cover: code that reaches
 the parser without Go source naming it (assembly, a replaced dependency); that
 needs a review. The nested texts are
 queued while a text is walked and read after that walk returns, so the stack of
 one call is the deepest level's, not the sum of up to 8 levels; a MUTANT test
 builds the package with the nested text read inside the walk again and runs the
 stacking shapes (the reviewers' prefix, pipe and operator chains, 4 to 8 levels),
-which must exceed the stack bound (16.8 to 64 MiB measured). A command under
+which must exceed the stack bound (16.8 to 64 MiB measured; of the 121 stacking
+shapes 29 are admitted and measured, the other 92 are refused before parsing). The
+bound is applied through `ulimit -v` on linux only: on darwin `setrlimit` of the
+address space fails ("invalid argument") and the test discards that error, so the
+child runs there with the measure alone and no kernel limit; the refusal message
+prints exact bytes ("stacks N bytes, over the bound of M bytes"). A command under
 8 KiB is also refused when a nested text grows over it (`cd` and `$PWD`); the
 round-14 fable review measured 46,118 compositions under 8 KiB that this now
 refuses (its measurement, not re-measured here). COST, measured on real tool calls: of 343,178

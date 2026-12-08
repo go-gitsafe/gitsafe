@@ -299,6 +299,7 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		// reader is named "", so the rest of the call reads nothing and replaces
 		// no finding (TestLongCommandNameIsRefused holds that, words after it too).
 		name, _ = w.toolName(words[0])
+		name = gnuName(name)
 		if name == "env" {
 			if text, rest, ok := envSplit(words[1:]); ok {
 				// env -S 'words': the string is split into the command to run.

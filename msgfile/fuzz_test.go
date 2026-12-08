@@ -25,10 +25,13 @@ func emptyHeredoc(s string) bool {
 	return found
 }
 
-// FuzzCheck holds two properties over any text: Check returns in bounded time
-// without panicking, and a command refused for the file it names is still
-// refused inside a subshell, a command substitution and `eval`. The wrappers are
-// what a text scanner lost track of; the parser must not.
+// FuzzCheck holds three properties over any text: Check returns in bounded time
+// without panicking; a command refused for the file it names is still refused
+// inside a subshell, a brace group, a command substitution and an `if` (the four
+// wrappers below; a text scanner lost track of them, the parser must not); and
+// every text of mustRefuse, seeded here, is refused (the absolute oracle: the
+// property above returns when a text is allowed, so it alone cannot hold an
+// evasion that was put back).
 func FuzzCheck(f *testing.F) {
 	const m = "/x/claude-1/scratchpad/m.txt"
 	for _, s := range []string{
@@ -46,6 +49,12 @@ func FuzzCheck(f *testing.F) {
 		"cat <<EOF | git commit -F " + m + "\nbody\nEOF",
 	} {
 		f.Add(s)
+	}
+	// the absolute oracle: these seeds are refused, whatever the lane mutates.
+	absolute := map[string]bool{}
+	for _, s := range mustRefuse() {
+		f.Add(s)
+		absolute[s] = true
 	}
 	// the shapes that multiplied work by depth (rounds 9 and 10) are seeds.
 	for _, s := range adversarial() {
@@ -65,6 +74,9 @@ func FuzzCheck(f *testing.F) {
 		}
 		if d := time.Since(start); d > 5*time.Second {
 			t.Fatalf("took %v", d)
+		}
+		if absolute[s] && !base.Found() {
+			t.Fatalf("%q reads a file in the scratchpad root and is allowed", s)
 		}
 		// round 13: the gate is a property of the tree the parser builds. A text the
 		// guard admits builds a tree no deeper than maxTreeDepth, whatever its shape.

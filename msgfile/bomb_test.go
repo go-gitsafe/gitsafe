@@ -43,8 +43,10 @@ func TestBombRefusesUnderMemoryLimits(t *testing.T) {
 func bombChild(t *testing.T) {
 	debug.SetMemoryLimit(256 << 20)
 	// the address space: the Go runtime reserves a lot, so the limit is generous
-	// and a failure to set it (darwin does not always allow lowering it) is not
-	// the test's verdict; the heap ceiling below is.
+	// and a failure to set it is not the test's verdict; the heap ceiling below is.
+	// ⛔ On darwin the setrlimit FAILS (measured: "invalid argument") and the error
+	// is discarded here, so the address-space bound is exercised on the linux
+	// lanes only; on macOS the evidence is GOMEMLIMIT plus the StackSys read.
 	var lim syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_AS, &lim); err == nil {
 		const want = 8 << 30
@@ -168,7 +170,8 @@ const maxNestRSS = 100 << 20
 
 // maxStackSys is the authority on nesting: the goroutine stacks the runtime
 // reserved (exact under load). Measured per shape, one child each, over the 121
-// stacking shapes and the 211 admitted call shapes: the worst is 8 MiB on an idle
+// stacking shapes (29 are admitted and measured; the other 92 are refused before
+// the parser runs, so no stack was measured for them) and the 211 admitted call shapes: the worst is 8 MiB on an idle
 // machine and 12 MiB on a loaded one (the reviewers: 8.5 MiB over 634 shapes). The
 // same shapes on a build that reads each nested text inside the ancestor's walk
 // (TestStackingShapesGoRedWhenTheNestedCheckIsInlined) reach 16.8 MiB at least and
@@ -261,7 +264,7 @@ func TestOneWorstCallHasBoundedResidentSet(t *testing.T) {
 			limit *= 4
 		}
 		if stack > stackLimit {
-			t.Errorf("%q: stacks %d MiB, over %d MiB", o, stack>>20, stackLimit>>20)
+			t.Errorf("%q: stacks %d bytes, over the bound of %d bytes", o, stack, stackLimit)
 		}
 		ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage)
 		if !ok {

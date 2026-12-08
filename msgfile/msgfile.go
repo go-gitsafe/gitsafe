@@ -239,6 +239,69 @@ func skipDashes(a []string) []string {
 	return a
 }
 
+// gnuName gives the name of a GNU coreutils wrapper installed with a `g` prefix
+// (gtimeout, genv, ... beside the BSD ones on macOS) as the wrapper itself.
+func gnuName(name string) string {
+	switch name {
+	case "gtimeout", "genv", "gnice", "gnohup", "gstdbuf", "gxargs":
+		return name[1:]
+	}
+	return name
+}
+
+// readerWords are the commands that read a message file, and hidden reports
+// whether args, the operands of a command this check does not know, hold one
+// of them (git only before a commit or tag word) together with a path that is a
+// file directly in a scratchpad root. Such a command may run the reader, and
+// this check cannot read how, so it is refused.
+var readerWords = map[string]bool{"git": true, "ghissue": true, "ghpr": true, "ghrel": true, "ghrelease": true, "ghadvisory": true}
+
+// inert are commands that print, list or move files and never run what they are
+// given: a reader word among their operands (`echo git commit -F f`) is text.
+var inert = map[string]bool{"echo": true, "printf": true, "cat": true, "ls": true, "rm": true, "cp": true,
+	"mv": true, "mkdir": true, "touch": true, "head": true, "tail": true, "wc": true, "grep": true, "rg": true,
+	"stat": true, "file": true, "true": true, "false": true, "test": true, "[": true, "basename": true,
+	"dirname": true, "diff": true, "cmp": true, "sleep": true}
+
+// commitLater reports whether a commit or tag word is among args, and a word
+// that can be a file option (an F, or "fi" in any case, as the pre-check reads).
+func commitLater(args []string) bool {
+	commit, file := false, false
+	for _, x := range args {
+		if x == "commit" || x == "tag" {
+			commit = true
+		}
+		if strings.Contains(x, "F") || strings.Contains(strings.ToLower(x), "fi") {
+			file = true
+		}
+	}
+	return commit && file
+}
+
+func hidden(args []string, dir, home string) bool {
+	reader, scratch := false, false
+	for i, a := range args {
+		if b := fold(filepath.Base(a)); readerWords[b] {
+			if b != "git" {
+				reader = true
+			}
+			for _, x := range args[i+1:] {
+				if x == "commit" || x == "tag" {
+					reader = true
+				}
+			}
+		}
+		for _, v := range []string{a, a[strings.IndexByte(a, '=')+1:]} {
+			if p, ok := expandIn(v, home, dir); ok {
+				if d := absolute(dir, p); InScratchRoot(d) && !durable(d, home) {
+					scratch = true
+				}
+			}
+		}
+	}
+	return reader && scratch
+}
+
 // unwrap skips a wrapper's own options and operands; ok is false when name is
 // not a wrapper.
 func unwrap(name string, a []string) (rest []string, ok bool) {
@@ -268,6 +331,11 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 		valued = "ughpCDRTUrt"
 	case "timeout":
 		valued = "sk"
+	case "doas":
+		valued = "uC"
+	case "ionice":
+		valued = "cnpPt"
+	case "setsid", "unbuffer":
 	case "brief":
 		for i, x := range a {
 			if x == "--" {
@@ -370,10 +438,25 @@ func targets(w *walker, name string, args []string, dir *string, home string) []
 					return nil
 				}
 				i++
-			case a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace" ||
-				a == "--config-env" || a == "--super-prefix" || a == "--attr-source":
+			case a == "-c":
 				i++
-			case !strings.HasPrefix(a, "-"):
+			case strings.HasPrefix(a, "-"):
+				switch skip, known := gitGlobalOption(a); {
+				case !known && !commitLater(args[i+1:]):
+					// no commit or tag word follows: nothing to read, whatever the
+					// option's arity.
+					return nil
+				case !known:
+					// fail closed: an option this table does not know may take the
+					// next word as its value, and that word would be read as the
+					// subcommand; git itself refuses an unknown one, so no command
+					// that works is refused here.
+					w.found = refuse("git "+a, "a git option before the subcommand that this check does not know may take the next word as its value, so it cannot tell which subcommand follows; spell git's own global options (git help git) or put the option after the subcommand", "")
+					return nil
+				case skip:
+					i++
+				}
+			default:
 				sub = a
 				if strings.Contains(a, unknown) {
 					// an expansion the text does not give may be empty (the
@@ -447,8 +530,52 @@ func targets(w *walker, name string, args []string, dir *string, home string) []
 				i++
 			}
 		}
+	default:
+		if !w.found.Found() && !inert[name] && hidden(args, *dir, home) {
+			w.found = refuse(name, "this command is not one this check reads through (the wrappers it follows are listed in the README), and it is given a message reader and a file directly in the scratchpad root, so it cannot tell whether the reader takes that file; run the reader directly, or move the file out of the scratchpad root", "")
+		}
 	}
 	return out
+}
+
+// gitGlobalSeparate are git's global options whose value is the next word when
+// it is not attached with `=`; gitGlobalPlain take none; gitGlobalAttached take
+// only an attached one. The lists are the options of `git help git` for git
+// 2.54.0 (Apple Git-157): its synopsis, plus --literal-pathspecs,
+// --glob-pathspecs, --noglob-pathspecs, --icase-pathspecs, --list-cmds and
+// --attr-source from its option list, and --super-prefix, which the source
+// reads (handle_options in git.c) and the page does not list. -C and -c are
+// read by targets itself. Anything else is refused, not guessed.
+var (
+	gitGlobalSeparate = map[string]bool{"git-dir": true, "work-tree": true, "namespace": true,
+		"config-env": true, "super-prefix": true, "attr-source": true}
+	gitGlobalPlain = map[string]bool{"version": true, "help": true, "paginate": true, "no-pager": true,
+		"no-replace-objects": true, "no-lazy-fetch": true, "no-optional-locks": true, "no-advice": true,
+		"bare": true, "html-path": true, "man-path": true, "info-path": true, "exec-path": true,
+		"literal-pathspecs": true, "glob-pathspecs": true, "noglob-pathspecs": true, "icase-pathspecs": true}
+	gitGlobalAttached = map[string]bool{"exec-path": true, "list-cmds": true}
+)
+
+// gitGlobalOption reads one option word before git's subcommand. skip says the
+// next word is its value; known is false for an option git's list does not hold.
+func gitGlobalOption(a string) (skip, known bool) {
+	switch a {
+	case "-v", "-h", "-p", "-P":
+		return false, true
+	}
+	if !strings.HasPrefix(a, "--") {
+		return false, false
+	}
+	name, _, has := strings.Cut(a[2:], "=")
+	switch {
+	case has && (gitGlobalSeparate[name] || gitGlobalAttached[name]):
+		return false, true
+	case !has && gitGlobalSeparate[name]:
+		return true, true
+	case !has && gitGlobalPlain[name]:
+		return false, true
+	}
+	return false, false
 }
 
 // longValued are long options of git commit and git tag whose value is the next
