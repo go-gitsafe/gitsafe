@@ -76,11 +76,6 @@ import (
 	"github.com/go-gitsafe/gitsafe/waiver"
 )
 
-// isDefect says err is the refusal of a `Verdict: DEFECT` line, the one blocking
-// word a later verdict on the head may supersede (see supersedable). BLOCK and
-// every other word are never superseded.
-func isDefect(err error) bool { return err != nil && err.Error() == "its verdict is DEFECT" }
-
 // errNoVerdict: a body with no `Verdict:` line at all (as opposed to a blocking one).
 var errNoVerdict = errors.New("it holds no line `Verdict: MERGE|MERGE-OK|SOUND|APPROVE` (upper case, alone on its line)")
 
@@ -511,12 +506,14 @@ func clip(s string) string {
 	return s
 }
 
-// onlyDefect says every Verdict line of body is a DEFECT: a comment that also
-// carries a BLOCK (or any other word) is never superseded, whatever its order.
-func onlyDefect(body string) bool {
+// onlyStale says every Verdict line of body is a DEFECT or a CHANGES, the two
+// words a later verdict on the head may supersede (see supersedable): a comment
+// that also carries a BLOCK (or any other word) is never superseded, whatever
+// its order.
+func onlyStale(body string) bool {
 	rests := verdictRests(body)
 	for _, raw := range rests {
-		if rest, _ := splitVerdict(raw); rest != "DEFECT" {
+		if rest, _ := splitVerdict(raw); rest != "DEFECT" && rest != "CHANGES" {
 			return false
 		}
 	}

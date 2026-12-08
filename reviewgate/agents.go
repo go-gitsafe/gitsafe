@@ -178,7 +178,7 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		// that stays linked blocks: link only the verdicts of the head).
 		_, verr := verdict(it.Body, headSHA)
 		why, superseded := "", false
-		if isDefect(verr) && onlyDefect(it.Body) {
+		if verr != nil && !errors.Is(verr, errNoVerdict) && onlyStale(it.Body) {
 			here := r.kind == "review" ||
 				(r.kind == "comment" && strings.HasSuffix(it.IssueURL, fmt.Sprintf("/issues/%d", number))) ||
 				(r.kind == "inline" && strings.HasSuffix(it.PullURL, fmt.Sprintf("/pulls/%d", number)))
@@ -254,9 +254,9 @@ func agentIdentity(body string) string {
 }
 
 // supersedable says whether a linked comment whose verdict refused (verr) is a
-// DEFECT superseded by the cited review, which is bound to head and is written
-// by reviewer. ALL must hold: the verdict word is DEFECT (a BLOCK is never
-// superseded); the comment is written by the same account as the cited review;
+// DEFECT or CHANGES superseded by the cited review, which is bound to head and
+// is written by reviewer. ALL must hold: the verdict word is DEFECT or CHANGES
+// (a BLOCK is never superseded); the comment is written by the same account as the cited review;
 // it names at least one full 40-hex SHA and none of its hex runs is the head or
 // an abbreviation of it; both comments carry an explicit `Reviewer-agent:` line
 // and the two are equal. why is a refusal's suffix naming what is missing.
