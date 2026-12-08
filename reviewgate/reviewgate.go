@@ -523,6 +523,10 @@ func onlyDefect(body string) bool {
 	return len(rests) > 0
 }
 
+// emphasis strips Markdown emphasis characters. It is built once: building it per
+// line allocated gigabytes on a body of blank lines.
+var emphasis = strings.NewReplacer("*", "", "_", "")
+
 // verdictRests returns the value of each `Verdict:` line of body that is the
 // reviewer's own (not fenced, indented or in an HTML comment), in order.
 func verdictRests(body string) []string {
@@ -554,7 +558,7 @@ func verdictRests(body string) []string {
 			continue
 		}
 		text = block.ReplaceAllString(text, "") // heading and list markers
-		text = strings.NewReplacer("*", "", "_", "").Replace(text)
+		text = emphasis.Replace(text)
 		rest, ok := strings.CutPrefix(strings.TrimSpace(text), "Verdict:")
 		if !ok {
 			continue

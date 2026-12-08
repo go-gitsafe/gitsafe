@@ -1,6 +1,7 @@
 package reviewgate
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -119,6 +120,21 @@ func TestAPaddedBlockingLineIsNeverHidden(t *testing.T) {
 	}
 }
 
+// A body of blank lines costs memory per line, so the parser's per-line work must
+// not allocate: building a strings.Replacer for each line took 6.7 GB on 1 MiB.
+func TestParsingBlankLinesDoesNotAllocatePerLine(t *testing.T) {
+	body := strings.Repeat("\n", maxVerdictBody)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, _ = verdict(body, metallibHead)
+	runtime.ReadMemStats(&after)
+	const bound = 128 << 20 // strings.Split's slice of 1M headers is 16 MiB
+	if got := after.TotalAlloc - before.TotalAlloc; got > bound {
+		t.Fatalf("parsing a %d-byte body of blank lines allocated %d bytes, bound %d", len(body), got, bound)
+	}
+}
+
 func FuzzVerdict(f *testing.F) {
 	pad := strings.Repeat("- ", 520)
 	for _, s := range []string{
@@ -142,11 +158,23 @@ func FuzzVerdict(f *testing.F) {
 		filler := strings.NewReplacer("`", "", "~", "", "<", "", "\t", "", "\r", "").Replace(s)
 		lines := strings.Split(filler, "\n")
 		i := int(at) % (len(lines) + 1)
+		// Each blocker is also inserted behind padding over 1024 bytes, behind a
+		// fence closed by a 1100-character delimiter, and (plain ones) with its
+		// word past byte 1024 behind emphasis markers: the shapes a per-line
+		// length skip once hid.
+		long := strings.Repeat("- ", 520)
+		closed := []string{"```", "x", strings.Repeat("`", 1100)}
 		for _, blocker := range []string{"Verdict: DEFECT", "Verdict: BLOCK", "**Verdict:** CHANGES", "- Verdict: DEFECT at " + metallibHead} {
-			ins := append(append(append([]string{"Verdict: MERGE-OK"}, lines[:i]...), blocker), lines[i:]...)
-			body := strings.Join(ins, "\n")
-			if w, err := verdict(body, metallibHead); err == nil {
-				t.Fatalf("approved %q (%q) though %q was inserted: %q", w, body, blocker, body)
+			variants := [][]string{{blocker}, {long, blocker}, append(append([]string{}, closed...), blocker)}
+			if strings.HasPrefix(blocker, "Verdict:") {
+				variants = append(variants, []string{strings.Repeat("*", 1100) + blocker})
+			}
+			for _, v := range variants {
+				ins := append(append(append([]string{"Verdict: MERGE-OK"}, lines[:i]...), v...), lines[i:]...)
+				body := strings.Join(ins, "\n")
+				if w, err := verdict(body, metallibHead); err == nil {
+					t.Fatalf("approved %q though %q was inserted: %q", w, blocker, body)
+				}
 			}
 		}
 	})
