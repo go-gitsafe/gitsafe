@@ -42,8 +42,15 @@ func TestVerdictBoundToAHeadSHA(t *testing.T) {
 		{"none", "no verdict here", "", []string{"holds no line"}},
 		// bounds
 		{"a long line under the cap is quoted clipped", "Verdict: " + strings.Repeat("B", 900), "", []string{"is not one of", "..."}},
-		{"a line too long", "Verdict: MERGE-OK\nVerdict: " + strings.Repeat("A", 5000), "", []string{tooLong}},
-		{"too many lines", "Verdict: MERGE-OK\n" + strings.Repeat("x\n", maxVerdictLines) + "Verdict: DEFECT", "", []string{tooMany}},
+		{"a very long unknown word is clipped", "Verdict: MERGE-OK\nVerdict: " + strings.Repeat("A", 5000), "", []string{"is not one of", "..."}},
+		{"a very long bound sha is clipped", "Verdict: MERGE-OK at " + strings.Repeat("a", 3000), "", []string{"is bound to", "..."}},
+		{"an upper-case bound sha is the head", "Verdict: MERGE-OK at " + strings.ToUpper(metallibHead), "MERGE-OK", nil},
+		{"an upper-case bound sha that is not the head", "Verdict: MERGE-OK at " + strings.ToUpper(other), "", []string{strings.ToLower(other), metallibHead}},
+		{"a body over the bound", "Verdict: MERGE-OK\n" + strings.Repeat("x\n", maxVerdictBody) + "Verdict: DEFECT", "", []string{tooBig}},
+		{"many short lines under the bound are all read", "Verdict: MERGE-OK\n" + strings.Repeat("x\n", 50000) + "Verdict: DEFECT", "", []string{"DEFECT"}},
+		{"exactly 4096 lines and a newline is read", "Verdict: MERGE-OK\n" + strings.Repeat("x\n", 4094), "MERGE-OK", nil},
+		{"long prose that mentions a verdict is not a verdict", strings.Repeat("the verdict is pending ", 80) + "\nVerdict: MERGE-OK", "MERGE-OK", nil},
+		{"a long fenced line that mentions a verdict is quoted", "```\n" + strings.Repeat("verdict ", 300) + "\n```\nVerdict: MERGE-OK", "MERGE-OK", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			word, err := verdict(c.body, metallibHead)
@@ -82,18 +89,65 @@ func TestCheckAcceptsTheMetallibShapedComment(t *testing.T) {
 	}
 }
 
+// padded shapes that once hid a blocking line from the parser (a line over 1024
+// bytes was skipped before trimming, fence tracking and marker stripping).
+func hiddenShapes(block string) map[string]string {
+	pad := strings.Repeat("- ", 520)
+	return map[string]string{
+		"list padding":          "Verdict: MERGE-OK\n" + pad + block + "\n",
+		"padding before":        "Verdict: MERGE-OK\n" + pad + "\n" + block + "\n",
+		"long closing fence":    "Verdict: MERGE-OK\n```\nx\n" + strings.Repeat("`", 1100) + "\n" + block + "\n",
+		"long opening fence":    "Verdict: MERGE-OK\n```" + strings.Repeat("a", 1100) + "\nVerdict: SOUND\n```\n" + block + "\n",
+		"emphasis in the word":  "Verdict: MERGE-OK\n" + strings.Repeat(" ", 1100) + "\n" + "V*e*rdict: " + strings.TrimPrefix(block, "Verdict: ") + "\n",
+		"emphasis then padding": "Verdict: MERGE-OK\n**" + strings.Repeat("*", 1100) + "Verdict:** " + strings.TrimPrefix(block, "Verdict: ") + "\n",
+		"word past byte 1024":   "Verdict: MERGE-OK\n" + strings.Repeat("*", 1100) + "Verdict: " + strings.TrimPrefix(block, "Verdict: ") + "\n",
+	}
+}
+
+func TestAPaddedBlockingLineIsNeverHidden(t *testing.T) {
+	for _, word := range []string{"DEFECT", "BLOCK", "CHANGES"} {
+		for name, body := range hiddenShapes("Verdict: " + word) {
+			t.Run(word+"/"+name, func(t *testing.T) {
+				if got, err := verdict(body, metallibHead); err == nil {
+					t.Fatalf("accepted %q though the body holds Verdict: %s", got, word)
+				}
+				if word == "BLOCK" && onlyDefect(body) {
+					t.Fatal("a body holding a BLOCK is superseded as only a DEFECT")
+				}
+			})
+		}
+	}
+}
+
 func FuzzVerdict(f *testing.F) {
+	pad := strings.Repeat("- ", 520)
 	for _, s := range []string{
 		"Verdict: MERGE-OK", "Verdict:SOUND at " + metallibHead, "Verdict: MERGE at abc", "Verdict: A\nVerdict: B",
 		"```\nVerdict: DEFECT\n```", "<!-- Verdict: SOUND", "Verdict: " + strings.Repeat("A", 3000), "\x00\xff Verdict:",
+		pad, strings.Repeat("*", 1100), strings.Repeat(" ", 1100), "Verdict: MERGE-OK at " + strings.ToUpper(metallibHead),
 	} {
-		f.Add(s)
+		f.Add(s, uint8(0))
+		f.Add(s, uint8(200))
 	}
-	f.Fuzz(func(t *testing.T, s string) {
+	f.Fuzz(func(t *testing.T, s string, at uint8) {
 		word, err := verdict(s, metallibHead)
 		if err == nil && !approving[word] {
 			t.Fatalf("accepted %q for %q", word, s)
 		}
 		_ = onlyDefect(s)
+
+		// Differential: insert a blocking line, at the start of a line, into a body
+		// made only of filler that cannot open a fence, a comment or code, and the
+		// gate must not approve it. s is stripped of those openers first.
+		filler := strings.NewReplacer("`", "", "~", "", "<", "", "\t", "", "\r", "").Replace(s)
+		lines := strings.Split(filler, "\n")
+		i := int(at) % (len(lines) + 1)
+		for _, blocker := range []string{"Verdict: DEFECT", "Verdict: BLOCK", "**Verdict:** CHANGES", "- Verdict: DEFECT at " + metallibHead} {
+			ins := append(append(append([]string{"Verdict: MERGE-OK"}, lines[:i]...), blocker), lines[i:]...)
+			body := strings.Join(ins, "\n")
+			if w, err := verdict(body, metallibHead); err == nil {
+				t.Fatalf("approved %q (%q) though %q was inserted: %q", w, body, blocker, body)
+			}
+		}
 	})
 }

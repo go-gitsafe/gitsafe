@@ -455,7 +455,7 @@ func sha(body, head string) error {
 // bound, in SHA (a bare line binds nothing, so beside a bound line of the same
 // word it agrees).
 func verdict(body, head string) (string, error) {
-	var word, sha, firstRaw string
+	var word, firstRaw string
 	for _, raw := range verdictRests(body) {
 		rest, bound := splitVerdict(raw) // rest is the word; bound the SHA, "" when bare
 		if blocking[rest] {
@@ -465,17 +465,15 @@ func verdict(body, head string) (string, error) {
 			return "", fmt.Errorf("its verdict line %q is not one of MERGE, MERGE-OK, SOUND, APPROVE", clip("Verdict:"+raw))
 		}
 		if bound != "" && bound != strings.ToLower(head) {
-			return "", fmt.Errorf("its verdict line %q is bound to %s, but the head SHA of the pull request is %s", clip("Verdict:"+raw), bound, head)
+			return "", fmt.Errorf("its verdict line %q is bound to %s, but the head SHA of the pull request is %s", clip("Verdict:"+raw), clip(bound), head)
 		}
+		// Every bound SHA now equals the head, so bound lines agree in SHA by construction.
 		if firstRaw == "" {
-			word, sha, firstRaw = rest, bound, raw
+			word, firstRaw = rest, raw
 			continue
 		}
-		if rest != word || (bound != "" && sha != "" && bound != sha) {
+		if rest != word {
 			return "", fmt.Errorf("its verdict lines disagree: %q and %q", clip("Verdict:"+firstRaw), clip("Verdict:"+raw))
-		}
-		if sha == "" {
-			sha = bound
 		}
 	}
 	if firstRaw == "" {
@@ -484,14 +482,13 @@ func verdict(body, head string) (string, error) {
 	return word, nil
 }
 
-// Bounds on the untrusted verdict text: a line longer than maxVerdictLine or a body
-// of more than maxVerdictLines lines is never read past; each yields a
-// non-approving value, so it refuses rather than hides a later line.
+// Bound on the untrusted verdict text: a body larger than maxVerdictBody (GitHub
+// caps a comment at 65536 characters, so none honest is) yields one non-approving
+// value and is not parsed. Every line of a smaller body is parsed in full, however
+// long, so no line can hide another; only quoted text is clipped.
 const (
-	maxVerdictLine  = 1024
-	maxVerdictLines = 4096
-	tooLong         = "<line too long>"
-	tooMany         = "<too many lines>"
+	maxVerdictBody = 1 << 20
+	tooBig         = "<body too large>"
 )
 
 var boundSHA = regexp.MustCompile(`^([A-Z-]+) at ([0-9a-fA-F]+)$`)
@@ -529,23 +526,17 @@ func onlyDefect(body string) bool {
 // verdictRests returns the value of each `Verdict:` line of body that is the
 // reviewer's own (not fenced, indented or in an HTML comment), in order.
 func verdictRests(body string) []string {
+	if len(body) > maxVerdictBody {
+		return []string{tooBig} // never read in part: a line left unread could hide a DEFECT
+	}
 	var rests []string
 	var fence string // the opening fence run while inside a fenced code block
 	body = htmlComment.ReplaceAllString(body, "")
 	if i := strings.Index(body, "<!--"); i >= 0 {
 		body = body[:i] // an unclosed comment hides the rest, as in CommonMark
 	}
-	for n, line := range strings.Split(body, "\n") {
-		if n >= maxVerdictLines {
-			return append(rests, tooMany) // a line never read cannot be allowed to hide a DEFECT
-		}
-		if len(line) > maxVerdictLine {
-			if strings.Contains(line[:maxVerdictLine], "erdict") {
-				rests = append(rests, tooLong)
-			}
-			continue
-		}
-		line = strings.TrimRight(line, " \t\r")
+	for _, line := range strings.Split(body, "\n") {
+		line =strings.TrimRight(line, " \t\r")
 		indent := len(line) - len(strings.TrimLeft(line, " "))
 		text := strings.TrimLeft(line, " ")
 		if fence != "" {
