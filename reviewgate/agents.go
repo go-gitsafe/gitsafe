@@ -176,7 +176,7 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		// A blocking or non-approving verdict refuses, as it would in the summary,
 		// whoever wrote the comment and whatever SHA it names (a round-1 DEFECT
 		// that stays linked blocks: link only the verdicts of the head).
-		_, verr := verdict(it.Body)
+		_, verr := verdict(it.Body, headSHA)
 		why, superseded := "", false
 		if isDefect(verr) && onlyDefect(it.Body) {
 			here := r.kind == "review" ||
