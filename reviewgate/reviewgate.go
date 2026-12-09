@@ -76,11 +76,6 @@ import (
 	"github.com/go-gitsafe/gitsafe/waiver"
 )
 
-// isDefect says err is the refusal of a `Verdict: DEFECT` line, the one blocking
-// word a later verdict on the head may supersede (see supersedable). BLOCK and
-// every other word are never superseded.
-func isDefect(err error) bool { return err != nil && err.Error() == "its verdict is DEFECT" }
-
 // errNoVerdict: a body with no `Verdict:` line at all (as opposed to a blocking one).
 var errNoVerdict = errors.New("it holds no line `Verdict: MERGE|MERGE-OK|SOUND|APPROVE` (upper case, alone on its line)")
 
@@ -119,7 +114,7 @@ type Result struct {
 	Agents         int
 	Model, HeadSHA string
 	Verdicts       []string
-	// Superseded: canonical URLs of linked DEFECT comments that were bound to an
+	// Superseded: canonical URLs of linked DEFECT or CHANGES comments that were bound to an
 	// older head and answered by this review (same Reviewer-agent, current head).
 	Superseded []string
 }
@@ -127,7 +122,7 @@ type Result struct {
 func (r Result) String() string {
 	s := r.base()
 	if len(r.Superseded) > 0 {
-		s += "; superseded stale DEFECT " + strings.Join(r.Superseded, " ")
+		s += "; superseded stale DEFECT/CHANGES " + strings.Join(r.Superseded, " ")
 	}
 	return s
 }
@@ -156,7 +151,7 @@ func shown(login string) string {
 func StampUnverified(verb string, r Result) string {
 	s := stampUnverified(verb, r)
 	if len(r.Superseded) > 0 {
-		s += "; superseded stale DEFECT " + strings.Join(r.Superseded, " ") + " (bound to an older head, same Reviewer-agent, answered by a verdict on the head)"
+		s += "; superseded stale DEFECT/CHANGES " + strings.Join(r.Superseded, " ") + " (bound to an older head, same Reviewer-agent, answered by a verdict on the head)"
 	}
 	return s
 }
@@ -511,12 +506,14 @@ func clip(s string) string {
 	return s
 }
 
-// onlyDefect says every Verdict line of body is a DEFECT: a comment that also
-// carries a BLOCK (or any other word) is never superseded, whatever its order.
-func onlyDefect(body string) bool {
+// onlyStale says every Verdict line of body is a DEFECT or a CHANGES, the two
+// words a later verdict on the head may supersede (see supersedable): a comment
+// that also carries a BLOCK (or any other word) is never superseded, whatever
+// its order.
+func onlyStale(body string) bool {
 	rests := verdictRests(body)
 	for _, raw := range rests {
-		if rest, _ := splitVerdict(raw); rest != "DEFECT" {
+		if rest, _ := splitVerdict(raw); rest != "DEFECT" && rest != "CHANGES" {
 			return false
 		}
 	}

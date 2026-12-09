@@ -178,7 +178,7 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		// that stays linked blocks: link only the verdicts of the head).
 		_, verr := verdict(it.Body, headSHA)
 		why, superseded := "", false
-		if isDefect(verr) && onlyDefect(it.Body) {
+		if verr != nil && !errors.Is(verr, errNoVerdict) && onlyStale(it.Body) {
 			here := r.kind == "review" ||
 				(r.kind == "comment" && strings.HasSuffix(it.IssueURL, fmt.Sprintf("/issues/%d", number))) ||
 				(r.kind == "inline" && strings.HasSuffix(it.PullURL, fmt.Sprintf("/pulls/%d", number)))
@@ -254,9 +254,9 @@ func agentIdentity(body string) string {
 }
 
 // supersedable says whether a linked comment whose verdict refused (verr) is a
-// DEFECT superseded by the cited review, which is bound to head and is written
-// by reviewer. ALL must hold: the verdict word is DEFECT (a BLOCK is never
-// superseded); the comment is written by the same account as the cited review;
+// DEFECT or CHANGES superseded by the cited review, which is bound to head and
+// is written by reviewer. ALL must hold: the verdict word is DEFECT or CHANGES
+// (a BLOCK is never superseded); the comment is written by the same account as the cited review;
 // it names at least one full 40-hex SHA and none of its hex runs is the head or
 // an abbreviation of it; both comments carry an explicit `Reviewer-agent:` line
 // and the two are equal. why is a refusal's suffix naming what is missing.
@@ -275,10 +275,10 @@ func supersedable(it item, reviewer, head, citingID string) (why string, ok bool
 	}
 	own := agentIdentity(it.Body)
 	if own == "" || citingID == "" {
-		return " (bound to an older head, but the Reviewer-agent identity is missing on the DEFECT or on the citing review, so it cannot be shown superseded; a `Reviewed-by` line names a model, not an agent)", false
+		return " (bound to an older head, but the Reviewer-agent identity is missing on the DEFECT/CHANGES or on the citing review, so it cannot be shown superseded; a `Reviewed-by` line names a model, not an agent)", false
 	}
 	if own != citingID {
-		return " (bound to an older head, but its Reviewer-agent differs from the citing review's: another agent's DEFECT is not superseded)", false
+		return " (bound to an older head, but its Reviewer-agent differs from the citing review's: another agent's DEFECT or CHANGES is not superseded)", false
 	}
 	if it.User.Login == "" || !strings.EqualFold(it.User.Login, reviewer) {
 		return " (bound to an older head, but written by another account than the citing review)", false
