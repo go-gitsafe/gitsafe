@@ -2112,7 +2112,8 @@ rule: those of `git help git` (2.54.0: `-c`, `-C`, `--git-dir`, `--work-tree`,
 text), `--attr-source` with a value, as the next word or after `=`; `-v -h -p -P`,
 `--paginate`, `--no-pager`, `--bare`, `--exec-path[=p]`, `--list-cmds=g`, the
 `--*-pathspecs` and the other no-value options) are skipped, and any other option
-before the subcommand is refused, since its arity is unknown. A shell
+before the subcommand is refused when a `commit` or `tag` word and a file option
+follow, since its arity is unknown. A shell
 that reads its script from a pipe, a redirection or the terminal (`echo ... | bash`,
 `bash`, `sh -s`) runs text the guard cannot see and is refused; so is a shell
 `-c` whose string cannot be located. `eval --`, `trap`, `env -S` and the wrappers

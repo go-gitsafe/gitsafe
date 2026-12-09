@@ -10,6 +10,18 @@ import (
 // the cap is refused whatever way it got there: handed to check directly (as a
 // nested text is), and grown past the cap by $PWD substitution from a short
 // outer command.
+// A single-dash word whose tail spells a long option (`-xgit-dir`) is not that
+// option: git refuses it, so it is an unknown option and is refused here, not read
+// as `--git-dir` with a value.
+func TestSingleDashWordIsNotALongGitOption(t *testing.T) {
+	for _, o := range []string{"-xgit-dir", "-xnamespace", "-xsuper-prefix", "-xexec-path=a"} {
+		cmd := "git " + o + " v commit -F " + evasionMsg
+		if f := Check(cmd, evasionCwd, "/home/u"); !f.Found() {
+			t.Errorf("%q is allowed", cmd)
+		}
+	}
+}
+
 func TestAParserReaderWithoutTheCapIsRefused(t *testing.T) {
 	big := "git commit -F " + evasionMsg + "; " + strings.Repeat("a", MaxCommand)
 	f := check(big, evasionCwd, "/home/u", &budget{seen: map[seenKey]struct{}{}}, 1)
