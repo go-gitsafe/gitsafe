@@ -188,7 +188,8 @@ func TestTheLookupNamesTheRepositoryAndTheId(t *testing.T) {
 	sha := commitFile(t, run, "a.txt", "x\n", "fix "+synthID("mpqr"))
 	f := draftAPI()
 	judge(t, f, "git@github.com:own/rep.git", refsFor("refs/heads/main", sha, zero40))
-	want := []string{"/repos/own/rep", "/repos/own/rep/security-advisories/GHSA-mpqr-2345-cfgh", "/advisories/GHSA-mpqr-2345-cfgh"}
+	id := synthID("mpqr")
+	want := []string{"/repos/own/rep", "/repos/own/rep/security-advisories/" + id, "/advisories/" + id, "/orgs/own/security-advisories?state=published&per_page=100&page=1"}
 	if strings.Join(f.paths, " ") != strings.Join(want, " ") {
 		t.Fatalf("paths %v, want %v", f.paths, want)
 	}

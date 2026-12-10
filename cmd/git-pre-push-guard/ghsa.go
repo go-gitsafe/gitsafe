@@ -582,8 +582,10 @@ func repoIsPrivate(owner, repo string) (bool, error) {
 }
 
 // advisoryPublished is true only on positive evidence: the repository's own
-// advisory is published, or the global database holds the id. Anything else,
-// a 403 and a 404 included, is "not published".
+// advisory is published, the global database holds the id, or the id is listed
+// as published among the advisories of a sibling repository of the same
+// organisation (only after a clean 404 from the global database). Anything
+// else, a 403 and a 404 included, is "not published".
 func advisoryPublished(owner, repo, id string) bool {
 	if st, body, err := ghsaAPI("/repos/" + owner + "/" + repo + "/security-advisories/" + id); err == nil && st == http.StatusOK {
 		var v struct {
@@ -595,5 +597,13 @@ func advisoryPublished(owner, repo, id string) bool {
 		}
 	}
 	st, _, err := ghsaAPI("/advisories/" + id)
-	return err == nil && st == http.StatusOK
+	if err == nil && st == http.StatusOK {
+		return true
+	}
+	// Only a clean 404 from the global database leaves room for a sibling
+	// repository's published advisory; any other answer stays unread.
+	if err == nil && st == http.StatusNotFound {
+		return siblingAdvisoryPublished(owner, id)
+	}
+	return false
 }
