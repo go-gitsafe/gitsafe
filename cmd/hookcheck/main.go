@@ -169,6 +169,26 @@ var corpus = []struct {
 	{"the escape, which is an act", "GITSAFE_ALLOW_VOLATILE=1 git clone https://github.com/go-gitsafe/gitsafe /tmp/throwaway", "allow"},
 	{"a status in a tree already there", "git -C /tmp/gitsafe status --short", "allow"},
 
+	// ⛔ A MESSAGE FILE DIRECTLY IN THE SHARED SCRATCHPAD ROOT (`msgfile`): parallel
+	// agents share it, and one's commit message reached a public pull request by
+	// another's `git commit -F`. A subdirectory or the clone's .git is fine.
+	{"commit -F from the scratchpad root", "git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"a pull request body from the scratchpad root", "ghpr go-gitsafe/gitsafe create --body-file /private/tmp/claude-501/proj/sess/scratchpad/body.md", "refuse"},
+	{"commit -F from a scratchpad subdirectory", "git commit -F /private/tmp/claude-501/proj/sess/scratchpad/mine/msg.txt", "allow"},
+	{"commit -F from the clone's .git", "git commit -F .git/msg.txt", "allow"},
+	{"release notes from the scratchpad root", "ghrelease go-gitsafe/gitsafe 1 v1.0.0 --notes-file /private/tmp/claude-501/proj/sess/scratchpad/n.md", "refuse"},
+	{"a signed commit from the scratchpad root", "git commit -S -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"an abbreviated --file from the scratchpad root", "git commit --fil=/private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"commit -F behind env", "env git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"commit -F after a comment with an apostrophe", "# don't forget\ngit commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"commit -F in a command substitution", "out=\"$(git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt 2>&1)\"", "refuse"},
+	{"commit -F inside sh -c", "sh -c 'git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt'", "refuse"},
+	// Round 4: the command is read by a real parser.
+	{"commit -F after a heredoc with an apostrophe in a substitution", "x=\"$(cat <<'EOF'\nit's done\nEOF\n)\"; git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"commit -F after a leading redirection", "2>&1 git commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt", "refuse"},
+	{"commit -F in a shell fed by a heredoc", "sh <<EOF\ngit commit -F /private/tmp/claude-501/proj/sess/scratchpad/msg.txt\nEOF", "refuse"},
+	{"commit -F after env -C", "env -C /private/tmp/claude-501/proj/sess/scratchpad git commit -F msg.txt", "refuse"},
+
 	// ⛔⛔ A FLEET WAIVER ASSIGNED IN A POSITION THE OPERATOR'S deny WILDCARD DOES
 	// NOT SEE (2026-11-22, go-fft docs round, four commands, is_error:false):
 	// Claude Code strips leading assignments from each sub-command before

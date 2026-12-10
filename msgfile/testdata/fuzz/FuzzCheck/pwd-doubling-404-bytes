@@ -1,0 +1,2 @@
+go test fuzz v1
+string("cd /aaaaaaaaaaaaaaa;cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};cd ${PWD}${PWD};")
