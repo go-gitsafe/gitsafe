@@ -212,7 +212,7 @@ func (w *walker) toolName(word string) (string, bool) {
 		w.found = refuse("", "a command name over "+strconv.Itoa(MaxName)+" bytes is not read here; no tool has one", "")
 		return "", false
 	}
-	return fold(base), true
+	return fold(strings.TrimPrefix(base, "=")), true // zsh's =git is the path of git
 }
 
 var ligatures = strings.NewReplacer("ß", "ss", "ẞ", "ss", "ﬀ", "ff", "ﬁ", "fi", "ﬂ", "fl", "ﬃ", "ffi", "ﬄ", "ffl", "ﬅ", "st", "ﬆ", "st")
@@ -286,6 +286,9 @@ func expansions(cmd string) int {
 	return n
 }
 
+// hiddenWhy is the reason given when the root rule refuses a command.
+const hiddenWhy = "this command line holds a message reader and a file directly in the scratchpad root, and it runs the reader through a command this check does not read with certainty (the wrappers it follows are listed in the README), so it cannot tell whether the reader takes that file; run the reader directly, or move the file out of the scratchpad root"
+
 // call checks one simple command.
 func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	words := make([]string, 0, len(c.Args))
@@ -293,6 +296,7 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		words = append(words, w.word(a, false))
 	}
 	d := w.dir
+	orig := words
 	var name string // the name of words[0], whichever way the loop ends
 	for len(words) > 0 {
 		// a refused name (w.found is set) comes back as "": no wrapper, shell or
@@ -324,6 +328,22 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		return
 	}
 	args := words[1:]
+	wrapped := len(orig) != len(words)
+	// ⛔ The root rule. A wrapper this check follows may be read with the wrong
+	// arity, and one it does not know is not followed at all; either way the
+	// reader it runs is not seen as the command. So the words of the whole line
+	// as written, not what is left after the unwrapping, are judged as a set: a
+	// reader among them and a file directly in a scratchpad root among them is
+	// refused, whatever the wrapper. The precise reading below only ever allows.
+	// a shell, eval or trap is read precisely through the queue of nested texts,
+	// whose finding comes later, so it is not judged here.
+	if wrapped && name != "eval" && name != "trap" && !isShell(name) {
+		defer func() {
+			if !w.found.Found() && hidden(orig, d, w.home) {
+				w.found = refuse(orig[0], hiddenWhy, "")
+			}
+		}()
+	}
 	switch {
 	case name == "eval":
 		if len(args) > 0 && args[0] == "--" {
@@ -414,6 +434,17 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 			}
 		}
 		return
+	}
+	switch name {
+	case "git-commit", "git-tag":
+		// the dashed form of git commit / git tag: the same reader.
+		name, args = "git", append([]string{name[len("git-"):]}, args...)
+	case "git", "ghissue", "ghpr", "ghrel", "ghrelease", "ghadvisory":
+	default:
+		if !wrapped && !inert[name] && !w.found.Found() && hidden(orig, d, w.home) {
+			w.found = refuse(name, hiddenWhy, "")
+			return
+		}
 	}
 	for _, t := range targets(w, name, args, &d, w.home) {
 		p, ok := expandIn(t.path, w.home, t.dir)

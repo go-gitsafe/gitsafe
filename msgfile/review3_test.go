@@ -183,8 +183,8 @@ func TestMoreWrappers(t *testing.T) {
 	for _, c := range []struct{ w, o string }{
 		{"env", "unset"}, {"env", "chdir"}, {"timeout", "signal"}, {"timeout", "kill-after"},
 		{"stdbuf", "input"}, {"stdbuf", "output"}, {"stdbuf", "error"},
-		{"xargs", "arg-file"}, {"xargs", "delimiter"}, {"xargs", "eof"}, {"xargs", "max-args"},
-		{"xargs", "max-lines"}, {"xargs", "max-procs"}, {"xargs", "max-chars"}, {"xargs", "process-slot-var"},
+		{"xargs", "arg-file"}, {"xargs", "delimiter"}, {"xargs", "max-args"},
+		{"xargs", "max-procs"}, {"xargs", "max-chars"}, {"xargs", "process-slot-var"},
 	} {
 		if !longSeparate(c.w, c.o) || longSeparate(c.w, c.o+"=x") {
 			t.Errorf("longSeparate(%s, %s)", c.w, c.o)

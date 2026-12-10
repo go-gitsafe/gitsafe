@@ -37,6 +37,19 @@ func mustRefuse() []string {
 	// a command this check does not know, given a reader and a scratch file.
 	out = append(out, "mywrap git"+commit, "mywrap -- ghpr o/r 1 create --body-file "+evasionMsg,
 		"mywrap -f="+evasionMsg+" git tag -F x")
+	// round 18: a reader a wrapper hides, whatever the wrapper and its arity.
+	q := "'git commit -F " + evasionMsg + "'"
+	for _, p := range []string{"watch -n 1 ", "flock l -c ", "script -q -c ", "su me -c ", "tmux new-window ",
+		"parallel ::: ", "nix-shell --run ", "sg grp ", "mywrap sh -c "} {
+		out = append(out, p+q)
+	}
+	out = append(out, "script -q -c "+q+" /dev/null",
+		"brief git commit --allow-empty -F "+evasionMsg, "brief -n 4 git commit -F "+evasionMsg+" -- path",
+		"ionice -c 3 -t git commit -F "+evasionMsg, "ionice -c 3 -t ghissue o/r 1 comment --body-file "+evasionMsg,
+		"gxargs -i git commit -F "+evasionMsg, "xargs -0i git commit -F "+evasionMsg,
+		"git --shallow-file x \"$S\" -F "+evasionMsg, "git --shallow-file x commit -F "+evasionMsg,
+		"git --no-literal-pathspecs commit -F "+evasionMsg,
+		"=git commit -F "+evasionMsg, "git-commit -F "+evasionMsg)
 	sort.Strings(out)
 	return out
 }
@@ -56,7 +69,7 @@ func TestKnownGlobalOptionsAreNotRefusedForThemselves(t *testing.T) {
 		"git --super-prefix v commit -m s", "git --attr-source=v commit -m s", "git --no-pager status",
 		"git -c a=b commit -m s", "git --exec-path", "git --version",
 		"mywrap git commit -m s " + evasionMsg, "grep git " + evasionMsg, "cat " + evasionMsg,
-		"mywrap git status",
+		"mywrap git status", "git --shallow-file x commit -m s", "git --no-literal-pathspecs commit -m s",
 	} {
 		if f := Check(s, evasionCwd, "/h"); f.Found() {
 			t.Errorf("%q is refused (%s)", s, f.Why)

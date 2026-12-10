@@ -268,8 +268,8 @@ var inert = map[string]bool{"echo": true, "printf": true, "cat": true, "ls": tru
 func commitLater(args []string) bool {
 	commit, file := false, false
 	for _, x := range args {
-		if x == "commit" || x == "tag" {
-			commit = true
+		if x == "commit" || x == "tag" || strings.Contains(x, unknown) {
+			commit = true // an expansion the text does not give may be either
 		}
 		if strings.Contains(x, "F") || strings.Contains(strings.ToLower(x), "fi") {
 			file = true
@@ -279,17 +279,31 @@ func commitLater(args []string) bool {
 }
 
 func hidden(args []string, dir, home string) bool {
+	// ⛔ The root rule, whatever the wrapper and whatever its arity: every word is
+	// split again on blanks, quoted strings included, because a wrapper may take
+	// the whole command line as one word (`watch 'git commit -F M'`, `su u -c
+	// '...'`) or run what follows its own options; the words are then judged as a
+	// set, never as an argument list this check would have to read the same way
+	// the wrapper does.
+	var words []string
+	for _, a := range args {
+		for _, f := range strings.Fields(a) {
+			words = append(words, strings.Trim(f, `'"`+"`;|&()"))
+		}
+	}
 	reader, scratch := false, false
-	for i, a := range args {
-		if b := fold(filepath.Base(a)); readerWords[b] {
-			if b != "git" {
-				reader = true
-			}
-			for _, x := range args[i+1:] {
-				if x == "commit" || x == "tag" {
-					reader = true
-				}
-			}
+	commit := false // a commit or tag word (or an unreadable expansion) at or after i
+	for i := len(words) - 1; i >= 0; i-- {
+		a := words[i]
+		if a == "commit" || a == "tag" || strings.Contains(a, unknown) {
+			commit = true
+		}
+		b := fold(strings.TrimPrefix(filepath.Base(a), "="))
+		switch {
+		case b == "git":
+			reader = reader || commit
+		case b == "git-commit" || b == "git-tag" || readerWords[b]:
+			reader = true
 		}
 		for _, v := range []string{a, a[strings.IndexByte(a, '=')+1:]} {
 			if p, ok := expandIn(v, home, dir); ok {
@@ -324,7 +338,9 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 	case "stdbuf":
 		valued = "ioe"
 	case "xargs":
-		valued = "IiLnPsdEaJRS" // J, R, S are BSD xargs
+		// J, R, S are BSD xargs. GNU -i, -l, -e take an attached value only, so
+		// they are not here: `xargs -i git ...` runs git, with {} as its replace-str.
+		valued = "ILnPsdEaJRS"
 	case "nice":
 		valued = "n"
 	case "sudo":
@@ -334,15 +350,12 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 	case "doas":
 		valued = "uC"
 	case "ionice":
-		valued = "cnpPt"
+		valued = "cnpPu" // -t / --ignore takes no value (ionice(1))
 	case "setsid", "unbuffer":
 	case "brief":
-		for i, x := range a {
-			if x == "--" {
-				return a[i+1:], true
-			}
-		}
-		return nil, true
+		// brief [flags] [--] command: flag parsing stops at the first operand and
+		// `--` is not required (brief --help).
+		valued = "n"
 	default:
 		return nil, false
 	}
@@ -393,9 +406,13 @@ func longSeparate(wrapper, opt string) bool {
 		return opt == "input" || opt == "output" || opt == "error"
 	case "xargs":
 		switch opt {
-		case "arg-file", "delimiter", "eof", "max-args", "max-lines", "max-procs", "max-chars", "process-slot-var":
-			return true
+		case "arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var":
+			return true // --eof and --max-lines take an attached value only (GNU xargs)
 		}
+	case "brief":
+		return opt == "n"
+	case "ionice":
+		return opt == "class" || opt == "classdata" || opt == "pid" || opt == "pgid" || opt == "uid"
 	}
 	return false
 }
@@ -530,10 +547,6 @@ func targets(w *walker, name string, args []string, dir *string, home string) []
 				i++
 			}
 		}
-	default:
-		if !w.found.Found() && !inert[name] && hidden(args, *dir, home) {
-			w.found = refuse(name, "this command is not one this check reads through (the wrappers it follows are listed in the README), and it is given a message reader and a file directly in the scratchpad root, so it cannot tell whether the reader takes that file; run the reader directly, or move the file out of the scratchpad root", "")
-		}
 	}
 	return out
 }
@@ -548,11 +561,11 @@ func targets(w *walker, name string, args []string, dir *string, home string) []
 // read by targets itself. Anything else is refused, not guessed.
 var (
 	gitGlobalSeparate = map[string]bool{"git-dir": true, "work-tree": true, "namespace": true,
-		"config-env": true, "super-prefix": true, "attr-source": true}
+		"config-env": true, "super-prefix": true, "attr-source": true, "shallow-file": true}
 	gitGlobalPlain = map[string]bool{"version": true, "help": true, "paginate": true, "no-pager": true,
 		"no-replace-objects": true, "no-lazy-fetch": true, "no-optional-locks": true, "no-advice": true,
 		"bare": true, "html-path": true, "man-path": true, "info-path": true, "exec-path": true,
-		"literal-pathspecs": true, "glob-pathspecs": true, "noglob-pathspecs": true, "icase-pathspecs": true}
+		"literal-pathspecs": true, "no-literal-pathspecs": true, "glob-pathspecs": true, "noglob-pathspecs": true, "icase-pathspecs": true}
 	gitGlobalAttached = map[string]bool{"exec-path": true, "list-cmds": true}
 )
 

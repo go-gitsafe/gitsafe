@@ -2102,15 +2102,27 @@ here-string are re-parsed as commands of their own; quotes, `$'..'`, `$HOME` and
 `$PWD` are read; `env -C d`, `--chdir d`, `cd`, `pushd`, `popd` and `git -C` move
 the directory; `noglob`, `nocorrect`, `stdbuf`, `xargs`, `doas`, `ionice`, `setsid`
 and `unbuffer` are wrappers, and the GNU-prefixed `gtimeout`, `genv`, `gnice`,
-`gnohup`, `gstdbuf` and `gxargs` are read as the name without the `g`. THE RULE for
-a command outside every list above: when its words hold a reader word (`commit`,
-`tag`, `-F`, `--file`...) and a path directly in a scratchpad root, it is REFUSED
-(fail closed), never allowed on the ground that its name is unknown; the message
-points here. For `git`, the global options before the subcommand follow the same
+`gnohup`, `gstdbuf` and `gxargs` are read as the name without the `g`. THE ROOT
+RULE, fail closed: once the known unwrapping has run, when the words of the command
+line as written, each split again on blanks (so the words of a quoted string
+count), hold a reader (a word whose basename is `git` followed by a `commit` or
+`tag` word, `git-commit`, `git-tag`, `ghpr`, `ghissue`, `ghrel`, `ghrelease`,
+`ghadvisory`; a leading `=` of zsh is ignored) AND a path directly in a scratchpad
+root, the command is REFUSED, whatever the wrapper and whatever its arity: a
+wrapper this check follows with the wrong arity, one it does not know (`watch`,
+`flock`, `script`, `su`, `tmux`, `parallel`, `nix-shell`, `sg`, a script of
+yours) or a `-c` string it hands over are all caught by it, never allowed on the
+ground that the name is unknown. The precise parse of `git` and of the `gh*`
+readers, and of shells, `eval` and `trap`, only ever ALLOWS a shape proven safe
+(a commit with `-m`, a file outside the root); it never admits an unknown one.
+Known limit, not fixed: the guard compares a path as text and resolves no
+symlink, so a link in a durable directory that points into a scratchpad root is
+not seen. For `git`, the global options before the subcommand follow the same
 rule: those of `git help git` (2.54.0: `-c`, `-C`, `--git-dir`, `--work-tree`,
 `--namespace`, `--config-env`, `--super-prefix` (source-only, absent from the help
-text), `--attr-source` with a value, as the next word or after `=`; `-v -h -p -P`,
-`--paginate`, `--no-pager`, `--bare`, `--exec-path[=p]`, `--list-cmds=g`, the
+text), `--attr-source`, and the source-only `--shallow-file` with a value, as the next
+word or after `=`; `-v -h -p -P`, `--paginate`, `--no-pager`, `--bare`,
+`--no-literal-pathspecs`, `--exec-path[=p]`, `--list-cmds=g`, the
 `--*-pathspecs` and the other no-value options) are skipped, and any other option
 before the subcommand is refused when a `commit` or `tag` word and a file option
 follow, since its arity is unknown. A shell
