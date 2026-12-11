@@ -25,7 +25,7 @@ func TestMessageFileInTheScratchpadRoot(t *testing.T) {
 	}
 	for name, cmd := range map[string]string{
 		"subdirectory": "git commit -F " + root + "/mine/msg.txt",
-		"clone .git":   "git commit -F .git/msg.txt",
+		"clone .git":   "git commit -F " + cwd + "/.git/msg.txt",
 	} {
 		if out, _ := drive(t, in(cmd)); out != "" {
 			t.Errorf("%s was refused:\n%s", name, out)
