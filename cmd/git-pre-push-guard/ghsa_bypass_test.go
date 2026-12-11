@@ -189,7 +189,7 @@ func TestTheLookupNamesTheRepositoryAndTheId(t *testing.T) {
 	f := draftAPI()
 	judge(t, f, "git@github.com:own/rep.git", refsFor("refs/heads/main", sha, zero40))
 	id := synthID("mpqr")
-	want := []string{"/repos/own/rep", "/repos/own/rep/security-advisories/" + id, "/advisories/" + id, "/orgs/own/security-advisories?state=published&per_page=100&page=1"}
+	want := []string{"/repos/own/rep", "/repos/own/rep/security-advisories/" + id, "/advisories/" + id, "/orgs/own/security-advisories?state=published&per_page=100"}
 	if strings.Join(f.paths, " ") != strings.Join(want, " ") {
 		t.Fatalf("paths %v, want %v", f.paths, want)
 	}

@@ -62,8 +62,51 @@ import (
 const ghsaEscape = "GITSAFE_ALLOW_GHSA"
 
 // maxGHSAIds bounds the API lookups of one push (each costs up to two calls
-// against the shared hourly budget); more distinct ids than this is refused.
+// against the shared hourly budget, plus the organisation's advisory listing,
+// read at most once per push for all ids: at most orgAdvisoryPages requests);
+// more distinct ids than this is refused.
 const maxGHSAIds = 20
+
+// ghsaTotal is the deadline of ALL the GitHub network work of one push, on top
+// of ghsaRequestTimeout for each request; exceeding it reads as unread.
+const (
+	ghsaTotal          = 30 * time.Second
+	ghsaRequestTimeout = 15 * time.Second
+	// ghsaMaxBody bounds a response body. An organisation listing page is
+	// about 4 kB an entry measured (2026-12-10), so 100 entries are ~400 kB to
+	// over 1 MiB with long descriptions; 8 MiB leaves a wide margin. A body
+	// longer than this is an error, never a silently cut document.
+	ghsaMaxBody = 8 << 20
+)
+
+var (
+	// ghsaClock is time.Now; a var so the tests move the clock.
+	ghsaClock = time.Now
+	// ghsaDeadline is when the push's GitHub work must have ended; the zero
+	// value means no limit (judgeGHSA always sets it).
+	ghsaDeadline time.Time
+)
+
+// ghsaRemaining is how long the push's network work may still run, or false
+// when the deadline has passed.
+func ghsaRemaining() (time.Duration, bool) {
+	if ghsaDeadline.IsZero() {
+		return ghsaRequestTimeout, true
+	}
+	left := ghsaDeadline.Sub(ghsaClock())
+	if left <= 0 {
+		return 0, false
+	}
+	return min(left, ghsaRequestTimeout), true
+}
+
+// ghsaCall is ghsaAPI under the push's overall deadline.
+func ghsaCall(path string) (int, http.Header, []byte, error) {
+	if _, ok := ghsaRemaining(); !ok {
+		return 0, nil, nil, errors.New("deadline exceeded")
+	}
+	return ghsaAPI(path)
+}
 
 // objectID is a full SHA-1 or SHA-256 object name.
 var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -72,8 +115,9 @@ var ghsaPattern = regexp.MustCompile(`(?i)GHSA-[23456789cfghjmpqrvwx]{4}-[234567
 
 var ghsaName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
-// ghsaAPI answers a GET of an api.github.com path. A var so the tests use a
-// fake; the real one reads the token FILE, never an environment variable.
+// ghsaAPI answers a GET of an api.github.com path (status, headers, body). A
+// var so the tests use a fake; the real one reads the token FILE, never an
+// environment variable.
 var ghsaAPI = realGHSAAPI
 
 var (
@@ -81,26 +125,39 @@ var (
 	ghsaTokenPath = ghauth.DefaultPath
 )
 
-func realGHSAAPI(path string) (int, []byte, error) {
+// realGHSAAPI takes a PATH (with its query) under ghsaBase, never a URL: the
+// token goes to the API host only. It returns the response headers (the org
+// listing is cursor-paginated through Link).
+func realGHSAAPI(path string) (int, http.Header, []byte, error) {
+	if !strings.HasPrefix(path, "/") {
+		return 0, nil, nil, errors.New("not an API path")
+	}
 	tok, err := ghauth.Read(ghsaTokenPath())
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	req, err := http.NewRequest(http.MethodGet, ghsaBase+path, nil)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	c := &http.Client{Timeout: 15 * time.Second}
+	timeout, _ := ghsaRemaining()
+	if timeout <= 0 {
+		timeout = ghsaRequestTimeout
+	}
+	c := &http.Client{Timeout: timeout}
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("request failed")
+		return 0, nil, nil, fmt.Errorf("request failed")
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	return resp.StatusCode, b, err
+	b, err := io.ReadAll(io.LimitReader(resp.Body, ghsaMaxBody+1))
+	if err == nil && len(b) > ghsaMaxBody {
+		return 0, nil, nil, errors.New("response too large")
+	}
+	return resp.StatusCode, resp.Header, b, err
 }
 
 // githubHost is true for the spellings of GitHub's own hosts: github.com, its
@@ -393,6 +450,9 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	if len(hits) == 0 {
 		return 0 // no id, no API call
 	}
+	ghsaDeadline = ghsaClock().Add(ghsaTotal)
+	defer func() { ghsaDeadline = time.Time{} }() // never leaks into another call
+	sib := &siblingCache{owner: owner}
 	private, err := repoIsPrivate(owner, repo)
 	if err == nil && private {
 		return 0
@@ -413,7 +473,7 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 					fmt.Fprintf(stderr, "  If this really is meant:\n      %s=1 gitpush ...\n\n", ghsaEscape)
 					return 1
 				}
-				pub = advisoryPublished(owner, repo, h.id)
+				pub = advisoryPublished(owner, repo, h.id, sib)
 				known[h.id] = pub
 			}
 			if !pub {
@@ -564,7 +624,7 @@ func scanCommits(out string, seen map[string]bool, failed *bool) []ghsaHit {
 }
 
 func repoIsPrivate(owner, repo string) (bool, error) {
-	st, body, err := ghsaAPI("/repos/" + owner + "/" + repo)
+	st, _, body, err := ghsaCall("/repos/" + owner + "/" + repo)
 	if err != nil || st != http.StatusOK {
 		return false, fmt.Errorf("status %d", st)
 	}
@@ -585,9 +645,13 @@ func repoIsPrivate(owner, repo string) (bool, error) {
 // advisory is published, the global database holds the id, or the id is listed
 // as published among the advisories of a sibling repository of the same
 // organisation (only after a clean 404 from the global database). Anything
-// else, a 403 and a 404 included, is "not published".
-func advisoryPublished(owner, repo, id string) bool {
-	if st, body, err := ghsaAPI("/repos/" + owner + "/" + repo + "/security-advisories/" + id); err == nil && st == http.StatusOK {
+// else, a 403 and a 404 included, is "not published". sib carries the
+// organisation listing across the ids of one push (nil: a fresh one).
+func advisoryPublished(owner, repo, id string, sib *siblingCache) bool {
+	if sib == nil {
+		sib = &siblingCache{owner: owner}
+	}
+	if st, _, body, err := ghsaCall("/repos/" + owner + "/" + repo + "/security-advisories/" + id); err == nil && st == http.StatusOK {
 		var v struct {
 			State       string  `json:"state"`
 			PublishedAt *string `json:"published_at"`
@@ -596,14 +660,14 @@ func advisoryPublished(owner, repo, id string) bool {
 			return true
 		}
 	}
-	st, _, err := ghsaAPI("/advisories/" + id)
+	st, _, _, err := ghsaCall("/advisories/" + id)
 	if err == nil && st == http.StatusOK {
 		return true
 	}
 	// Only a clean 404 from the global database leaves room for a sibling
 	// repository's published advisory; any other answer stays unread.
 	if err == nil && st == http.StatusNotFound {
-		return siblingAdvisoryPublished(owner, id)
+		return sib.published(id)
 	}
 	return false
 }
