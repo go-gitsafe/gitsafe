@@ -76,11 +76,6 @@ import (
 	"github.com/go-gitsafe/gitsafe/waiver"
 )
 
-// isDefect says err is the refusal of a `Verdict: DEFECT` line, the one blocking
-// word a later verdict on the head may supersede (see supersedable). BLOCK and
-// every other word are never superseded.
-func isDefect(err error) bool { return err != nil && err.Error() == "its verdict is DEFECT" }
-
 // errNoVerdict: a body with no `Verdict:` line at all (as opposed to a blocking one).
 var errNoVerdict = errors.New("it holds no line `Verdict: MERGE|MERGE-OK|SOUND|APPROVE` (upper case, alone on its line)")
 
@@ -119,7 +114,7 @@ type Result struct {
 	Agents         int
 	Model, HeadSHA string
 	Verdicts       []string
-	// Superseded: canonical URLs of linked DEFECT comments that were bound to an
+	// Superseded: canonical URLs of linked DEFECT or CHANGES comments that were bound to an
 	// older head and answered by this review (same Reviewer-agent, current head).
 	Superseded []string
 }
@@ -127,7 +122,7 @@ type Result struct {
 func (r Result) String() string {
 	s := r.base()
 	if len(r.Superseded) > 0 {
-		s += "; superseded stale DEFECT " + strings.Join(r.Superseded, " ")
+		s += "; superseded stale DEFECT/CHANGES " + strings.Join(r.Superseded, " ")
 	}
 	return s
 }
@@ -156,7 +151,7 @@ func shown(login string) string {
 func StampUnverified(verb string, r Result) string {
 	s := stampUnverified(verb, r)
 	if len(r.Superseded) > 0 {
-		s += "; superseded stale DEFECT " + strings.Join(r.Superseded, " ") + " (bound to an older head, same Reviewer-agent, answered by a verdict on the head)"
+		s += "; superseded stale DEFECT/CHANGES " + strings.Join(r.Superseded, " ") + " (bound to an older head, same Reviewer-agent, answered by a verdict on the head)"
 	}
 	return s
 }
@@ -377,7 +372,7 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw, opener
 	if err := sha(it.Body, headSHA); err != nil {
 		return Result{}, fmt.Errorf("review %s: %w", raw, err)
 	}
-	word, err := verdict(it.Body)
+	word, err := verdict(it.Body, headSHA)
 	if err != nil {
 		return Result{}, fmt.Errorf("review %s: %w", raw, err)
 	}
@@ -448,40 +443,93 @@ func sha(body, head string) error {
 // (DEFECT and BLOCK included) refuses. Lines in a fenced code block are quoted
 // text, not the reviewer's, and a Markdown bold (`**Verdict:** SOUND`) is read as
 // the plain line.
-func verdict(body string) (string, error) {
-	var word string
-	for _, rest := range verdictRests(body) {
+//
+// A line may bind its verdict to a commit: `Verdict: MERGE-OK at <40-hex sha>`. The
+// SHA must be the whole head SHA of the pull request (head); another SHA or an
+// abbreviation refuses, naming both. Several lines must agree in word and, where
+// bound, in SHA (a bare line binds nothing, so beside a bound line of the same
+// word it agrees).
+func verdict(body, head string) (string, error) {
+	var word, firstRaw string
+	for _, raw := range verdictRests(body) {
+		rest, bound := splitVerdict(raw) // rest is the word; bound the SHA, "" when bare
 		if blocking[rest] {
 			return "", fmt.Errorf("its verdict is %s", rest)
 		}
 		if !approving[rest] {
-			return "", fmt.Errorf("its verdict line %q is not one of MERGE, MERGE-OK, SOUND, APPROVE", "Verdict:"+rest)
+			return "", fmt.Errorf("its verdict line %q is not one of MERGE, MERGE-OK, SOUND, APPROVE", clip("Verdict:"+raw))
 		}
-		if word == "" {
-			word = rest
+		if bound != "" && bound != strings.ToLower(head) {
+			return "", fmt.Errorf("its verdict line %q is bound to %s, but the head SHA of the pull request is %s", clip("Verdict:"+raw), clip(bound), head)
+		}
+		// Every bound SHA now equals the head, so bound lines agree in SHA by construction.
+		if firstRaw == "" {
+			word, firstRaw = rest, raw
+			continue
+		}
+		if rest != word {
+			return "", fmt.Errorf("its verdict lines disagree: %q and %q", clip("Verdict:"+firstRaw), clip("Verdict:"+raw))
 		}
 	}
-	if word == "" {
+	if firstRaw == "" {
 		return "", errNoVerdict
 	}
 	return word, nil
 }
 
-// onlyDefect says every Verdict line of body is a DEFECT: a comment that also
-// carries a BLOCK (or any other word) is never superseded, whatever its order.
-func onlyDefect(body string) bool {
+// Bound on the untrusted verdict text: a body larger than maxVerdictBody (GitHub
+// caps a comment at 65536 characters, so none honest is) yields one non-approving
+// value and is not parsed. Every line of a smaller body is parsed in full, however
+// long, so no line can hide another; only quoted text is clipped.
+const (
+	maxVerdictBody = 1 << 20
+	tooBig         = "<body too large>"
+)
+
+var boundSHA = regexp.MustCompile(`^([A-Z-]+) at ([0-9a-fA-F]+)$`)
+
+// splitVerdict reads `WORD at HEX` into the word and the lower-case hex; anything
+// else is returned whole as the word with no SHA, as before (so it is judged
+// against the approving and blocking words unchanged).
+func splitVerdict(raw string) (word, sha string) {
+	if m := boundSHA.FindStringSubmatch(raw); m != nil {
+		return m[1], strings.ToLower(m[2])
+	}
+	return raw, ""
+}
+
+// clip bounds a quoted line in an error message.
+func clip(s string) string {
+	if len(s) > 120 {
+		return s[:120] + "..."
+	}
+	return s
+}
+
+// onlyStale says every Verdict line of body is a DEFECT or a CHANGES, the two
+// words a later verdict on the head may supersede (see supersedable): a comment
+// that also carries a BLOCK (or any other word) is never superseded, whatever
+// its order.
+func onlyStale(body string) bool {
 	rests := verdictRests(body)
-	for _, rest := range rests {
-		if rest != "DEFECT" {
+	for _, raw := range rests {
+		if rest, _ := splitVerdict(raw); rest != "DEFECT" && rest != "CHANGES" {
 			return false
 		}
 	}
 	return len(rests) > 0
 }
 
+// emphasis strips Markdown emphasis characters. It is built once: building it per
+// line allocated gigabytes on a body of blank lines.
+var emphasis = strings.NewReplacer("*", "", "_", "")
+
 // verdictRests returns the value of each `Verdict:` line of body that is the
 // reviewer's own (not fenced, indented or in an HTML comment), in order.
 func verdictRests(body string) []string {
+	if len(body) > maxVerdictBody {
+		return []string{tooBig} // never read in part: a line left unread could hide a DEFECT
+	}
 	var rests []string
 	var fence string // the opening fence run while inside a fenced code block
 	body = htmlComment.ReplaceAllString(body, "")
@@ -507,7 +555,7 @@ func verdictRests(body string) []string {
 			continue
 		}
 		text = block.ReplaceAllString(text, "") // heading and list markers
-		text = strings.NewReplacer("*", "", "_", "").Replace(text)
+		text = emphasis.Replace(text)
 		rest, ok := strings.CutPrefix(strings.TrimSpace(text), "Verdict:")
 		if !ok {
 			continue

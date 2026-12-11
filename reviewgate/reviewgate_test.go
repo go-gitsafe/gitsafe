@@ -178,8 +178,8 @@ func TestAVerdictLineWithAnotherWordIsRefused(t *testing.T) {
 	}
 }
 
-func TestTheFirstOfTwoApprovingVerdictLinesIsTheWord(t *testing.T) {
-	f := newFake(map[string]map[string]any{"pulls/7/reviews/11": review("bob", head+"\n  Verdict:   SOUND \t\nVerdict: APPROVE\n")})
+func TestTwoApprovingVerdictLinesThatAgreeAreTheWord(t *testing.T) {
+	f := newFake(map[string]map[string]any{"pulls/7/reviews/11": review("bob", head+"\n  Verdict:   SOUND \t\nVerdict: SOUND\n")})
 	if res, err := run(t, f, rv); err != nil || res.Word != "SOUND" {
 		t.Errorf("res %+v err %v", res, err)
 	}

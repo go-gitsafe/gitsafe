@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
-        with: { go-version: '1.27.4' }
+        with: { go-version: '1.27.5' }
       # ⛔ SAY WHICH TOOLCHAIN RAN. A green check that does not record the
       # compiler behind it makes every figure measured under it unattributable:
       # go.mod said 1.26 on a sibling repository for weeks while its CI asked
@@ -72,7 +72,7 @@ jobs:
         run: |
           m=github.com/go-gitsafe/gitsafe
           pkgs=$m/cmd/guard-bash,$m/shellcmd,$m/amendmerged,$m/bypass,$m/chainedgate,$m/discard,$m/ghbyhand,$m/plain,$m/literaltick,$m/pipestatus,$m/bgstatus,$m/readback,$m/credurl,$m/secretarg,$m/shellwork,$m/sigpipe,$m/waiveenv,$m/sshweak,$m/stalebase,$m/testrun,$m/volatile
-          GOBIN="$RUNNER_TEMP/bin" go install github.com/go-fleettools/fleettools/cmd/covblocks@v0.157.0
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/go-fleettools/fleettools/cmd/covblocks@v0.225.0
           go test -count=1 -coverpkg="$pkgs" -coverprofile="$RUNNER_TEMP/cover.out" ./...
           "$RUNNER_TEMP/bin/covblocks" "$RUNNER_TEMP/cover.out"
 
@@ -82,7 +82,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
-        with: { go-version: '1.27.4' }
+        with: { go-version: '1.27.5' }
       - run: go version
       # ⛔ --fail IS THE WHOLE LANE. docsym REPORTS by default and exits 0:
       # main.go:200 is `case o.fail && missing > 0: return 1`, so without the
@@ -112,7 +112,7 @@ jobs:
       - name: docsym --fail
         run: |
           set -eu
-          go install github.com/go-fleettools/fleettools/cmd/docsym@v0.157.0
+          go install github.com/go-fleettools/fleettools/cmd/docsym@v0.225.0
           "$(go env GOPATH)/bin/docsym" --fail .
 
   # redact.Redactor.Find is fed whatever a language model or its user writes,
@@ -153,7 +153,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
-        with: { go-version: '1.27.4' }
+        with: { go-version: '1.27.5' }
       - run: go version
       - name: zsh for the literaltick oracle
         run: sudo apt-get update && sudo apt-get install -y zsh
@@ -165,7 +165,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
-        with: { go-version: '1.27.4' }
+        with: { go-version: '1.27.5' }
       - run: go version
       # ⛔ WHY THIS REPOSITORY OF ALL OF THEM. gitsafe is what the fleet trusts
       # to keep a credential out of a URL, and it had no lane asking whether
@@ -199,7 +199,7 @@ jobs:
         run: |
           set -eu
           go install golang.org/x/vuln/cmd/govulncheck@latest
-          go install github.com/go-fleettools/fleettools/cmd/vulngate@v0.20.1
+          go install github.com/go-fleettools/fleettools/cmd/vulngate@v0.225.0
           BIN="$(go env GOPATH)/bin"
           "$BIN/govulncheck" -format json ./... > /tmp/vuln.json || true
           test -s /tmp/vuln.json || { echo "::error::govulncheck wrote nothing at all"; exit 1; }
@@ -234,7 +234,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
-        with: { go-version: '1.27.4' }
+        with: { go-version: '1.27.5' }
       # ⛔ SAY WHICH TOOLCHAIN RAN. A green check that does not record the
       # compiler behind it makes every figure measured under it unattributable:
       # go.mod said 1.26 on a sibling repository for weeks while its CI asked
