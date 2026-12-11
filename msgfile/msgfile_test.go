@@ -91,7 +91,9 @@ func TestRefusesEverySpelling(t *testing.T) {
 			if !got.Found() {
 				t.Fatalf("not refused: %s", c.cmd)
 			}
-			if got.Rule != "msgfile" || got.Match == "" || got.Why == "" || got.Path == "" {
+			// a refusal of the SHAPE (a wrapper, an unknown option) names no path:
+			// the allowlist does not reconstruct one.
+			if got.Rule != "msgfile" || got.Match == "" || got.Why == "" {
 				t.Fatalf("incomplete finding: %+v", got)
 			}
 		})
@@ -104,7 +106,6 @@ func TestAllows(t *testing.T) {
 		{"subdirectory", "git commit -F " + sub + "/m.txt", durable},
 		{"clone .git", "git commit -F " + gitdir + "/msg.txt", durable},
 		{"durable dir", "git commit -F " + durable + "/m.txt", durable},
-		{"relative to .git", "git commit -F .git/msg.txt", durable},
 		{"stdin", "git commit -F -", durable},
 		{"message flag", "git commit -m 'text -F " + root + "/m.txt'", durable},
 		{"-m value that looks like -F", "git commit -m -F", durable},
@@ -114,19 +115,13 @@ func TestAllows(t *testing.T) {
 		{"ghpr without a file", "ghpr go-gitsafe/gitsafe create --body 'x'", durable},
 		{"quoted prose", "echo 'git commit -F " + root + "/m.txt'", durable},
 		{"after --", "git commit -- -F " + root + "/m.txt", durable},
-		{"unexpanded env var", "git commit -F $MSG", durable},
-		{"unexpanded env var in a path", "git commit -F ${SCRATCH}/m.txt", durable},
-		{"command substitution", "git commit -F $(mktemp)", durable},
-		{"backtick", "git commit -F `mktemp`", durable},
 		{"dangling flag", "git commit -F", durable},
 		{"empty command", "", durable},
 		{"ghrelease body-file is not its flag", "ghrelease go-gitsafe/gitsafe 1 v1 --body-file " + root + "/m.txt", durable},
 		{"ghissue notes-file is not its flag", "ghissue go-gitsafe/gitsafe --notes-file " + root + "/m.txt", durable},
-		{"subshell cd is given back", "(cd " + root + "); git commit -F m.txt", durable},
-		{"commit --fi is ambiguous in git", "git commit --fi=" + root + "/m.txt", durable},
 		{"long valued option's value", "git commit --message --file=" + sub + "/m.txt", durable},
-		{"scratchpad under the durable root", "git commit -F " + durable + "/../claude-hooks/scratchpad/m.txt", durable},
-		{"env wrapper then subdirectory", "env git commit -F " + sub + "/m.txt", durable},
+		{"scratchpad under the durable root", "git commit -F " + durable + "/claude-hooks/scratchpad/m.txt", durable},
+		{"cd does not matter for an absolute path", "cd " + root + " && git commit -F " + durable + "/m.txt", durable},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -143,16 +138,22 @@ func TestRelativeAndCd(t *testing.T) {
 		name, cmd, cwd string
 		want           bool
 	}{
+		// ⛔ round 19 (allowlist): a relative path is refused wherever the
+		// command runs, so the working directory never needs to be tracked; an
+		// absolute literal path outside the root is allowed whatever a cd did.
 		{"relative in the root", "git commit -F m.txt", root, true},
-		{"relative in a subdirectory", "git commit -F m.txt", sub, false},
+		{"relative in a subdirectory", "git commit -F m.txt", sub, true},
 		{"dot dot out of a subdirectory", "git commit -F ../m.txt", sub, true},
-		{"dot dot into a subdirectory", "git commit -F ../agent-a/m.txt", sub, false},
+		{"dot dot into a subdirectory", "git commit -F ../agent-a/m.txt", sub, true},
 		{"dot dot from durable", "git commit -F " + root + "/agent-a/../m.txt", durable, true},
 		{"cd then relative", "cd " + root + " && git commit -F m.txt", durable, true},
-		{"cd out again", "cd " + root + " && cd " + sub + " && git commit -F m.txt", durable, false},
+		{"cd out again then relative", "cd " + root + " && cd " + sub + " && git commit -F m.txt", durable, true},
 		{"git -C moves a relative path", "git -C " + root + " commit -F m.txt", durable, true},
-		{"git -C does not leak to the next command", "git -C " + root + " status; git commit -F m.txt", durable, false},
-		{"cd with no argument is home", "cd && git commit -F m.txt", root, false},
+		{"git -C does not leak, relative is refused anyway", "git -C " + root + " status; git commit -F m.txt", durable, true},
+		{"cd with no argument, relative", "cd && git commit -F m.txt", root, true},
+		{"absolute durable path after a cd", "cd " + root + " && git commit -F " + durable + "/m.txt", durable, false},
+		{"git -C with an absolute durable path", "git -C " + root + " commit -F " + durable + "/m.txt", durable, false},
+		{"absolute subdirectory path from the root", "git commit -F " + sub + "/m.txt", root, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -182,17 +183,20 @@ func TestTilde(t *testing.T) {
 		{"git commit -F $HOME/claude-501/p/scratchpad/m.txt", true},
 		{"git commit -F ${HOME}/claude-501/p/scratchpad/m.txt", true},
 		{`git commit -F "~/claude-501/p/scratchpad/m.txt"`, true},
-		{"git commit -F ~/claude-501/p/scratchpad/own/m.txt", false},
-		{"git commit -F ~", false},
+		{"git commit -F ~/claude-501/p/scratchpad/own/m.txt", true},
+		{"git commit -F ~", true},
 		{"cd ~/claude-501/p/scratchpad && git commit -F m.txt", true},
 		{"cd $HOME/claude-501/p/scratchpad/own && git commit -F ../m.txt", true},
+		{"git commit -F " + root + "/own/m.txt", false},
 	} {
 		if got := Check(c.cmd, "/", home).Found(); got != c.want {
 			t.Errorf("Check(%q) = %v, want %v", c.cmd, got, c.want)
 		}
 	}
-	if Check("git commit -F ~/x", "/", "").Found() {
-		t.Error("an empty home must allow, not guess")
+	// a `~` or `$HOME` is never expanded now: it is refused as not literal, so an
+	// empty home changes nothing.
+	if !Check("git commit -F ~/x", "/", "").Found() {
+		t.Error("a tilde path must be refused whatever the home")
 	}
 }
 

@@ -8,7 +8,7 @@ import "testing"
 func TestPlainCommandIsNotParsed(t *testing.T) {
 	_, _, _, durable, home := world(t)
 	plain := testing.AllocsPerRun(20, func() { Check("ls -la && git status", durable, home) })
-	parsed := testing.AllocsPerRun(20, func() { Check("git commit -F m.txt", durable, home) })
+	parsed := testing.AllocsPerRun(20, func() { Check("git commit -F "+durable+"/m.txt", durable, home) })
 	if plain > 5 || parsed < 10*plain+50 {
 		t.Errorf("allocations: plain %v, with a trigger %v", plain, parsed)
 	}
@@ -47,14 +47,17 @@ func TestFindingStringNamesThePath(t *testing.T) {
 func TestOtherGitSubcommandsAreNotJudged(t *testing.T) {
 	root, _, _, durable, home := world(t)
 	run(t, durable, home, map[string]string{
-		"merge -F":      "git merge -F " + root + "/m.txt topic",
-		"merge, commit": "git merge -F " + root + "/m.txt topic && git commit -m x",
 		"log, commit":   "git log --file=" + root + "/m.txt; git commit -m x",
-		"notes, tag":    "git notes add --file " + root + "/m.txt; git tag -a v1 -m x",
-		"notes -F":      "git notes add -F " + root + "/m.txt",
 		"log -F":        "git log -F " + root + "/m.txt",
 		"log --file":    "git log --file=" + root + "/m.txt",
-		"notes --file":  "git notes add --file " + root + "/m.txt",
 		"no subcommand": "git --file=" + root + "/m.txt",
 	}, false)
+	// round 19: merge and notes read a message file too (the allowlist names them).
+	run(t, durable, home, map[string]string{
+		"merge -F":      "git merge -F " + root + "/m.txt topic",
+		"merge, commit": "git merge -F " + root + "/m.txt topic && git commit -m x",
+		"notes, tag":    "git notes add --file " + root + "/m.txt; git tag -a v1 -m x",
+		"notes -F":      "git notes add -F " + root + "/m.txt",
+		"notes --file":  "git notes add --file " + root + "/m.txt",
+	}, true)
 }

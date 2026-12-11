@@ -37,14 +37,16 @@ func TestParsedShapesAreRefused(t *testing.T) {
 		"subshell after cd":                             "(cd " + root + "; git commit -F m.txt)",
 		"not shell at all":                              "git commit -F <<",
 		"an unclosed quote":                             "echo 'a; git commit -F " + f,
-	}, true)
-	run(t, durable, home, map[string]string{
-		"shell fed by a heredoc with no command":     "bash <<'EOF'\necho hi\nEOF",
+		// round 19 (allowlist): wrapped, relative or $PWD readers are refused
+		// whatever directory they point at.
 		"shell fed by a here-string of its own file": "bash <<<'git commit -F " + durable + "/.git/m.txt'",
 		"env -C a durable directory":                 "env -C " + durable + " git commit -F m.txt",
 		"$PWD in a durable directory":                "cd " + durable + " && git commit -F $PWD/m.txt",
-		"heredoc in a substitution, own file":        "git commit -m \"$(cat <<'EOF'\nit's done\nEOF\n)\" -F " + durable + "/.git/m.txt",
-		"redirection before an unrelated command":    "2>&1 echo git commit -F " + f,
+	}, true)
+	run(t, durable, home, map[string]string{
+		"shell fed by a heredoc with no command":  "bash <<'EOF'\necho hi\nEOF",
+		"heredoc in a substitution, own file":     "git commit -m \"$(cat <<'EOF'\nit's done\nEOF\n)\" -F " + durable + "/.git/m.txt",
+		"redirection before an unrelated command": "2>&1 echo git commit -F " + f,
 	}, false)
 }
 

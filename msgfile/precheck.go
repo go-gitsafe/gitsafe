@@ -43,9 +43,13 @@ func mayInvolve(cmd string) bool {
 	if strings.ContainsAny(t, "'\"") {
 		t = strings.NewReplacer("'", "", "\"", "").Replace(t)
 	}
-	if (strings.Contains(t, "commit") || strings.Contains(t, "tag")) &&
-		(strings.Contains(t, "F") || strings.Contains(strings.ToLower(t), "fi")) {
-		return true
+	if strings.Contains(t, "F") || strings.Contains(strings.ToLower(t), "fi") {
+		// every subcommand the allowlist reads (readerSubs) and git-commit/git-tag.
+		for _, s := range readerSubWords {
+			if strings.Contains(t, s) {
+				return true
+			}
+		}
 	}
 	if strings.Contains(t, "body-file") || strings.Contains(t, "notes-file") {
 		return true

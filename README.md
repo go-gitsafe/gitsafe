@@ -2081,15 +2081,22 @@ ghrel | ghrelease  --notes-file f   (also --notes-file=f)          likewise
 scratchpad/<subdirectory>/f   <clone>/.git/f   ~/Documents/VCS/GIT/localhost/...   allowed
 ```
 
-`f` is resolved the way the shell would: against the hook payload's `cwd`, moved
-by `cd`, `pushd` and `git -C` (a subshell gives the directory back); `~`, `$HOME`
-and `${HOME}` are expanded; quotes and `..` are read; and symlinks are followed,
-so a link from an allowed place into the root is refused and a link out of it is
-not. The command is found behind `env`, `command`, `time`, `nice`, `nohup`,
-`exec`, `sudo`, `timeout`, `brief --` and the keywords `if then do else { !`. The
-abbreviations of `--file` that git accepts are read (`--fil` for commit, `--fi`
-for tag), and `-S` and commit `-u` never swallow the next word, as in git. A file
-that does not exist yet is judged by its directory; anything under
+THE ALLOWLIST RULE, fail closed (round 19). A reader (`git` with a `commit`,
+`tag`, `notes`, `merge`, `commit-tree`, `rebase`, `submodule`, `bisect` or
+`filter-branch` word, `git-commit`, `git-tag`, `ghpr`, `ghissue`, `ghrel`,
+`ghrelease`, `ghadvisory`) is allowed only as a top-level simple command: not
+behind a wrapper (`env`, `watch`, `xargs`, `su -c`, `tmux`, a script of yours...),
+not in a shell string, function or subshell, not in a pipeline into a shell. Its
+message-file argument must be one literal word: no quote, backslash, `$`, glob,
+`~` or glued redirection; absolute and already clean (`Clean(p) == p`); and not
+directly in a scratchpad root. A relative, `~` or `$VAR` path is refused, not
+resolved: write the absolute path. Because an absolute path does not depend on the
+working directory, `cd` earlier in the line changes nothing. A reader token
+anywhere else on the line is refused with no path reconstruction, and an option
+the guard does not know on a reader (an unknown or abbreviated long option, an
+unknown short one, `git -c alias.x=...`, `--exec-path=`) is refused. Symlinks ARE
+followed: a link from an allowed place into the root is refused. A file that does
+not exist yet is judged by its directory; anything under
 `~/Documents/VCS/GIT/localhost/` is allowed even below a `claude-*` directory. A
 path over 4096 bytes is refused rather than resolved (resolution is costly and a
 hook that times out lets the command through); so is a command needing more than
@@ -2099,33 +2106,13 @@ scanned by hand: its tree is walked through substitutions, subshells, functions,
 loops and case arms, and text that neither dialect parses is refused.
 `eval`, `sh|bash|zsh|dash|ksh -c '...'` and a shell fed by a heredoc or a
 here-string are re-parsed as commands of their own; quotes, `$'..'`, `$HOME` and
-`$PWD` are read; `env -C d`, `--chdir d`, `cd`, `pushd`, `popd` and `git -C` move
-the directory; `noglob`, `nocorrect`, `stdbuf`, `xargs`, `doas`, `ionice`, `setsid`
-and `unbuffer` are wrappers, and the GNU-prefixed `gtimeout`, `genv`, `gnice`,
-`gnohup`, `gstdbuf` and `gxargs` are read as the name without the `g`. THE ROOT
-RULE, fail closed: once the known unwrapping has run, when the words of the command
-line as written, each split again on blanks (so the words of a quoted string
-count), hold a reader (a word whose basename is `git` followed by a `commit` or
-`tag` word, `git-commit`, `git-tag`, `ghpr`, `ghissue`, `ghrel`, `ghrelease`,
-`ghadvisory`; a leading `=` of zsh is ignored) AND a path directly in a scratchpad
-root, the command is REFUSED, whatever the wrapper and whatever its arity: a
-wrapper this check follows with the wrong arity, one it does not know (`watch`,
-`flock`, `script`, `su`, `tmux`, `parallel`, `nix-shell`, `sg`, a script of
-yours) or a `-c` string it hands over are all caught by it, never allowed on the
-ground that the name is unknown. The precise parse of `git` and of the `gh*`
-readers, and of shells, `eval` and `trap`, only ever ALLOWS a shape proven safe
-(a commit with `-m`, a file outside the root); it never admits an unknown one.
-Known limit, not fixed: the guard compares a path as text and resolves no
-symlink, so a link in a durable directory that points into a scratchpad root is
-not seen. For `git`, the global options before the subcommand follow the same
-rule: those of `git help git` (2.54.0: `-c`, `-C`, `--git-dir`, `--work-tree`,
-`--namespace`, `--config-env`, `--super-prefix` (source-only, absent from the help
-text), `--attr-source`, and the source-only `--shallow-file` with a value, as the next
-word or after `=`; `-v -h -p -P`, `--paginate`, `--no-pager`, `--bare`,
-`--no-literal-pathspecs`, `--exec-path[=p]`, `--list-cmds=g`, the
-`--*-pathspecs` and the other no-value options) are skipped, and any other option
-before the subcommand is refused when a `commit` or `tag` word and a file option
-follow, since its arity is unknown. A shell
+`$PWD` are read. For `git`, the global options before the subcommand are those of
+`git help git` (2.54.0: `-c`, `-C`, `--git-dir`, `--work-tree`, `--namespace`,
+`--config-env`, `--super-prefix`, `--attr-source`, `--shallow-file` with a value,
+as the next word or after `=`; `-v -h -p -P`, `--paginate`, `--no-pager`, `--bare`,
+`--no-literal-pathspecs`, `--list-cmds=g`, the `--*-pathspecs` and the other
+no-value options); any other option before the subcommand is refused when a
+reader word follows, since its arity is unknown. A shell
 that reads its script from a pipe, a redirection or the terminal (`echo ... | bash`,
 `bash`, `sh -s`) runs text the guard cannot see and is refused; so is a shell
 `-c` whose string cannot be located. `eval --`, `trap`, `env -S` and the wrappers

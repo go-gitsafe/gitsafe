@@ -15,7 +15,8 @@ func TestFirstFindingWinsAndWalkStops(t *testing.T) {
 		t.Errorf("two files: %+v", got)
 	}
 	got = Check("bash <<<'git commit -F "+a+"' <<<'git commit -F "+b+"'", durable, home)
-	if !got.Found() || !strings.HasSuffix(got.Path, "/a.txt") {
+	// round 19: a reader in a here-string is refused as not top-level, no path.
+	if !got.Found() {
 		t.Errorf("two here-strings: %+v", got)
 	}
 	// nothing is visited after the finding.

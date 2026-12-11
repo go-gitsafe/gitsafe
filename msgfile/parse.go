@@ -113,10 +113,13 @@ func plainParam(x *syntax.ParamExp) string {
 
 // walker follows the commands of one parsed script in the order they run.
 type walker struct {
-	home   string
-	b      *budget
-	depth  int // how deep the script itself is nested (eval, sh -c, $( ))
-	nest   int // substitutions open at this point of the tree
+	home  string
+	b     *budget
+	depth int // how deep the script itself is nested (eval, sh -c, $( ))
+	nest  int // substitutions open at this point of the tree
+	// nontop counts the subshells and function bodies open at this point: a
+	// reader there is not at the top level of the line.
+	nontop int
 	dir    string
 	pushed []string // the directories pushd left, for popd
 	stack  []scope
@@ -143,6 +146,7 @@ type scope struct {
 	dir   string
 	reset bool
 	sub   bool
+	nt    bool
 }
 
 // onStmt is called at each statement walked; a test counts them.
@@ -162,6 +166,9 @@ func (w *walker) run(f *syntax.File) Finding {
 			if s.sub {
 				w.nest--
 			}
+			if s.nt {
+				w.nontop--
+			}
 			return true
 		}
 		s := scope{}
@@ -176,7 +183,11 @@ func (w *walker) run(f *syntax.File) Finding {
 				w.call(c, x.Redirs)
 			}
 		case *syntax.Subshell:
-			s = scope{dir: w.dir, reset: true}
+			s = scope{dir: w.dir, reset: true, nt: true}
+			w.nontop++
+		case *syntax.FuncDecl:
+			s = scope{nt: true}
+			w.nontop++
 		case *syntax.CmdSubst, *syntax.ProcSubst:
 			if w.depth+w.nest >= MaxDepth {
 				w.found = refuse("", "commands nested more than "+strconv.Itoa(MaxDepth)+" deep are not read here; flatten it", "")
@@ -286,14 +297,57 @@ func expansions(cmd string) int {
 	return n
 }
 
-// hiddenWhy is the reason given when the root rule refuses a command.
-const hiddenWhy = "this command line holds a message reader and a file directly in the scratchpad root, and it runs the reader through a command this check does not read with certainty (the wrappers it follows are listed in the README), so it cannot tell whether the reader takes that file; run the reader directly, or move the file out of the scratchpad root"
+// wi is what the syntax of one word says: lit when it is plain text with no
+// quote, escape, expansion, glob, brace or tilde in it; fuzzy when it is
+// unquoted and can become several words or other words than it reads (an
+// expansion, a glob, a brace list).
+type wi struct{ lit, fuzzy bool }
+
+// litChars are the characters a literal word does not hold.
+const litChars = "\\*?[]{}~$`'\"!<>|&;() \t\n"
+
+func wordInfo(a *syntax.Word) wi {
+	r := wi{lit: len(a.Parts) > 0}
+	for _, p := range a.Parts {
+		switch x := p.(type) {
+		case *syntax.Lit:
+			if strings.ContainsAny(x.Value, litChars) {
+				r.lit = false
+			}
+			if strings.ContainsAny(x.Value, "{*?[") {
+				r.fuzzy = true
+			}
+		case *syntax.SglQuoted, *syntax.DblQuoted:
+			r.lit = false
+		default:
+			r.lit, r.fuzzy = false, true
+		}
+	}
+	return r
+}
+
+// notTopWhy is the reason given when a reader token is not at the top level.
+const notTopWhy = "a message reader (git commit/tag/notes/merge..., git-commit, ghpr, ghissue, ghrel, ghrelease, ghadvisory) with a file option appears here behind a wrapper, in a shell string, a function, a subshell or an alias: this check reads a reader only as a top-level simple command and does not reconstruct what the rest runs, so it is refused; run the reader directly with a literal absolute path outside the scratchpad root"
+
+// anyFileWord reports whether a word of args can be a file option of a fleet tool.
+func anyFileWord(args []string) bool {
+	for _, a := range args {
+		if strings.Contains(strings.ToLower(a), "file") {
+			return true
+		}
+	}
+	return false
+}
 
 // call checks one simple command.
 func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	words := make([]string, 0, len(c.Args))
 	for _, a := range c.Args {
 		words = append(words, w.word(a, false))
+	}
+	infos := make([]wi, len(c.Args))
+	for i, a := range c.Args {
+		infos[i] = wordInfo(a)
 	}
 	d := w.dir
 	orig := words
@@ -324,25 +378,32 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		}
 		words = rest
 	}
-	if len(words) == 0 {
+	if len(words) == 0 || w.found.Found() {
 		return
 	}
 	args := words[1:]
 	wrapped := len(orig) != len(words)
-	// ⛔ The root rule. A wrapper this check follows may be read with the wrong
-	// arity, and one it does not know is not followed at all; either way the
-	// reader it runs is not seen as the command. So the words of the whole line
-	// as written, not what is left after the unwrapping, are judged as a set: a
-	// reader among them and a file directly in a scratchpad root among them is
-	// refused, whatever the wrapper. The precise reading below only ever allows.
-	// a shell, eval or trap is read precisely through the queue of nested texts,
-	// whose finding comes later, so it is not judged here.
-	if wrapped && name != "eval" && name != "trap" && !isShell(name) {
-		defer func() {
-			if !w.found.Found() && hidden(orig, d, w.home) {
-				w.found = refuse(orig[0], hiddenWhy, "")
-			}
-		}()
+	// ⛔ The allowlist. A reader is judged only as a top-level simple command:
+	// not behind a wrapper, not in a shell string, function or subshell. A
+	// reader token anywhere else on the line is refused (elsewhere), with no
+	// attempt to reconstruct a path: a wrapper this check follows may be read
+	// with the wrong arity, and one it does not know is not followed at all.
+	lits := infos[len(orig)-len(words):]
+	isReader := name == "git" || name == "git-commit" || name == "git-tag" || ghTools[name]
+	top := w.depth == 0 && w.nest == 0 && w.nontop == 0 && !wrapped
+	switch {
+	case isReader && !top:
+		if (ghTools[name] && anyFileWord(args)) || (!ghTools[name] && commitLater(args)) {
+			w.found = refuse(orig[0], notTopWhy, "")
+			return
+		}
+	case !isReader && !inert[name] && elsewhere(orig, name == "alias"):
+		w.found = refuse(orig[0], notTopWhy, "")
+		return
+	case !isReader && !lits[0].lit && commitLater(args):
+		// a command word that is a quote, an expansion or a glob may be git.
+		w.found = refuse(orig[0], "a command word this check cannot read (a quote, an expansion or a glob) is given a git subcommand and a file option: it may be git, so it is refused; spell the command name plainly", "")
+		return
 	}
 	switch {
 	case name == "eval":
@@ -435,23 +496,25 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		}
 		return
 	}
-	switch name {
-	case "git-commit", "git-tag":
+	rinfo := lits[1:]
+	if name == "git-commit" || name == "git-tag" {
 		// the dashed form of git commit / git tag: the same reader.
 		name, args = "git", append([]string{name[len("git-"):]}, args...)
-	case "git", "ghissue", "ghpr", "ghrel", "ghrelease", "ghadvisory":
-	default:
-		if !wrapped && !inert[name] && !w.found.Found() && hidden(orig, d, w.home) {
-			w.found = refuse(name, hiddenWhy, "")
+		rinfo = append([]wi{{lit: true}}, rinfo...)
+	}
+	ts := targets(w, name, args, rinfo)
+	if w.found.Found() {
+		return
+	}
+	for _, t := range ts {
+		abs := t.path
+		if abs == "-" {
+			continue // stdin
+		}
+		if !t.lit || !filepath.IsAbs(abs) || filepath.Clean(abs) != abs {
+			w.found = refuse(t.match, "a message file must be spelled as ONE literal, absolute, clean path (no quote, escape, $VAR, ~, glob, relative path or glued redirection): this check does not reconstruct what a shell would make of anything else", abs)
 			return
 		}
-	}
-	for _, t := range targets(w, name, args, &d, w.home) {
-		p, ok := expandIn(t.path, w.home, t.dir)
-		if !ok {
-			continue
-		}
-		abs := absolute(t.dir, p)
 		if len(abs) > MaxPath {
 			w.found = refuse(t.match, "a message file whose path is over "+strconv.Itoa(MaxPath)+" bytes is not resolved here; use a shorter path", abs)
 			return

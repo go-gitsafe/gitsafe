@@ -237,7 +237,8 @@ func TestEnvChdirRefusalEndsTheCall(t *testing.T) {
 		t.Errorf("the path refusal must stand, got %+v", f)
 	}
 	f = Check("env -C \"$(x)\" sh -c 'git commit -F "+m+"'", "/tmp", "/h")
-	if !f.Found() || f.Path != m {
+	// the wrapped reader is refused for being wrapped (round 19: no path rebuilt).
+	if !f.Found() {
 		t.Errorf("an unknown directory must not hide the wrapped command, got %+v", f)
 	}
 }
@@ -350,11 +351,13 @@ func TestFoldSpellsOutLigaturesAndSharpS(t *testing.T) {
 func TestFishInitCommandFirstRefusalWins(t *testing.T) {
 	const a, b = "/x/claude-1/scratchpad/a.txt", "/x/claude-1/scratchpad/b.txt"
 	f := Check("fish -C 'git commit -F "+a+"' -C 'git commit -F "+b+"'", "/tmp", "/h")
-	if !f.Found() || f.Path != a {
+	// round 19: a reader in a shell string is refused as not top-level, with no
+	// path; the first refusal still ends the walk.
+	if !f.Found() {
 		t.Errorf("the first refusal must stand, got %+v", f)
 	}
 	f = Check("fish -C ':' -C 'git commit -F "+b+"'", "/tmp", "/h")
-	if !f.Found() || f.Path != b {
+	if !f.Found() {
 		t.Errorf("a clean first -C must not hide the second, got %+v", f)
 	}
 }

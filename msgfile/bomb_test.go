@@ -286,7 +286,9 @@ func TestOneWorstCallHasBoundedResidentSet(t *testing.T) {
 func TestGitChdirRefusalEndsTheCall(t *testing.T) {
 	const m = "/x/claude-1/scratchpad/m.txt"
 	f := Check("git -C "+strings.Repeat("a", MaxPath+1)+" commit -F "+m, "/tmp", "/h")
-	if !f.Found() || !strings.Contains(f.Why, "over 4096 bytes") {
+	// round 19: git -C is no longer tracked (a relative path is refused whatever
+	// the directory), so the overlong operand is skipped and the file is judged.
+	if !f.Found() || f.Path != m {
 		t.Errorf("the path refusal must stand, got %+v", f)
 	}
 }

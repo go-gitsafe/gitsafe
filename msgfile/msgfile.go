@@ -18,21 +18,19 @@
 //	ghrel   | ghrelease       ... --notes-file <file>   --notes-file=<file>
 //
 // (also with one dash, as the fleet shims accept; and the abbreviations of
-// --file that git accepts: `--fil` for commit, `--fi` for tag), behind env,
-// command, time, nice, nohup, exec, sudo, timeout, `brief --`, and the shell
-// keywords `if then do else { !`, when the file, after symlinks, is a direct child
-// of a directory named `scratchpad` under a `claude-*` directory. The path is
-// resolved against the directory the command runs in, moved by `cd`, `pushd`
-// and `git -C` (a subshell `( ... )` gives the directory back); a leading `~`,
-// `$HOME` or `${HOME}` is expanded. A path over MaxPath bytes is refused: it is
-// not resolved, and a hook that times out lets the command through.
+// --file that git accepts), and the same for `git merge|notes|commit-tree`,
+// when the file, after symlinks, is a direct child of a directory named
+// `scratchpad` under a `claude-*` directory. A reader that is not a top-level
+// simple command, an option it does not know, and a path it cannot read as one
+// absolute clean literal word are refused too (see the allowlist below). A path
+// over MaxPath bytes is refused: it is not resolved, and a hook that times out
+// lets the command through.
 //
 // # What it does NOT refuse
 //
 // A subdirectory of the scratchpad root (`scratchpad/<agent>/msg`), a clone's
 // `.git/`, anything under ~/Documents/VCS/GIT/localhost/ (even below a directory
-// named `claude-*`), and `-` (stdin). Not covered: `git merge -F`,
-// `git notes add -F`, `git commit-tree -F`, and a file read by redirection.
+// named `claude-*`), and `-` (stdin). Not covered: a file read by redirection.
 //
 // # What it reads
 //
@@ -43,9 +41,7 @@
 // functions, loops and case arms; `eval ...` and `sh|bash|zsh|dash|ksh -c '...'`
 // are re-parsed as commands of their own, and so is the input of a shell fed by
 // a heredoc or a here-string. Quotes, `$'..'`, backslashes, `$HOME`, `${HOME}`
-// and `$PWD` (the directory the walk is in) are read; redirections are not
-// words. `env -C d` / `--chdir d`, `cd`, `pushd`, `popd` and `git -C` move the
-// directory. A shell that reads its script from a pipe, a redirection or the
+// and `$PWD` are read; redirections are not words. A shell that reads its script from a pipe, a redirection or the
 // terminal (`echo ... | bash`, `sh -s`) is refused: it runs text the check cannot
 // see. `source` / `.` are NOT refused (activating a virtual environment is a
 // normal command): a stated limit, like every shell that reads a script file.
@@ -62,9 +58,14 @@
 // MaxBytes of paths, nesting deeper than MaxDepth, or MaxTime spent are all
 // refused with a reason, because a hook that times out lets the command through.
 //
-// A path with any other `$VAR` cannot be read from the text and is let through.
+// ⛔ It is an ALLOWLIST (round 19): a reader is read only as a top-level simple
+// command, and every message-file argument must be one literal word, absolute
+// and clean (no quote, escape, expansion, glob, tilde or glued redirection).
+// A path through `$VAR`, `~` or a relative path is refused, not judged. A
+// reader token anywhere else in the line (a wrapper, a shell string, a
+// function, a subshell) is refused with no path reconstruction.
 // A file that does not exist yet is judged by its directory, resolved through
-// symlinks.
+// symlinks (symlinks ARE followed: a link to a scratchpad-root file is refused).
 //
 // There is no escape: the correct form costs one path change.
 package msgfile
@@ -249,13 +250,6 @@ func gnuName(name string) string {
 	return name
 }
 
-// readerWords are the commands that read a message file, and hidden reports
-// whether args, the operands of a command this check does not know, hold one
-// of them (git only before a commit or tag word) together with a path that is a
-// file directly in a scratchpad root. Such a command may run the reader, and
-// this check cannot read how, so it is refused.
-var readerWords = map[string]bool{"git": true, "ghissue": true, "ghpr": true, "ghrel": true, "ghrelease": true, "ghadvisory": true}
-
 // inert are commands that print, list or move files and never run what they are
 // given: a reader word among their operands (`echo git commit -F f`) is text.
 var inert = map[string]bool{"echo": true, "printf": true, "cat": true, "ls": true, "rm": true, "cp": true,
@@ -263,12 +257,13 @@ var inert = map[string]bool{"echo": true, "printf": true, "cat": true, "ls": tru
 	"stat": true, "file": true, "true": true, "false": true, "test": true, "[": true, "basename": true,
 	"dirname": true, "diff": true, "cmp": true, "sleep": true}
 
-// commitLater reports whether a commit or tag word is among args, and a word
-// that can be a file option (an F, or "fi" in any case, as the pre-check reads).
+// commitLater reports whether a reader subcommand word (or an expansion the
+// text does not give) is among args, and a word that can be a file option (an
+// F, or "fi" in any case, as the pre-check reads).
 func commitLater(args []string) bool {
 	commit, file := false, false
 	for _, x := range args {
-		if x == "commit" || x == "tag" || strings.Contains(x, unknown) {
+		if readerSubs[x] || strings.Contains(x, unknown) {
 			commit = true // an expansion the text does not give may be either
 		}
 		if strings.Contains(x, "F") || strings.Contains(strings.ToLower(x), "fi") {
@@ -278,43 +273,66 @@ func commitLater(args []string) bool {
 	return commit && file
 }
 
-func hidden(args []string, dir, home string) bool {
-	// ⛔ The root rule, whatever the wrapper and whatever its arity: every word is
-	// split again on blanks, quoted strings included, because a wrapper may take
-	// the whole command line as one word (`watch 'git commit -F M'`, `su u -c
-	// '...'`) or run what follows its own options; the words are then judged as a
-	// set, never as an argument list this check would have to read the same way
-	// the wrapper does.
+// readerSubs are the git subcommands that read a message file or run a command
+// that may (rebase -x, submodule foreach, bisect run, filter-branch).
+var readerSubs = map[string]bool{"commit": true, "tag": true, "notes": true, "merge": true,
+	"commit-tree": true, "rebase": true, "submodule": true, "bisect": true, "filter-branch": true}
+
+// readerSubWords are the substrings the pre-check looks for: the keys of
+// readerSubs (commit also covers commit-tree and git-commit). A test holds them
+// together.
+var readerSubWords = []string{"commit", "tag", "notes", "merge", "rebase", "submodule", "bisect", "filter-branch"}
+
+// ⛔ The allowlist. A message-file reader is judged only as a top-level simple
+// command with literal arguments; a reader token anywhere else in a line is
+// refused (elsewhere), whatever the wrapper and whatever its arity, because
+// nothing here reconstructs a path or the way a wrapper runs its operands.
+//
+// elsewhere reports whether args, the words of a command that is not a reader,
+// hold a reader token: every word is split again on blanks, quoted strings
+// included, because a wrapper may take the whole command line as one word
+// (`watch 'git commit -F M'`, `su u -c '...'`). git counts before a subcommand
+// word (or an expansion the text does not give); git-commit, git-tag and the gh
+// tools count alone. Unless strict, a word that can be a file option (an F, or
+// "fi" in any case, as the pre-check reads) must be there too.
+func elsewhere(args []string, strict bool) bool {
 	var words []string
+	file := strict
 	for _, a := range args {
 		for _, f := range strings.Fields(a) {
+			if strict {
+				// alias gc='git commit': the definition glues the name to the text.
+				f = f[strings.LastIndex(f, "=")+1:]
+			}
 			words = append(words, strings.Trim(f, `'"`+"`;|&()"))
-		}
-	}
-	reader, scratch := false, false
-	commit := false // a commit or tag word (or an unreadable expansion) at or after i
-	for i := len(words) - 1; i >= 0; i-- {
-		a := words[i]
-		if a == "commit" || a == "tag" || strings.Contains(a, unknown) {
-			commit = true
-		}
-		b := fold(strings.TrimPrefix(filepath.Base(a), "="))
-		switch {
-		case b == "git":
-			reader = reader || commit
-		case b == "git-commit" || b == "git-tag" || readerWords[b]:
-			reader = true
-		}
-		for _, v := range []string{a, a[strings.IndexByte(a, '=')+1:]} {
-			if p, ok := expandIn(v, home, dir); ok {
-				if d := absolute(dir, p); InScratchRoot(d) && !durable(d, home) {
-					scratch = true
-				}
+			if strings.Contains(f, "F") || strings.Contains(strings.ToLower(f), "fi") {
+				file = true
 			}
 		}
 	}
-	return reader && scratch
+	if !file {
+		return false
+	}
+	for i, a := range words {
+		switch b := fold(strings.TrimPrefix(filepath.Base(a), "=")); {
+		case b == "git":
+			if strict {
+				return true
+			}
+			for _, x := range words[i+1:] {
+				if readerSubs[x] || strings.Contains(x, unknown) {
+					return true
+				}
+			}
+		case b == "git-commit" || b == "git-tag" || ghTools[b]:
+			return true
+		}
+	}
+	return false
 }
+
+// ghTools are the fleet programs that read a message file.
+var ghTools = map[string]bool{"ghissue": true, "ghpr": true, "ghrel": true, "ghrelease": true, "ghadvisory": true}
 
 // unwrap skips a wrapper's own options and operands; ok is false when name is
 // not a wrapper.
@@ -433,34 +451,78 @@ func InScratchRoot(p string) bool {
 
 // target is a message file a command reads, the directory a relative path is
 // judged against, and the text that named it.
-type target struct{ path, dir, match string }
+type target struct {
+	path  string
+	lit   bool // spelled as one literal word
+	match string
+}
 
-// targets lists the message files one command reads. dir is the directory the
-// shell is in; `git -C` moves it for this command only.
-func targets(w *walker, name string, args []string, dir *string, home string) []target {
+// refuseOpt records a refusal about one reader command.
+func (w *walker) refuseOpt(match, why string) []target {
+	w.found = refuse(match, why, "")
+	return nil
+}
+
+// knownLong are the long options of git commit and git tag (git help commit,
+// git help tag; a `no-` prefix is stripped before the lookup). Anything else,
+// abbreviations included, is refused: git accepts any unique prefix, and what
+// this check does not spell exactly it cannot read with certainty.
+var knownLong = map[string]bool{
+	"all": true, "patch": true, "reset-author": true, "short": true, "branch": true, "porcelain": true,
+	"long": true, "null": true, "signoff": true, "verbose": true, "quiet": true, "edit": true, "amend": true,
+	"post-rewrite": true, "include": true, "only": true, "untracked-files": true, "interactive": true,
+	"status": true, "gpg-sign": true, "dry-run": true, "allow-empty": true, "allow-empty-message": true,
+	"verify": true, "pathspec-file-nul": true, "annotate": true, "sign": true, "force": true, "delete": true,
+	"list": true, "ignore-case": true, "color": true, "column": true, "create-reflog": true, "help": true,
+	"omit-empty": true, "abbrev": true, "ahead-behind": true, "renames": true, "find-renames": true,
+	"template": true, "commit": true, "mailmap": true, "stdin": true, "lines": true, "file": true,
+}
+
+// knownShort are the short options of git commit and of git tag.
+func knownShort(sub string) string {
+	if sub == "tag" {
+		return "asufdvlnmFeih0123456789"
+	}
+	return "apCcFeimnoqsStuUvzh"
+}
+
+// targets lists the message files one command reads. ⛔ It is called for a
+// reader at the top level of the line only; whatever it cannot read exactly it
+// refuses (w.found) rather than allows.
+func targets(w *walker, name string, args []string, info []wi) []target {
 	var out []target
+	fuzzy := func() bool {
+		for _, x := range info {
+			if x.fuzzy {
+				w.refuseOpt(name, "an unquoted expansion, glob or brace list among a message reader's words may become other words, so this check cannot tell what the reader is given; quote it or spell it out")
+				return true
+			}
+		}
+		return false
+	}
+	lit := func(i int) bool { return i < len(info) && info[i].lit }
 	switch name {
 	case "git":
-		d := *dir
 		sub := ""
 		for i := 0; i < len(args); i++ {
 			a := args[i]
 			switch {
 			case a == "-C" && i+1 < len(args):
-				// the same bound and charge as cd: each -C copies the directory
-				// built so far, so many of them are quadratic if left free.
-				if p, ok := w.dirOf("git -C", args[i+1], d); ok {
-					d = absolute(d, p)
-				} else if w.found.Found() {
-					return nil
+				i++ // the directory does not matter: the path must be absolute
+			case a == "-c":
+				if i+1 < len(args) {
+					v := strings.ToLower(args[i+1])
+					if strings.Contains(v, "!") || strings.HasPrefix(v, "alias.") || strings.Contains(v, "alias.") {
+						return w.refuseOpt("git -c "+args[i+1], "a git alias can run any command, so this check cannot tell what a command with one reads; do not define an alias on the command line")
+					}
 				}
 				i++
-			case a == "-c":
-				i++
+			case strings.HasPrefix(a, "--exec-path="):
+				return w.refuseOpt("git "+a, "--exec-path changes which git-commit runs, so this check cannot tell what it reads")
 			case strings.HasPrefix(a, "-"):
 				switch skip, known := gitGlobalOption(a); {
 				case !known && !commitLater(args[i+1:]):
-					// no commit or tag word follows: nothing to read, whatever the
+					// no reader word follows: nothing to read, whatever the
 					// option's arity.
 					return nil
 				case !known:
@@ -468,8 +530,7 @@ func targets(w *walker, name string, args []string, dir *string, home string) []
 					// next word as its value, and that word would be read as the
 					// subcommand; git itself refuses an unknown one, so no command
 					// that works is refused here.
-					w.found = refuse("git "+a, "a git option before the subcommand that this check does not know may take the next word as its value, so it cannot tell which subcommand follows; spell git's own global options (git help git) or put the option after the subcommand", "")
-					return nil
+					return w.refuseOpt("git "+a, "a git option before the subcommand that this check does not know may take the next word as its value, so it cannot tell which subcommand follows; spell git's own global options (git help git) or put the option after the subcommand")
 				case skip:
 					i++
 				}
@@ -483,14 +544,27 @@ func targets(w *walker, name string, args []string, dir *string, home string) []
 					sub = "commit"
 				}
 				args = args[i+1:]
+				if i+1 <= len(info) {
+					info = info[i+1:]
+				} else {
+					info = nil
+				}
 			}
 			if sub != "" {
 				break
 			}
 		}
-		if sub != "commit" && sub != "tag" {
+		if !readerSubs[sub] || fuzzy() {
 			return nil
 		}
+		switch sub {
+		case "rebase", "submodule", "bisect", "filter-branch":
+			if elsewhere(args, false) {
+				return w.refuseOpt("git "+sub, "git "+sub+" runs a command given as an operand (-x, foreach, run, --*-filter) and this check does not read it; run the reader directly")
+			}
+			return nil
+		}
+		strict := sub == "commit" || sub == "tag"
 		for i := 0; i < len(args); i++ {
 			a := args[i]
 			if a == "--" {
@@ -499,24 +573,35 @@ func targets(w *walker, name string, args []string, dir *string, home string) []
 			switch {
 			case strings.HasPrefix(a, "--"):
 				name, val, has := strings.Cut(a[2:], "=")
-				switch {
-				case fileOpt(name, sub):
+				if name == "file" {
 					if has {
-						out = append(out, target{val, d, "git " + sub + " " + a})
+						out = append(out, target{val, lit(i), "git " + sub + " " + a})
 					} else if i+1 < len(args) {
-						out = append(out, target{args[i+1], d, "git " + sub + " " + a + " " + args[i+1]})
+						out = append(out, target{args[i+1], lit(i + 1), "git " + sub + " " + a + " " + args[i+1]})
 						i++
 					}
-				case !has && longValued[name]:
+					continue
+				}
+				base := strings.TrimPrefix(name, "no-")
+				if strict && !knownLong[base] && !longValued[base] {
+					return w.refuseOpt("git "+sub+" "+a, "an option of git "+sub+" that this check does not know exactly (git also accepts any unique abbreviation of a long option, and it may be --file) is refused; spell the option in full (git help "+sub+")")
+				}
+				if !strict && len(name) >= 3 && strings.HasPrefix("file", name) {
+					return w.refuseOpt("git "+sub+" "+a, "an abbreviation of --file is not read here; spell --file in full")
+				}
+				if !has && longValued[base] {
 					i++ // its value is a word, not an option.
 				}
 			case strings.HasPrefix(a, "-") && len(a) > 1:
+				if strict && unknownShort(sub, a) {
+					return w.refuseOpt("git "+sub+" "+a, "a short option of git "+sub+" that this check does not know is refused; see git help "+sub)
+				}
 				v, sep, isF, skip := shortCluster(sub, a)
 				switch {
 				case isF && !sep:
-					out = append(out, target{v, d, "git " + sub + " " + a})
+					out = append(out, target{v, lit(i), "git " + sub + " " + a})
 				case isF && i+1 < len(args):
-					out = append(out, target{args[i+1], d, "git " + sub + " " + a + " " + args[i+1]})
+					out = append(out, target{args[i+1], lit(i + 1), "git " + sub + " " + a + " " + args[i+1]})
 					i++
 				case skip:
 					i++
@@ -530,6 +615,9 @@ func targets(w *walker, name string, args []string, dir *string, home string) []
 		if name == "ghrel" || name == "ghrelease" {
 			flag = "notes-file"
 		}
+		if fuzzy() {
+			return nil
+		}
 		for i := 0; i < len(args); i++ {
 			a := args[i]
 			n := strings.TrimLeft(a, "-")
@@ -538,17 +626,36 @@ func targets(w *walker, name string, args []string, dir *string, home string) []
 			}
 			f, val, has := strings.Cut(n, "=")
 			if f != flag {
+				if len(f) >= 3 && f != "body" && f != "notes" && strings.HasPrefix(flag, f) {
+					return w.refuseOpt(name+" "+a, "an abbreviation of --"+flag+" is not read here; spell it in full")
+				}
 				continue
 			}
 			if has {
-				out = append(out, target{val, *dir, name + " " + a})
+				out = append(out, target{val, lit(i), name + " " + a})
 			} else if i+1 < len(args) {
-				out = append(out, target{args[i+1], *dir, name + " " + a + " " + args[i+1]})
+				out = append(out, target{args[i+1], lit(i + 1), name + " " + a + " " + args[i+1]})
 				i++
 			}
 		}
 	}
 	return out
+}
+
+// unknownShort reports whether a short-option cluster of git commit or tag holds
+// a letter outside knownShort before an option that takes the rest as its value.
+func unknownShort(sub, a string) bool {
+	valued, optional := shortValued(sub)
+	for j := 1; j < len(a); j++ {
+		c := a[j]
+		if strings.IndexByte(knownShort(sub), c) < 0 {
+			return true
+		}
+		if c == 'F' || strings.IndexByte(valued+optional, c) >= 0 {
+			return false
+		}
+	}
+	return false
 }
 
 // gitGlobalSeparate are git's global options whose value is the next word when
@@ -599,18 +706,6 @@ var longValued = map[string]bool{
 	"date": true, "pathspec-from-file": true, "unified": true, "inter-hunk-context": true,
 	"local-user": true, "contains": true, "no-contains": true, "merged": true,
 	"no-merged": true, "points-at": true, "sort": true, "format": true,
-}
-
-// fileOpt reports whether the long option name (without `--` and `=value`) is
-// --file or an abbreviation git accepts. git takes any unique prefix: for commit
-// `--fi` is ambiguous with --fixup and `--fil` is not; for tag `--fi` is not
-// ambiguous (checked with git itself).
-func fileOpt(name, sub string) bool {
-	n := 3
-	if sub == "tag" {
-		n = 2
-	}
-	return len(name) >= n && strings.HasPrefix("file", name)
 }
 
 // shortCluster reads a cluster of short options of git commit or git tag. isF
@@ -716,6 +811,8 @@ where only you use it:
     <your clone>/.git/msg-<topic>.txt   (git rev-parse --git-dir), or
     a subdirectory of your own, or ~/Documents/VCS/GIT/localhost/
 
-and pass that path to -F / --file / --body-file. A path through an unexpanded
-$VAR or a command substitution cannot be read here and is not judged. A command
-this check cannot parse as shell is refused too: write it plainly.`
+and pass that path to -F / --file / --body-file as ONE literal, absolute, clean
+word (no quotes, $VAR, ~, glob or relative path), run the reader directly (not
+through a wrapper, a shell string, a function or a subshell), and spell its
+options in full. A command this check cannot parse as shell is refused too:
+write it plainly.`

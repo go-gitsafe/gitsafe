@@ -119,7 +119,7 @@ func TestFiveLetterShellsAreRead(t *testing.T) {
 	const m = "/x/claude-1/scratchpad/m.txt"
 	for _, sh := range []string{"rbash", "pdksh"} {
 		cmd := sh + " <<'EOF'\ngit commit -F " + m + "\nEOF"
-		if f := Check(cmd, "/x", "/h"); !f.Hit() {
+		if f := Check(cmd, "/x", "/h"); !f.Found() { // round 19: refused as not top-level
 			t.Errorf("%q: want a refusal, got %+v", cmd, f)
 		}
 	}

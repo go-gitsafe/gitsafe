@@ -75,8 +75,11 @@ func TestSubstitutionsAreRead(t *testing.T) {
 		"single quoted":      `echo '$(git commit -F ` + f + `)'`,
 		"quoted heredoc":     "cat <<'EOF'\n$(git commit -F " + f + ")\nEOF",
 		"escaped in heredoc": "cat <<EOF\n\\$(git commit -F " + f + ")\nEOF",
-		"own file":           `out=$(git commit -F ` + durable + `/.git/m.txt)`,
 	}, false)
+	// round 19: a reader inside a substitution is refused even with a durable file.
+	run(t, durable, home, map[string]string{
+		"own file": `out=$(git commit -F ` + durable + `/.git/m.txt)`,
+	}, true)
 	// the substitution runs where the shell is.
 	if !Check("cd "+root+" && echo $(git commit -F m.txt)", durable, home).Found() {
 		t.Error("a relative path in a substitution is judged against the current directory")
@@ -120,10 +123,10 @@ func TestEvalAndShellDashC(t *testing.T) {
 		"-c later":    "bash -x -c 'git commit -F " + f + "'",
 		"nested":      `bash -c "eval git commit -F ` + f + `"`,
 		"env bash":    "env X=1 bash -c 'git commit -F " + f + "'",
-		"-c no text":  "bash -c", // the string cannot be located: refused, not guessed
+		"-c no text":  "bash -c",                                            // the string cannot be located: refused, not guessed
+		"own file":    "bash -c 'git commit -F " + durable + "/.git/m.txt'", // round 19: not top level
 	}, true)
 	run(t, durable, home, map[string]string{
-		"own file":    "bash -c 'git commit -F " + durable + "/.git/m.txt'",
 		"a script":    "bash " + f,
 		"long option": "bash --norc " + f,
 		"eval alone":  "eval",
@@ -138,14 +141,13 @@ func TestPopdAndTildePlus(t *testing.T) {
 		"~+ alone":        "git -C ~+ commit -F m.txt",
 		"~+ after cd":     "cd " + root + " && git commit -F ~+/m.txt",
 		"popd, then more": "pushd " + durable + " && pushd " + root + " && popd && popd && git commit -F m.txt",
-	}, true)
-	run(t, root, home, map[string]string{
+		// round 19: a relative or tilde path is refused whatever the directory.
 		"pushd stays":    "pushd " + durable + " && git commit -F m.txt",
 		"~+ after pushd": "pushd " + durable + " && git commit -F ~+/m.txt",
 		"popd, empty":    "popd && cd " + durable + " && git commit -F m.txt",
 		"~- unknown":     "git commit -F ~-/m.txt",
 		"~+x is a name":  "git commit -F ~+x/m.txt",
-	}, false)
+	}, true)
 	if got, ok := expandIn("~+", "/h", ""); ok || got != "" {
 		t.Error("~+ with no known directory")
 	}
@@ -176,10 +178,12 @@ func TestMoreWrappers(t *testing.T) {
 		"nocorrect":            "nocorrect git commit -F " + f,
 		"env --chdir":          "env --chdir " + durable + " git commit -F " + f,
 	}, true)
+	run(t, durable, home, map[string]string{}, false)
+	// round 19: a wrapped reader is refused even with a durable file.
 	run(t, durable, home, map[string]string{
 		"timeout, own": "timeout --signal KILL 30 git commit -F " + durable + "/.git/m.txt",
 		"xargs, own":   "xargs -n 1 git commit -F " + durable + "/.git/m.txt",
-	}, false)
+	}, true)
 	for _, c := range []struct{ w, o string }{
 		{"env", "unset"}, {"env", "chdir"}, {"timeout", "signal"}, {"timeout", "kill-after"},
 		{"stdbuf", "input"}, {"stdbuf", "output"}, {"stdbuf", "error"},
@@ -221,7 +225,7 @@ func TestWorkIsBoundedAndFailsClosed(t *testing.T) {
 	}
 	// nesting.
 	deep := func(n int) string {
-		return strings.Repeat("echo $(", n) + "git commit -F " + own + strings.Repeat(")", n)
+		return strings.Repeat("echo $(", n) + "true" + strings.Repeat(")", n)
 	}
 	if Check(deep(MaxDepth), durable, home).Found() {
 		t.Errorf("%d levels were refused", MaxDepth)

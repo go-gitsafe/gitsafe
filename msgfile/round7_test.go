@@ -50,7 +50,11 @@ func TestPrecheckNeverDismissesWhatTheWalkFinds(t *testing.T) {
 				b := &budget{deadline: time.Now().Add(MaxTime)}
 				// text no dialect parses is refused by the walk; the pre-check
 				// leaves it to the shell, which rejects it too.
-				if f := check(cmd, "/", home, b, 0); f.Found() && !strings.Contains(f.String(), "is not shell this check can read") {
+				// an option of commit or tag that is not theirs is refused by the
+				// walk and cannot name a message file (no F, no "fi" in the text),
+				// so the pre-check leaves it to git, which rejects it too.
+				if f := check(cmd, "/", home, b, 0); f.Found() && !strings.Contains(f.String(), "is not shell this check can read") &&
+					!strings.Contains(f.String(), "short option of git") {
 					t.Fatalf("dismissed by the pre-check but the walk finds: %q -> %s", cmd, f.String())
 				}
 			}
