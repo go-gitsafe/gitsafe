@@ -38,7 +38,8 @@
 // xargs, builtin, command), and `bash -c '…'` and `eval …` are read again.
 // The root is recognised under ~, ~user, $HOME, ${HOME}, $PWD, a variable
 // assigned earlier on the same line, an absolute path, a path relative to the
-// working directory, a glob in a segment on the way to it (`~/*/VCS/GIT/local*`),
+// working directory, a path to it written with globs (`~/*/VCS/GIT/*/go-*`; a
+// glob that stops AT the root, `~/*/VCS/GIT/local*`, is not read),
 // brace expansion, and any letter case (the usual volume is case-insensitive).
 // The working directory starts at the one the caller passes ([CheckIn]) and is
 // carried across the segments of ONE command line by cd and pushd.
@@ -95,18 +96,26 @@ func CheckIn(cmd, home, cwd string) Finding {
 	if home == "." || home == "/" {
 		return Finding{}
 	}
-	c := &checker{home: home, root: path.Join(home, rootRel), vars: map[string]string{}}
+	c := &checker{home: home, root: path.Join(home, rootRel), vars: map[string]string{}, bud: &cmdBudget{}}
 	c.rsegs = strings.Split(strings.TrimPrefix(c.root, "/"), "/")
 	if strings.HasPrefix(cwd, "/") {
 		c.cwd = path.Clean(cwd)
+	}
+	// The tokenizer's own markers (subshellOpen, subshellClose) start with a
+	// NUL: a command that carries one could spell them, so it is refused by name
+	// (TestNULIsRefusedByName). A shell drops a NUL, so it cannot be what a
+	// session means to run either.
+	if strings.IndexByte(cmd, 0) >= 0 {
+		return Finding{"nul", "a NUL byte", "a command with a NUL byte in it cannot be read the way the shell reads it, and its glob cannot be shown not to list the clone root"}
 	}
 	text := dropProseHeredocLines(shellcmd.StripQuotedHeredocs(cmd))
 	if f := c.run(text); f.Found() {
 		return f
 	}
 	// A quoted heredoc is data for cat, and the commands of a script for a
-	// shell: read the body too when the line names a shell.
-	if text != cmd && c.namesShell(cmd) {
+	// shell: read the body too when the COMMAND LINE names a shell (its prose
+	// naming one is not a shell: TestReview226Verdicts, ghissue row).
+	if text != cmd && c.namesShell(text) {
 		return c.run(cmd)
 	}
 	return Finding{}
@@ -141,7 +150,21 @@ type checker struct {
 	cwd        string // "" when unknown
 	vars       map[string]string
 	depth      int
+	bud        *cmdBudget // shared by the nested command lines of one command
 }
+
+// The bounds of the brace expansion of a WHOLE command: maxWords and
+// maxBraceWork bound one word, so a command of many small words must be bound
+// too (TestManyBraceWordsAreBoundedInAllocations).
+const (
+	maxCmdLeaves = 4096
+	maxCmdWork   = 1 << 22
+)
+
+// cmdBudget is what the expansions of one command have used.
+type cmdBudget struct{ leaves, work int }
+
+func (b *cmdBudget) spent() bool { return b.leaves > maxCmdLeaves || b.work > maxCmdWork }
 
 func (c *checker) run(cmd string) Finding {
 	var saved []string // the working directory outside each open subshell
@@ -205,9 +228,23 @@ func (c *checker) segment(ws []word) Finding {
 			}
 		}
 	}
+	inTest := false
 	for _, w := range checked {
 		if testBracket[w.v] {
-			continue // `[ -d x ]`: the brackets of test, not a glob
+			// `[ -d x ]`: the brackets of test, not a glob. Between `[[` and `]]`
+			// a `*` is a pattern of the comparison and nothing is expanded.
+			if w.v == "[[" {
+				inTest = true
+			} else if w.v == "]]" {
+				inTest = false
+			}
+			continue
+		}
+		if inTest {
+			continue
+		}
+		if c.queryString(w) {
+			continue
 		}
 		if f := c.globbedWord(w); f.Found() {
 			return f
@@ -277,19 +314,54 @@ func (c *checker) cd(args []string, cwd string) string {
 	return abs
 }
 
+// clip shortens the word a refusal quotes, in every arm
+// (TestRefusalQuotesAreClipped).
+func clip(s string) string {
+	if len(s) > 80 {
+		return s[:80] + "…"
+	}
+	return s
+}
+
+// queryString reports a relative word whose only glob character is `?` and
+// that has an `=` after it: the query of a URL (`curl example.com?x=1`), not
+// the spelling of a listing. `go-zpkg-?` has no `=` and is still read.
+func (c *checker) queryString(w word) bool {
+	v := w.v
+	if v == "" || strings.ContainsAny(v[:1], "/~$") || strings.ContainsAny(v, "*[") {
+		return false
+	}
+	q := strings.IndexByte(v, '?')
+	return q >= 0 && strings.IndexByte(v[q:], '=') > 0
+}
+
 // globbedWord is shape (a).
 func (c *checker) globbedWord(w word) Finding {
 	tok, _ := w.pathLike() // prose gives "", which resolve cannot place
-	words, ok := expandBraces(tok)
+	var words []string
+	ok := true
+	switch {
+	case !strings.Contains(tok, "{"):
+		words = []string{tok}
+	case c.bud.spent():
+		ok = false // no expansion is started once the command's budget is gone
+	default:
+		var work int
+		words, work, ok = expandBracesWork(tok)
+		c.bud.work += work
+		if ok && len(words) > 1 {
+			c.bud.leaves += len(words)
+		}
+	}
+	if !ok && c.elsewhere(tok) {
+		return Finding{}
+	}
 	if !ok {
 		// Refuse, never allow: a bound whose overflow allows is not a bound
 		// (TestBraceBombIsRefusedAndCheap). The word is not opaque either: it is the
-		// one input that could hide a glob under the root.
-		m := w.v
-		if len(m) > 80 {
-			m = m[:80] + "…"
-		}
-		return Finding{"glob", m, "a word whose brace expansion is too large to check (more than 256 alternatives or 64 KiB of work) cannot be shown not to be a glob in the first path segment below the clone root"}
+		// one input that could hide a glob under the root. Only a word that
+		// provably cannot reach the root is let through (elsewhere).
+		return Finding{"glob", clip(w.v), "a word whose brace expansion is too large to check (more than 256 alternatives or 64 KiB of work in one word, or more than 4096 alternatives or 4 MiB of work in the command) cannot be shown not to be a glob in the first path segment below the clone root"}
 	}
 	for _, t := range words {
 		abs, ok := c.resolve(t)
@@ -298,10 +370,47 @@ func (c *checker) globbedWord(w word) Finding {
 		}
 		first, below := c.firstBelowRoot(abs)
 		if below && strings.ContainsAny(first, "*?[") {
-			return Finding{"glob", w.v, "a glob in the first path segment below the clone root lists thousands of clones other sessions are working in, and the listing is truncated"}
+			return Finding{"glob", clip(w.v), "a glob in the first path segment below the clone root lists thousands of clones other sessions are working in, and the listing is truncated"}
 		}
 	}
 	return Finding{}
+}
+
+// elsewhere reports whether a word whose brace expansion was too large to read
+// provably cannot name anything in the first segment below the root: it has no
+// `..`, no later `$`, backtick or `~`, its literal text before the first brace
+// has a directory part, and that directory is neither the root, above it, nor
+// a place whose first segment below the root is a glob. A word that cannot be
+// placed at all is one the ordinary check skips too.
+func (c *checker) elsewhere(tok string) bool {
+	// No brace, or one first: the first alternative decides where the word starts.
+	open := strings.IndexByte(tok, '{')
+	if open <= 0 {
+		return false
+	}
+	if strings.Contains(tok, "..") || strings.ContainsAny(tok[1:], "$`~") {
+		return false
+	}
+	p := tok[:open]
+	dir := "."
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		dir = p[:i]
+		if dir == "" {
+			dir = "/"
+		}
+	} else if strings.HasPrefix(p, "$") || strings.HasPrefix(p, "~") {
+		return false
+	}
+	abs, ok := c.resolve(dir)
+	if !ok {
+		return true
+	}
+	segs := splitPath(abs)
+	n := min(len(segs), len(c.rsegs))
+	if !c.matchesRoot(segs[:n]) {
+		return true
+	}
+	return len(segs) > len(c.rsegs) && !strings.ContainsAny(segs[len(c.rsegs)], "*?[")
 }
 
 // shells are the programs whose -c argument is a command line.
@@ -411,6 +520,19 @@ func isName(s string) bool {
 	return s != ""
 }
 
+// nameLen is the length of the longest prefix of s that isName accepts, in ONE
+// left-to-right scan (a prefix test per character re-scans the prefix, which
+// is quadratic: TestLongNameIsLinear).
+func nameLen(s string) int {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if !(b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || i > 0 && b >= '0' && b <= '9') {
+			return i
+		}
+	}
+	return len(s)
+}
+
 // maxVars bounds the variables remembered for one command line.
 const maxVars = 64
 
@@ -492,24 +614,17 @@ func (c *checker) joined(tok string) (string, bool) {
 func varRef(tok string) (name, after string, ok bool) {
 	s := tok[1:]
 	if strings.HasPrefix(s, "{") {
-		end := strings.IndexByte(s, '}')
-		if end < 0 {
+		inner, rest, found := strings.Cut(s[1:], "}")
+		if !found {
 			return "", "", false
 		}
-		inner, rest := s[1:end], s[end+1:]
-		n := 0
-		for n < len(inner) && isName(inner[:n+1]) {
-			n++
-		}
+		n := nameLen(inner)
 		if n == 0 || (rest != "" && rest[0] != '/') {
 			return "", "", false
 		}
 		return inner[:n], rest, true
 	}
-	n := 0
-	for n < len(s) && isName(s[:n+1]) {
-		n++
-	}
+	n := nameLen(s)
 	if n == 0 || (n < len(s) && s[n] != '/') {
 		return "", "", false
 	}
@@ -565,8 +680,9 @@ func (c *checker) searched(name string, args []string) Finding {
 	var dirs []string
 	var hit string
 	depth := -1
+	exact := false
 	if name == "find" {
-		dirs, hit, depth = findOperands(args)
+		dirs, hit, depth, exact = findOperands(args)
 	} else {
 		dirs, hit, depth = fdOperands(args)
 	}
@@ -589,7 +705,11 @@ func (c *checker) searched(name string, args []string) Finding {
 		if depth >= 0 && depth <= dist {
 			continue
 		}
-		return Finding{"search", name + " " + d + " … " + hit, name + " starts at the clone root or above it and matches by pattern: it descends into every clone there, lists thousands of clones other sessions are working in and prints far more than the one wanted. Run it in the ONE clone (" + name + " <root>/<org>-<repo> …), or stop it above the root with " + name + "'s depth limit (find -maxdepth N, fd --max-depth N, N no deeper than the root itself)"}
+		// An exact name reads the root's own entries one level further down.
+		if exact && depth >= 0 && depth <= dist+1 {
+			continue
+		}
+		return Finding{"search", clip(name + " " + d + " … " + hit), name + " starts at the clone root or above it and matches by pattern: it descends into every clone there, lists thousands of clones other sessions are working in and prints far more than the one wanted. Run it in the ONE clone (" + name + " <root>/<org>-<repo> …), or stop it above the root with " + name + "'s depth limit (find -maxdepth N, fd --max-depth N, N no deeper than the root itself)"}
 	}
 	return Finding{}
 }
@@ -607,9 +727,9 @@ func findFlag(a string) bool {
 // findOperands returns find's directory operands, the first pattern operand
 // that makes it a search ("" when none) and its -maxdepth (-1 when none, or
 // when any is not a number; the largest otherwise, the refusing side).
-func findOperands(args []string) (dirs []string, hit string, depth int) {
+func findOperands(args []string) (dirs []string, hit string, depth int, exact bool) {
 	depth = -1
-	bad, exact := false, false
+	bad := false
 	i := 0
 	for i < len(args) {
 		a := args[i]
@@ -672,12 +792,10 @@ operands:
 	if bad {
 		depth = -1
 	}
-	// An exact name under a depth limit reads one level, not every clone; the
-	// same name with no limit walks them all.
-	if exact && depth >= 0 {
-		hit = ""
-	}
-	return dirs, hit, depth
+	// An exact name still descends into every clone unless the depth limit
+	// stops it: searched decides, because only it knows how far below the
+	// starting directory the root lies (TestReview226Verdicts, -maxdepth rows).
+	return dirs, hit, depth, exact
 }
 
 // atoi reads a decimal depth; anything else is -1, and a negative depth is

@@ -239,12 +239,12 @@ func run(stdin io.Reader, stdout io.Writer) int {
 	// It goes before [shellwork] deliberately: both could refuse the same
 	// command, and the specific advice — the name of the program to run — is
 	// worth more than the general one. See [ghbyhand].
-	// ⛔ NO os.Getenv WRAPPER, UNLIKE ITS NEIGHBOURS ABOVE. This hook runs
-	// BEFORE any shell, so an escape typed in front of the command has not been
-	// assigned to anything when the guard reads it: [ghbyhand.Escape] is read
-	// from the command's own text, the way [volatile] and [bypass] read theirs.
-	// Measured with hookcheck on the installed v0.37.0 binary, which answered
-	// "refuse" to the escape row the corpus says to allow.
+	// ⛔ THIS RULE HAS NO ESCAPE, UNLIKE ITS NEIGHBOURS ABOVE. It had one for
+	// one version (v0.37.0, GITSAFE_ALLOW_RAW_GH): this hook runs BEFORE any
+	// shell, so an escape typed in front of the command has not been assigned to
+	// anything when the guard reads it, and the installed binary answered
+	// "refuse" to the escape row the corpus says to allow. It was removed rather
+	// than repaired: see "THIS RULE HAS NO ESCAPE" in ghbyhand/ghbyhand.go.
 	//
 	// ⛔ A WRITE NO PROGRAM COVERS IS REFUSED TOO, since 2026-11-08: it used to
 	// pass, so `gh issue create` was typed by hand three times. The refusal

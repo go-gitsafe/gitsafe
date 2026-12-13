@@ -1,6 +1,9 @@
 package cloneroot
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // How a byte of a word was written.
 const (
@@ -63,8 +66,16 @@ type braceBudget struct{ words, work int }
 // reached: the words are then incomplete and the caller must not treat the
 // word as checked.
 func expandBraces(s string) (out []string, ok bool) {
+	out, _, ok = expandBracesWork(s)
+	return out, ok
+}
+
+// expandBracesWork is expandBraces that also reports the work it spent, for
+// the command-wide bound (cmdBudget).
+func expandBracesWork(s string) (out []string, work int, ok bool) {
 	var b braceBudget
-	return b.expand(s)
+	out, ok = b.expand(s)
+	return out, b.work, ok
 }
 
 func (b *braceBudget) expand(s string) ([]string, bool) {
@@ -96,6 +107,24 @@ scan:
 			}
 		}
 	}
+	if close > 0 && len(commas) == 0 {
+		if els, isSeq := sequence(s[open+1 : close]); isSeq {
+			if els == nil { // longer than the bound
+				return nil, false
+			}
+			var out []string
+			for _, el := range els {
+				tails, ok := b.expand(el + s[close+1:])
+				if !ok {
+					return nil, false
+				}
+				for _, tail := range tails {
+					out = append(out, s[:open]+tail)
+				}
+			}
+			return out, true
+		}
+	}
 	if close < 0 || len(commas) == 0 {
 		// Not a brace expansion: the rest may still hold one.
 		rest, ok := b.expand(s[open+1:])
@@ -122,6 +151,64 @@ scan:
 	}
 	return out, true
 }
+
+// sequence reads the body of a sequence expression `x..y[..incr]` (two
+// integers or two single letters, Bash manual, Brace Expansion): isSeq is
+// false for any other body, and els is nil for a sequence of more than
+// maxWords elements. Zero padding is not reproduced: a name made of digits
+// cannot hold a glob character either way (TestExpandBraces, sequence rows).
+func sequence(body string) (els []string, isSeq bool) {
+	parts := strings.Split(body, "..")
+	if len(parts) < 2 || len(parts) > 3 {
+		return nil, false
+	}
+	step := 1
+	if len(parts) == 3 {
+		n, err := strconv.Atoi(parts[2])
+		if err != nil {
+			return nil, false
+		}
+		if n < 0 {
+			n = -n
+		}
+		if n != 0 {
+			step = n
+		}
+	}
+	a, errA := strconv.Atoi(parts[0])
+	z, errZ := strconv.Atoi(parts[1])
+	letters := false
+	if errA != nil || errZ != nil {
+		if len(parts[0]) != 1 || len(parts[1]) != 1 || !isLetter(parts[0][0]) || !isLetter(parts[1][0]) {
+			return nil, false
+		}
+		a, z, letters = int(parts[0][0]), int(parts[1][0]), true
+	}
+	n := a - z
+	if n < 0 {
+		n = -n
+	}
+	if n/step >= maxWords {
+		return nil, true
+	}
+	dir := 1
+	if z < a {
+		dir = -1
+	}
+	for v := a; ; v += dir * step {
+		if letters {
+			els = append(els, string(rune(v)))
+		} else {
+			els = append(els, strconv.Itoa(v))
+		}
+		if (dir > 0 && v+step > z) || (dir < 0 && v-step < z) {
+			break
+		}
+	}
+	return els, true
+}
+
+func isLetter(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
 
 // subshellOpen and subshellClose are one-word segments tokenize emits for a
 // `(` and a `)` outside any quote: a `cd` between them does not outlive them.
@@ -277,6 +364,22 @@ func tokenize(cmd string) [][]word {
 				i++
 			}
 			flushSeg()
+		case c == '(' && i+1 < len(cmd) && cmd[i+1] == '(' && !inWord && len(cur) == 0 && len(frames) == 0:
+			// `((` opening a command is arithmetic, where `*` multiplies: nothing
+			// of it is a word, to the matching `))` (TestReview226Verdicts).
+			depth := 0
+			j := i
+			for ; j < len(cmd); j++ {
+				if cmd[j] == '(' {
+					depth++
+				} else if cmd[j] == ')' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			i = j
 		case c == '(':
 			flushSeg()
 			if n := len(frames); n > 0 {

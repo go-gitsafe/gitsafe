@@ -2330,15 +2330,21 @@ clone root, thousands of entries shared by ~25 sessions) by one of two shapes. I
 REMINDER about the cheap spellings, not a boundary: a text matcher cannot be one, and
 the refusal has no escape token because its two ways out (below) are cheaper.
 
-- an UNQUOTED `*`, `?` or `[` in the first path segment below the root, or in
-  a segment on the way to it: `ls -d <root>/go-zpkg-*`, `ls -d ~/*/VCS/GIT/*/go-*`,
-  `cd <root> && ls "go-zpkg-"*`. Braces are expanded first (`<root>/{go-*,x}` is
-  refused, `<root>/{go-a,go-b}` has no glob and is allowed); a word whose braces
-  need more than 256 alternatives or 64 KiB of work is refused, not skipped;
+- an UNQUOTED `*`, `?` or `[` in the first path segment below the root:
+  `ls -d <root>/go-zpkg-*`, `cd <root> && ls "go-zpkg-"*`. The path to the root may
+  itself be written with globs (`ls -d ~/*/VCS/GIT/*/go-*` is refused); a glob that
+  stops AT the root (`ls -d ~/*/VCS/GIT/local*`) is not read. Braces are expanded
+  first, sequences `{x..y[..incr]}` included (`<root>/{go-*,x}` is refused,
+  `<root>/{go-a,go-b}` has no glob and is allowed). A word whose braces need more
+  than 256 alternatives or 64 KiB of work, or a command whose braces need more than
+  4096 alternatives or 4 MiB of work in all, is refused, not skipped, unless the
+  word provably stays away from the root (`mkdir -p /var/tmp/x/{a,b,c,d}/{e,f,g,h}/{i,j,k,l}/{m,n,o,p}/{q,r,s,t}`
+  is allowed); a command with a NUL byte is refused by name;
 - `find` or `fd` starting at the root or above it, with a pattern (find `-name` and
   friends, exact names included, `-regex`; any fd pattern, or none) and no depth limit
-  that stops at the root. Behind `timeout`, `nice`, `sudo`, `xargs`, `$(...)`, `if`,
-  `bash -c` and `eval` too.
+  that stops at the root (an exact `-name` may read one level further:
+  `find <root> -maxdepth 1 -name x` is allowed, `-maxdepth 99` is refused). Behind
+  `timeout`, `nice`, `sudo`, `xargs`, `$(...)`, `if`, `bash -c` and `eval` too.
 
 The reader is a tokenizer with quote, escape and line-continuation state: a quoted or
 escaped metacharacter is data, EXCEPT that a quoted `*` or `?` still counts in a word
