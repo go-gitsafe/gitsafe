@@ -2330,16 +2330,21 @@ clone root, thousands of entries shared by ~25 sessions) by one of two shapes. I
 REMINDER about the cheap spellings, not a boundary: a text matcher cannot be one, and
 the refusal has no escape token because its two ways out (below) are cheaper.
 
-- an UNQUOTED `*`, `?`, `[` or `{a,b}` in the first path segment below the root, or in
+- an UNQUOTED `*`, `?` or `[` in the first path segment below the root, or in
   a segment on the way to it: `ls -d <root>/go-zpkg-*`, `ls -d ~/*/VCS/GIT/*/go-*`,
-  `cd <root> && ls "go-zpkg-"*`;
+  `cd <root> && ls "go-zpkg-"*`. Braces are expanded first (`<root>/{go-*,x}` is
+  refused, `<root>/{go-a,go-b}` has no glob and is allowed); a word whose braces
+  need more than 256 alternatives or 64 KiB of work is refused, not skipped;
 - `find` or `fd` starting at the root or above it, with a pattern (find `-name` and
   friends, exact names included, `-regex`; any fd pattern, or none) and no depth limit
   that stops at the root. Behind `timeout`, `nice`, `sudo`, `xargs`, `$(...)`, `if`,
   `bash -c` and `eval` too.
 
 The reader is a tokenizer with quote, escape and line-continuation state: a quoted or
-escaped metacharacter is data, a quoted word with a space is prose (`git commit -m "ls
+escaped metacharacter is data, EXCEPT that a quoted `*` or `?` still counts in a word
+that starts with `/`, `~` or `$` (`ls -d "<root>/go-*"` is refused: the intent is a
+listing; a quoted `[` never counts, so a regex handed to `git grep` passes). A quoted
+word with a space is prose (`git commit -m "ls
 <root>/go-*"` passes), and the `cwd` of the hook payload places a relative word
 (`ls -d ../go-zpkg-*` from a clone). It follows `cd`, `pushd`, `env -C`, simple
 `NAME=<path>` assignments on the same line, `~`, `~+`, `$HOME`, `$PWD`, other casings of

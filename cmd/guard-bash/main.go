@@ -318,8 +318,8 @@ func run(stdin io.Reader, stdout io.Writer) int {
 	// segments, so typing `cd <root> &&` first does not switch the rule off.
 	//
 	// ⛔ THIS IS A REMINDER ABOUT THE CHEAP SPELLINGS, NOT A BOUNDARY. It
-	// refuses a glob in the first segment below the root and find/fd with a
-	// pattern from the root or above it, and nothing else. It does NOT refuse
+	// refuses a glob in the first segment below the root and find/fd (any fd
+	// pattern, or none) from the root or above it, and nothing else. It does NOT refuse
 	// the wider listing (`ls <root>`, `find <root> -type d`, `tree`, `du`), a
 	// variable set on an earlier line, a script file, or any spelling its
 	// text reading does not reach: a denylist of spellings cannot hold a

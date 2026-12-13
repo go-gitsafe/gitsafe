@@ -20,16 +20,16 @@
 //	    root holds an UNQUOTED glob metacharacter (* ? [):
 //	        ls -d <root>/go-zpkg-*     stat <root>/go-*/     cat <root>/*/.git/HEAD
 //	(b) find or fd whose directory operand is the root itself or an ancestor of
-//	    it, with a pattern: find -name/-iname/-path/-ipath/-wholename/-iwholename/
-//	    -lname/-ilname holding a metacharacter, find -regex/-iregex (any), fd's
-//	    positional pattern (any: fd matches a substring, so a bare prefix is a
-//	    search).
+//	    it: find -name/-iname/-path/-ipath/-wholename/-iwholename/-lname/-ilname
+//	    holding a metacharacter, find -regex/-iregex (any), and fd with ANY
+//	    pattern or NONE (fd matches a substring, so a bare prefix is a search
+//	    and no pattern lists everything).
 //
 // # How a command is read
 //
 // The text is tokenised the way the shell reads it, to the extent a text
-// matcher can: quotes are removed (and remembered, so a quoted metacharacter is
-// data, not a glob), a backslash and a backslash-newline are honoured, `$(`,
+// matcher can: quotes are removed (and remembered: a quoted `*` or `?` is data
+// except in a word starting with `/`, `~` or `$`; a quoted `[` is never a glob), a backslash and a backslash-newline are honoured, `$(`,
 // backticks and parentheses start a new command, a comment is dropped. A word
 // that holds a space inside quotes is PROSE (a commit message, a `--gate`
 // text, a search pattern given to another program) and is never a path. The
@@ -100,7 +100,7 @@ func CheckIn(cmd, home, cwd string) Finding {
 	if strings.HasPrefix(cwd, "/") {
 		c.cwd = path.Clean(cwd)
 	}
-	text := shellcmd.StripQuotedHeredocs(cmd)
+	text := dropProseHeredocLines(shellcmd.StripQuotedHeredocs(cmd))
 	if f := c.run(text); f.Found() {
 		return f
 	}
@@ -110,6 +110,28 @@ func CheckIn(cmd, home, cwd string) Finding {
 		return c.run(cmd)
 	}
 	return Finding{}
+}
+
+// dropProseHeredocLines removes the lines of an UNQUOTED heredoc body that
+// cannot run anything: the shell expands only `$(` and a backtick there, so a
+// line with neither is text for the program that reads it
+// (TestReview226Verdicts). A line with either stays.
+func dropProseHeredocLines(cmd string) string {
+	cls := shellcmd.Classify(cmd)
+	var out []string
+	for pos := 0; pos <= len(cmd); {
+		line, next := cmd[pos:], len(cmd)+1
+		if end := strings.IndexByte(cmd[pos:], '\n'); end >= 0 {
+			line, next = cmd[pos:pos+end], pos+end+1
+		}
+		prose := pos < len(cmd) && cls[pos] == shellcmd.ClassHeredocExpanded &&
+			!strings.Contains(line, "$(") && !strings.Contains(line, "`")
+		if !prose {
+			out = append(out, line)
+		}
+		pos = next
+	}
+	return strings.Join(out, "\n")
 }
 
 // checker is the state of one command line.
@@ -122,7 +144,19 @@ type checker struct {
 }
 
 func (c *checker) run(cmd string) Finding {
+	var saved []string // the working directory outside each open subshell
 	for _, ws := range tokenize(cmd) {
+		if len(ws) == 1 && ws[0].v == subshellOpen {
+			saved = append(saved, c.cwd)
+			continue
+		}
+		if len(ws) == 1 && ws[0].v == subshellClose {
+			// A `)` that closes no subshell ends a case arm's pattern.
+			if n := len(saved); n > 0 {
+				c.cwd, saved = saved[n-1], saved[:n-1]
+			}
+			continue
+		}
 		if f := c.segment(ws); f.Found() {
 			return f
 		}
@@ -141,6 +175,18 @@ func (c *checker) namesShell(cmd string) bool {
 	return false
 }
 
+// testBracket are the words that open and close the `test` builtin.
+var testBracket = map[string]bool{"[": true, "[[": true, "]": true, "]]": true}
+
+func allBare(w word) bool {
+	for _, h := range w.how {
+		if h != bare {
+			return false
+		}
+	}
+	return true
+}
+
 // segment checks one simple command.
 func (c *checker) segment(ws []word) Finding {
 	vals := make([]string, len(ws))
@@ -156,7 +202,22 @@ func (c *checker) segment(ws []word) Finding {
 			c.cwd = abs
 		}
 	}
-	for _, w := range ws {
+	checked := ws
+	if len(ws) == 1 {
+		// A lone word is a command name or a case pattern, never a listing.
+		checked = nil
+	} else if vals[0] == "case" {
+		for j, v := range vals {
+			if v == "in" { // what follows is the first pattern
+				checked = ws[:j]
+				break
+			}
+		}
+	}
+	for _, w := range checked {
+		if testBracket[w.v] && allBare(w) {
+			continue // `[ -d x ]`: the brackets of test, not a glob
+		}
 		if f := c.globbedWord(w); f.Found() {
 			return f
 		}
@@ -228,9 +289,16 @@ func (c *checker) cd(args []string, cwd string) string {
 // globbedWord is shape (a).
 func (c *checker) globbedWord(w word) Finding {
 	tok, _ := w.pathLike() // prose gives "", which resolve cannot place
-	words := []string{tok}
-	if len(tok) <= maxBraceWord {
-		words = expandBraces(tok)
+	words, ok := expandBraces(tok)
+	if !ok {
+		// Refuse, never allow: a bound whose overflow allows is not a bound
+		// (TestBraceBombIsRefusedAndCheap). The word is not opaque either: it is the
+		// one input that could hide a glob under the root.
+		m := w.v
+		if len(m) > 80 {
+			m = m[:80] + "…"
+		}
+		return Finding{"glob", m, "a word whose brace expansion is too large to check (more than 256 alternatives or 64 KiB of work) cannot be shown not to be a glob in the first path segment below the clone root"}
 	}
 	for _, t := range words {
 		abs, ok := c.resolve(t)
@@ -244,9 +312,6 @@ func (c *checker) globbedWord(w word) Finding {
 	}
 	return Finding{}
 }
-
-// maxBraceWord is the longest word whose braces are expanded.
-const maxBraceWord = 4096
 
 // shells are the programs whose -c argument is a command line.
 var shells = map[string]bool{"bash": true, "sh": true, "zsh": true, "dash": true, "ksh": true, "ash": true}
@@ -267,15 +332,16 @@ type wrapper struct {
 }
 
 var wrappers = map[string]wrapper{
-	"exec": {}, "command": {}, "builtin": {}, "nohup": {}, "time": {}, "setsid": {}, "caffeinate": {},
-	"timeout": {valued: map[string]bool{"-s": true, "-k": true}, operands: 1},
-	"nice":    {valued: map[string]bool{"-n": true}},
-	"ionice":  {valued: map[string]bool{"-c": true, "-n": true, "-p": true}},
-	"sudo":    {valued: map[string]bool{"-u": true, "-g": true, "-C": true, "-h": true, "-p": true, "-r": true, "-t": true, "-U": true, "-D": true, "-R": true, "-T": true}},
-	"env":     {valued: map[string]bool{"-u": true, "-C": true, "-S": true}},
-	"xargs":   {valued: map[string]bool{"-n": true, "-I": true, "-L": true, "-P": true, "-s": true, "-d": true, "-E": true, "-a": true, "-R": true, "-S": true}},
-	"stdbuf":  {valued: map[string]bool{"-i": true, "-o": true, "-e": true}},
-	"brief":   {valued: map[string]bool{"-n": true}},
+	"exec": {}, "command": {}, "builtin": {}, "nohup": {}, "time": {}, "setsid": {},
+	"caffeinate": {valued: map[string]bool{"-t": true, "-w": true}},
+	"timeout":    {valued: map[string]bool{"-s": true, "-k": true}, operands: 1},
+	"nice":       {valued: map[string]bool{"-n": true}},
+	"ionice":     {valued: map[string]bool{"-c": true, "-n": true, "-p": true}},
+	"sudo":       {valued: map[string]bool{"-u": true, "-g": true, "-C": true, "-h": true, "-p": true, "-r": true, "-t": true, "-U": true, "-D": true, "-R": true, "-T": true}},
+	"env":        {valued: map[string]bool{"-u": true, "-C": true, "-S": true}},
+	"xargs":      {valued: map[string]bool{"-n": true, "-I": true, "-L": true, "-P": true, "-s": true, "-d": true, "-E": true, "-a": true, "-R": true, "-S": true}},
+	"stdbuf":     {valued: map[string]bool{"-i": true, "-o": true, "-e": true}},
+	"brief":      {valued: map[string]bool{"-n": true}},
 }
 
 // commandStart is the index of the command word of a segment: past
@@ -583,7 +649,8 @@ operands:
 		switch args[i] {
 		case "-exec", "-execdir", "-ok", "-okdir":
 			// Its words are another command's: -maxdepth there is not find's.
-			for i+1 < len(args) && args[i+1] != ";" && args[i+1] != "+" {
+			// `+` ends it only right after `{}` (POSIX find).
+			for i+1 < len(args) && args[i+1] != ";" && !(args[i+1] == "+" && args[i] == "{}") {
 				i++
 			}
 			i++
@@ -603,8 +670,11 @@ operands:
 				depth = max(depth, n)
 			}
 		case "-regex", "-iregex":
-			if i+1 < len(args) && hit == "" {
+			// A regex is a pattern whatever came before: an exact -name must
+			// not hide it (TestReview226Verdicts).
+			if i+1 < len(args) && (hit == "" || exact) {
 				hit = args[i] + " " + args[i+1]
+				exact = false
 			}
 		}
 	}

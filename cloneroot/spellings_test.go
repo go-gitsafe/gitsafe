@@ -73,12 +73,14 @@ func TestExpandBraces(t *testing.T) {
 		{"{a,b", "{a,b"},
 		{"{a,b}{c,d}", "ac ad bc bd"},
 	} {
-		if got := strings.Join(expandBraces(c.in), " "); got != c.want {
-			t.Errorf("expandBraces(%q) = %q, want %q", c.in, got, c.want)
+		got, ok := expandBraces(c.in)
+		if !ok || strings.Join(got, " ") != c.want {
+			t.Errorf("expandBraces(%q) = %q, %v; want %q", c.in, got, ok, c.want)
 		}
 	}
-	if n := len(expandBraces(strings.Repeat("{a,b}", 20))); n > maxWords {
-		t.Errorf("an unbounded expansion: %d words", n)
+	// 2^20 words: the bound is reached and REPORTED, never silently cut.
+	if got, ok := expandBraces(strings.Repeat("{a,b}", 20)); ok || len(got) > maxWords {
+		t.Errorf("an unbounded expansion: %d words, ok=%v", len(got), ok)
 	}
 }
 
@@ -91,14 +93,19 @@ func TestTokenize(t *testing.T) {
 		{"a\\\nb", "ab"},
 		{`a 'b c' "d e"`, "a b c d e"},
 		{`a;b&&c||d|e`, "a|b|c|d|e"},
-		{`x=$(y z)`, "x=$|y z"},
+		{`x=$(y z)`, "x=$|(|y z|)"}, // a subshell is a ( and a ) segment
+		{`echo $((2*3)) x`, "echo _ x"},
+		{`a>b c`, "a c"},
+		{`a 2>&1 c`, "a c"},
+		{`a<(b) c`, "a|(|b|)|c"},
+		{`a $'\'' b`, `a ' b`},
 		{`"$(y z) w"`, "|y z| w"},
 		{"\"`y z` w\"", "|y z| w"},
 		{`a \$ "\$" "\q"`, `a $ $ \q`},
 		{`a # b c`, "a"},
 		{"a #b\nc", "a|c"},
 		{`''`, ""},
-		{`(a (b))`, "a|b"},
+		{`(a (b))`, "(|a|(|b|)|)"},
 		{`"a $(b (c)) d"`, "a |b|c| d"},
 		{"a 'b", "a b"},
 		{"\"a\\\nb\"", "ab"},
@@ -107,7 +114,7 @@ func TestTokenize(t *testing.T) {
 		for _, ws := range tokenize(c.in) {
 			var vs []string
 			for _, w := range ws {
-				vs = append(vs, w.v)
+				vs = append(vs, strings.NewReplacer(subshellOpen, "(", subshellClose, ")").Replace(w.v))
 			}
 			segs = append(segs, strings.Join(vs, " "))
 		}
@@ -117,8 +124,10 @@ func TestTokenize(t *testing.T) {
 	}
 }
 
-// Linear in the input: a megabyte of each hostile shape finishes at once and
-// does not panic.
+// Linear in the input: each hostile shape below (up to a megabyte) finishes at
+// once and does not panic. "wide braces" is ONE brace with 201 alternatives, under
+// maxWords, so expandBraces runs to the end; "over the bound" is 4096 pairs
+// (20 KiB), whose expansion exceeds the budget and is cut short.
 func TestHostileInputIsBounded(t *testing.T) {
 	for name, cmd := range map[string]string{
 		"open braces":    "ls " + strings.Repeat("{", 1<<20),
@@ -127,7 +136,8 @@ func TestHostileInputIsBounded(t *testing.T) {
 		"nested bash -c": strings.Repeat("bash -c ", 1<<16),
 		"many segments":  strings.Repeat("cd .. ; ", 1<<17),
 		"many variables": strings.Repeat("A=/x B=/y ", 1<<16),
-		"wide braces":    "ls " + strings.Repeat("{a,b}", 1<<12),
+		"wide braces":    "ls {" + strings.Repeat("a,", 200) + "b}",
+		"over the bound": "ls " + strings.Repeat("{a,b}", 1<<12),
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {
