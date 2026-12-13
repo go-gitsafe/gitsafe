@@ -897,9 +897,13 @@ func (c *checker) matchesRoot(segs []string) bool {
 	for i, s := range segs {
 		r := c.rsegs[i]
 		if strings.ContainsAny(s, "$`") {
-			// A segment with an expansion in it (`${NOPE:-local}host`) can be
+			// A segment with a parameter in it (`${NOPE:-local}host`) can be
 			// anything: it is UNKNOWN, a wildcard, never a literal that fails
-			// to match.
+			// to match. A backtick never reaches here — a command substitution
+			// ENDS the segment (tokenize.go, the `` ` `` and `$(` arms), so the
+			// path around it is never one word, and the rules see neither half
+			// measured in TestACommandSubstitutionInAPathIsNotSeenYet, filed
+			// as #231 — the fix belongs in tokenize, not here.
 			continue
 		}
 		if strings.ContainsAny(s, "*?[") {
