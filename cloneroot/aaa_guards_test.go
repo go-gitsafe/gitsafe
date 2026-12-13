@@ -94,6 +94,18 @@ func TestParamNestingBoundIsExact(t *testing.T) {
 	}
 }
 
+// The directory's own nesting bound, reached through searched directly: a
+// command line meets globbedWord's bound first.
+func TestSearchedRefusesTooDeepDirectory(t *testing.T) {
+	c := testChecker("")
+	if f := c.searched("find", []string{nestedDefault(maxParamDepth + 1), "-name", "go-*"}); f.Rule != "bound" {
+		t.Errorf("too deep a directory: %+v; want a bound refusal", f)
+	}
+	if f := c.searched("find", []string{nestedDefault(maxParamDepth), "-name", "go-*"}); f.Found() {
+		t.Errorf("a directory at the limit: %+v; want it read, not refused", f)
+	}
+}
+
 func TestExitsValues(t *testing.T) {
 	for tok, want := range map[string]bool{
 		"${A:?m}":   true,
