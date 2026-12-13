@@ -187,6 +187,12 @@ var corpus = []struct {
 	{"rsync over an ssh that asks for a password", "rsync -e \"ssh -o PasswordAuthentication=yes\" a h:b", "refuse"},
 	{"sshpass", "sshpass -p x ssh linuxone uptime", "refuse"},
 	{"plain ssh to a configured host", "ssh linuxone 'uptime'", "allow"},
+	// ⛔⛔ A LISTING OF THE CLONE ROOT (2026-12-13, twice in two hours: 20 000
+	// truncated characters, then 170 paths for one wanted clone). A clone is NAMED.
+	{"a glob in the first segment below the clone root", "ls -d ~/Documents/VCS/GIT/localhost/go-zpkg-*", "refuse"},
+	{"find by pattern at the clone root", "find ~/Documents/VCS/GIT/localhost -maxdepth 1 -type d -name 'go-zpkg-recipes*'", "refuse"},
+	{"a glob inside one clone", "ls ~/Documents/VCS/GIT/localhost/go-zpkg-recipes-readme/projects/*", "allow"},
+	{"find by pattern inside one clone", "find ~/Documents/VCS/GIT/localhost/go-gitsafe-gitsafe -name '*.hcl'", "allow"},
 	{"an ordinary assignment before a build", "GOFLAGS=-count=1 go build ./...", "allow"},
 
 	// ⛔⛔ AND THIS TABLE ASKED ABOUT `ghbyhand` ON THE DAY IT SHIPPED, which

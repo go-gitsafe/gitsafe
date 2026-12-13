@@ -37,6 +37,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/bgstatus"
 	"github.com/go-gitsafe/gitsafe/bypass"
 	"github.com/go-gitsafe/gitsafe/chainedgate"
+	"github.com/go-gitsafe/gitsafe/cloneroot"
 	"github.com/go-gitsafe/gitsafe/discard"
 	"github.com/go-gitsafe/gitsafe/ghbyhand"
 	"github.com/go-gitsafe/gitsafe/literaltick"
@@ -306,6 +307,19 @@ func run(stdin io.Reader, stdout io.Writer) int {
 		return deny(stdout, fmt.Sprintf(
 			"Refused: %s.\n\n%s\n\nUse instead: %s\n\n%s",
 			f.Why(), f.String(), f.Instead, testrun.Advice))
+	}
+
+	// ⛔⛔ A LISTING OF THE CLONE ROOT, which is a search by another name. Twice
+	// on 2026-12-13, two hours apart: `ls -d <root>/go-zpkg-*` put about 20 000
+	// truncated characters in a session's context, and `find <root> -maxdepth 1
+	// -name 'go-zpkg-recipes*'` printed 170 paths for one wanted clone. The path
+	// of a clone is NAMED (<org>-<repo>[-topic]), not searched. See [cloneroot].
+	//
+	// ⛔ NO ESCAPE: the two ways out in the advice are cheaper than the search.
+	if f := cloneroot.Check(p.ToolInput.Command, os.Getenv("HOME")); f.Found() {
+		return deny(stdout, fmt.Sprintf(
+			"Refused: %s.\n\nIt matched %s\n\n%s",
+			f.Why, f.Match, cloneroot.Advice))
 	}
 
 	// ⛔⛔ A GATE AND THE WRITE IT GATES, IN ONE COMMAND LINE. See [chainedgate].

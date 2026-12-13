@@ -2322,3 +2322,27 @@ Option names are case-insensitive; `-oX=Y`, `-o X=Y` and `-o "X Y"` all count, i
 position (after `&&`, in `bash -c`, behind `sudo`/`env`). A `-o` on the command line
 overrides `~/.ssh/config`, so only a parse of the command can refuse it (measured
 2026-11-22). An unknown or changed host key means stop and report to the user.
+
+### `cloneroot`: a listing of the clone root
+
+`guard-bash` refuses, with no escape, a command that LISTS `~/Documents/VCS/GIT/localhost`
+(the durable clone root, thousands of entries shared by ~25 sessions) instead of naming
+a clone in it. Two shapes, and only these:
+
+- an argument that is a path under the root whose FIRST segment below it holds `*`, `?`
+  or `[`: `ls -d <root>/go-zpkg-*`, `stat <root>/go-*/`, `cat <root>/*/.git/HEAD`;
+- `find` or `fd` whose directory operand is the root or an ancestor of it, with a
+  pattern: `find -name/-iname/-path/-ipath/-wholename/-iwholename` holding a
+  metacharacter, `find -regex/-iregex`, or any fd pattern (fd matches a substring, so a
+  bare prefix is a search).
+
+The root is written `~/...`, `$HOME/...`, `${HOME}/...` or absolute. Still allowed: a
+glob inside one clone, `go test ./...`, an exact path, `find <one clone> -name '*.hcl'`,
+a glob under any other directory. The rule reads the command's text and does not track
+`cd`, so `cd <root> && ls go-*` is not seen. Measured 2026-12-13, twice in two hours:
+`ls -d <root>/go-zpkg-*` put ~20 000 truncated characters in a session's context, then
+`find <root> -maxdepth 1 -name 'go-zpkg-recipes*'` printed ~170 paths for one wanted
+clone. A truncated listing is a wrong answer (the name may be in the cut part) and shows
+clones other sessions are working in. The refusal names the two ways out: test the EXACT
+path (`git -C <path> rev-parse HEAD`, `cat <path>/.git/HEAD`; it is
+`<org>-<repo>[-topic]`), or, when it is genuinely unknown, re-clone at a path you name.
