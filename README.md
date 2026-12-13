@@ -2325,25 +2325,32 @@ overrides `~/.ssh/config`, so only a parse of the command can refuse it (measure
 
 ### `cloneroot`: a listing of the clone root
 
-`guard-bash` refuses, with no escape, a command that LISTS `~/Documents/VCS/GIT/localhost`
-(the durable clone root, thousands of entries shared by ~25 sessions) instead of naming
-a clone in it. Two shapes, and only these:
+`guard-bash` refuses a command that LISTS `~/Documents/VCS/GIT/localhost` (the durable
+clone root, thousands of entries shared by ~25 sessions) by one of two shapes. It is a
+REMINDER about the cheap spellings, not a boundary: a text matcher cannot be one, and
+the refusal has no escape token because its two ways out (below) are cheaper.
 
-- an argument that is a path under the root whose FIRST segment below it holds `*`, `?`
-  or `[`: `ls -d <root>/go-zpkg-*`, `stat <root>/go-*/`, `cat <root>/*/.git/HEAD`;
-- `find` or `fd` whose directory operand is the root or an ancestor of it, with a
-  pattern: `find -name/-iname/-path/-ipath/-wholename/-iwholename` holding a
-  metacharacter, `find -regex/-iregex`, or any fd pattern (fd matches a substring, so a
-  bare prefix is a search).
+- an UNQUOTED `*`, `?`, `[` or `{a,b}` in the first path segment below the root, or in
+  a segment on the way to it: `ls -d <root>/go-zpkg-*`, `ls -d ~/*/VCS/GIT/*/go-*`,
+  `cd <root> && ls "go-zpkg-"*`;
+- `find` or `fd` starting at the root or above it, with a pattern (find `-name` and
+  friends, exact names included, `-regex`; any fd pattern, or none) and no depth limit
+  that stops at the root. Behind `timeout`, `nice`, `sudo`, `xargs`, `$(...)`, `if`,
+  `bash -c` and `eval` too.
 
-The root is written `~/...`, `$HOME/...`, `${HOME}/...` or absolute. Still allowed: a
-glob inside one clone, `go test ./...`, an exact path, `find <one clone> -name '*.hcl'`,
-a glob under any other directory, and a `find`/`fd` depth limit that stops at the root
-(`find ~ -maxdepth 3 -name 'Doc*'`). The working directory is carried across the
-segments of one command line: after a `cd` or `pushd` to the root or above it, a bare
-unquoted word (`cd <root> && ls go-*`) and a `find`/`fd` with no directory operand read
-as the root. Any other `cd`, `popd`, `cd -` or a variable forgets it, and the directory
-of an earlier command line is unknown: every doubt allows. Measured 2026-12-13, twice in two hours:
+The reader is a tokenizer with quote, escape and line-continuation state: a quoted or
+escaped metacharacter is data, a quoted word with a space is prose (`git commit -m "ls
+<root>/go-*"` passes), and the `cwd` of the hook payload places a relative word
+(`ls -d ../go-zpkg-*` from a clone). It follows `cd`, `pushd`, `env -C`, simple
+`NAME=<path>` assignments on the same line, `~`, `~+`, `$HOME`, `$PWD`, other casings of
+the root, and fd's `--base-directory` / `--search-path` / `-d1`.
+
+What it does NOT hold: the wider listing (`ls <root>`, `find <root> -type d`, `tree`,
+`du`, `rg --files`) is allowed, as is anything read from a variable set on an earlier
+line, a script file, a function or the output of another program, an `eval`/`bash -c`
+nested more than four deep, and any spelling not listed here. The property still
+unheld is a bound on the OUTPUT of a root listing, measured where the output lands.
+Measured 2026-12-13, twice in two hours:
 `ls -d <root>/go-zpkg-*` put ~20 000 truncated characters in a session's context, then
 `find <root> -maxdepth 1 -name 'go-zpkg-recipes*'` printed ~170 paths for one wanted
 clone. A truncated listing is a wrong answer (the name may be in the cut part) and shows

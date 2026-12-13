@@ -313,12 +313,19 @@ func run(stdin io.Reader, stdout io.Writer) int {
 	// on 2026-12-13, two hours apart: `ls -d <root>/go-zpkg-*` put about 20 000
 	// truncated characters in a session's context, and `find <root> -maxdepth 1
 	// -name 'go-zpkg-recipes*'` printed 170 paths for one wanted clone. The path
-	// of a clone is NAMED (<org>-<repo>[-topic]), not searched. See [cloneroot],
-	// which carries the cwd of a `cd`/`pushd` across the segments, so typing `cd
-	// <root> &&` first does not switch the rule off.
+	// of a clone is NAMED (<org>-<repo>[-topic]), not searched. See [cloneroot]:
+	// it starts from the payload's cwd and carries a `cd`/`pushd` across the
+	// segments, so typing `cd <root> &&` first does not switch the rule off.
 	//
-	// ⛔ NO ESCAPE: the two ways out in the advice are cheaper than the search.
-	if f := cloneroot.Check(p.ToolInput.Command, os.Getenv("HOME")); f.Found() {
+	// ⛔ THIS IS A REMINDER ABOUT THE CHEAP SPELLINGS, NOT A BOUNDARY. It
+	// refuses a glob in the first segment below the root and find/fd with a
+	// pattern from the root or above it, and nothing else. It does NOT refuse
+	// the wider listing (`ls <root>`, `find <root> -type d`, `tree`, `du`), a
+	// variable set on an earlier line, a script file, or any spelling its
+	// text reading does not reach: a denylist of spellings cannot hold a
+	// property. There is no escape token, so a refusal is answered by the two
+	// ways out in the advice, which are cheaper than the search.
+	if f := cloneroot.CheckIn(p.ToolInput.Command, os.Getenv("HOME"), p.Cwd); f.Found() {
 		return deny(stdout, fmt.Sprintf(
 			"Refused: %s.\n\nIt matched %s\n\n%s",
 			f.Why, f.Match, cloneroot.Advice))

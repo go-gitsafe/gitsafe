@@ -16,32 +16,47 @@
 //
 // # What it refuses — two shapes, only these
 //
-//	(a) an argument that is a path under the root whose FIRST segment below the
-//	    root holds a glob metacharacter (* ? [):
+//	(a) a word that is a path under the root whose FIRST segment below the
+//	    root holds an UNQUOTED glob metacharacter (* ? [):
 //	        ls -d <root>/go-zpkg-*     stat <root>/go-*/     cat <root>/*/.git/HEAD
 //	(b) find or fd whose directory operand is the root itself or an ancestor of
-//	    it, with a pattern: find -name/-iname/-path/-ipath/-wholename/-iwholename
-//	    holding a metacharacter, find -regex/-iregex (any), fd's positional
-//	    pattern (any: fd matches a substring, so a bare prefix is a search).
+//	    it, with a pattern: find -name/-iname/-path/-ipath/-wholename/-iwholename/
+//	    -lname/-ilname holding a metacharacter, find -regex/-iregex (any), fd's
+//	    positional pattern (any: fd matches a substring, so a bare prefix is a
+//	    search).
 //
-// # What it does not refuse
+// # How a command is read
 //
-// A glob INSIDE one clone, `go test ./...`, an exact path, `find <one clone>
-// -name '*.hcl'`, a glob under a directory that is not the root. The rule is
-// about listing the root, not about globs.
+// The text is tokenised the way the shell reads it, to the extent a text
+// matcher can: quotes are removed (and remembered, so a quoted metacharacter is
+// data, not a glob), a backslash and a backslash-newline are honoured, `$(`,
+// backticks and parentheses start a new command, a comment is dropped. A word
+// that holds a space inside quotes is PROSE (a commit message, a `--gate`
+// text, a search pattern given to another program) and is never a path. The
+// command word is found through reserved words (if, then, !, {), assignments,
+// and wrappers with their options (sudo -n, nice -n 5, timeout 30, env -C d,
+// xargs, builtin, command), and `bash -c '…'` and `eval …` are read again.
+// The root is recognised under ~, ~user, $HOME, ${HOME}, $PWD, a variable
+// assigned earlier on the same line, an absolute path, a path relative to the
+// working directory, a glob in a segment on the way to it (`~/*/VCS/GIT/local*`),
+// brace expansion, and any letter case (the usual volume is case-insensitive).
+// The working directory starts at the one the caller passes ([CheckIn]) and is
+// carried across the segments of ONE command line by cd and pushd.
 //
-// # Limits
+// # What it does NOT hold
 //
-// The root is read from $HOME. The working directory is carried across the
-// segments of ONE command line: a cd or pushd to the root, or to a directory
-// above it, makes a later bare unquoted word (`cd <root> && ls go-*`) and a
-// find or fd with no directory operand read as the root. A gate that read only
-// the first word of each segment would be switched off by typing `cd`. Anything
-// else forgets the directory (a cd elsewhere, popd, `cd -`, a variable), and
-// the cwd of an earlier command line is unknown: every doubt allows. A find or
-// fd depth limit that stops at the root (find -maxdepth N, fd --max-depth N,
-// N no deeper than the root) never lists it and is allowed. There is NO
-// escape: the two ways out in [Advice] are cheaper than the search.
+// It is a reminder about the cheap spellings, not a containment boundary: a
+// denylist of spellings cannot be one. In particular it does not refuse a
+// listing that names no pattern (`ls <root>`, `find <root> -type d`, `tree`,
+// `du`, `rg --files`) — the WIDER listing is allowed while the narrower is
+// refused — and it does not read a variable set in an earlier command line, a
+// script file, a function, or the output of another program. A heredoc is read
+// only when the command line also names a shell. A find or fd depth limit that
+// stops at the root (find -maxdepth N, fd --max-depth N, N no deeper than the
+// root) never lists it and is allowed. What is not held is tracked in the
+// follow-up issue named in the pull request; the property that would hold it
+// (a bound on what a command may print, measured where the output lands) is
+// not a property of the command text.
 package cloneroot
 
 import (
@@ -65,69 +80,130 @@ func (f Finding) Found() bool { return f.Rule != "" }
 // rootRel is the clone root, relative to $HOME.
 const rootRel = "Documents/VCS/GIT/localhost"
 
-// Check reports whether cmd lists the clone root under home ($HOME). With no
-// home it cannot place the root and allows.
-func Check(cmd, home string) Finding {
+// maxDepth bounds how many times `bash -c` and `eval` are read again.
+const maxDepth = 4
+
+// Check reports whether cmd lists the clone root under home ($HOME), from a
+// working directory it does not know. With no home it cannot place the root
+// and allows.
+func Check(cmd, home string) Finding { return CheckIn(cmd, home, "") }
+
+// CheckIn is Check from a known working directory (the `cwd` of the hook
+// payload). An empty or relative cwd is unknown.
+func CheckIn(cmd, home, cwd string) Finding {
 	home = path.Clean(home)
 	if home == "." || home == "/" {
 		return Finding{}
 	}
-	root := path.Join(home, rootRel)
-	cwd := ""
-	for _, part := range segments(shellcmd.StripQuotedHeredocs(cmd)) {
-		fields := openingGone(strings.Fields(part))
-		for _, tok := range fields {
-			if f := globbedFirstSegment(tok, home, root); f.Found() {
-				return f
-			}
-		}
-		if cwd != "" {
-			if f := relativeGlob(fields, cwd, home, root); f.Found() {
-				return f
-			}
-		}
-		if f := searchedRoot(fields, home, root, cwd); f.Found() {
-			return f
-		}
-		cwd = nextCwd(fields, cwd, home, root)
+	c := &checker{home: home, root: path.Join(home, rootRel), vars: map[string]string{}}
+	c.rsegs = strings.Split(strings.TrimPrefix(c.root, "/"), "/")
+	if strings.HasPrefix(cwd, "/") {
+		c.cwd = path.Clean(cwd)
+	}
+	text := shellcmd.StripQuotedHeredocs(cmd)
+	if f := c.run(text); f.Found() {
+		return f
+	}
+	// A quoted heredoc is data for cat, and the commands of a script for a
+	// shell: read the body too when the line names a shell.
+	if text != cmd && c.namesShell(cmd) {
+		return c.run(cmd)
 	}
 	return Finding{}
 }
 
-// openingGone drops a leading ( or { so that `(cd <root> && ls go-*)` reads
-// like the unwrapped command.
-func openingGone(fields []string) []string {
-	if len(fields) > 0 {
-		fields[0] = strings.TrimLeft(fields[0], "({")
-		if fields[0] == "" {
-			return fields[1:]
-		}
-	}
-	return fields
+// checker is the state of one command line.
+type checker struct {
+	home, root string
+	rsegs      []string
+	cwd        string // "" when unknown
+	vars       map[string]string
+	depth      int
 }
 
-// nextCwd is the working directory after this segment: cwd carried across the
-// segments of one command line. It is known ("" when not) only when a cd or
-// pushd went to the root or to a directory above it, the places from which a
-// bare word can name a clone-root entry. Every other cd, and popd, forget it:
-// a doubt allows.
-func nextCwd(fields []string, cwd, home, root string) string {
-	i := 0
-	for i < len(fields) && strings.Contains(fields[i], "=") && !strings.HasPrefix(fields[i], "-") {
-		i++
+func (c *checker) run(cmd string) Finding {
+	for _, ws := range tokenize(cmd) {
+		if f := c.segment(ws); f.Found() {
+			return f
+		}
 	}
-	if i >= len(fields) {
-		return cwd
+	return Finding{}
+}
+
+func (c *checker) namesShell(cmd string) bool {
+	for _, ws := range tokenize(cmd) {
+		for _, w := range ws {
+			if shells[path.Base(w.v)] {
+				return true
+			}
+		}
 	}
-	switch fields[i] {
-	case "cd", "pushd":
-	case "popd":
-		return ""
-	default:
-		return cwd
+	return false
+}
+
+// segment checks one simple command.
+func (c *checker) segment(ws []word) Finding {
+	vals := make([]string, len(ws))
+	for i, w := range ws {
+		vals[i] = w.v
 	}
-	target := ""
-	for _, a := range fields[i+1:] {
+	i, envDir := c.commandStart(vals)
+	saved := c.cwd
+	defer func() { c.cwd = saved }()
+	if envDir != "" {
+		c.cwd = "" // env -C D: the directory is D for this command only
+		if abs, ok := c.resolve(envDir); ok {
+			c.cwd = abs
+		}
+	}
+	for _, w := range ws {
+		if f := c.globbedWord(w); f.Found() {
+			return f
+		}
+	}
+	if i >= len(vals) {
+		return Finding{}
+	}
+	args := vals[i+1:]
+	name := path.Base(vals[i])
+	switch {
+	case name == "find" || name == "gfind":
+		return c.searched("find", args)
+	case name == "fd" || name == "fdfind":
+		return c.searched("fd", args)
+	case shells[name]:
+		for j, a := range args {
+			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "c") && j+1 < len(args) {
+				return c.nested(args[j+1])
+			}
+		}
+	case name == "eval":
+		return c.nested(strings.Join(args, " "))
+	case name == "cd" || name == "pushd":
+		// The new directory outlives this segment.
+		saved = c.cd(args, saved)
+	case name == "popd":
+		saved = ""
+	}
+	return Finding{}
+}
+
+// nested reads the string of `bash -c` or `eval` as a command line again.
+func (c *checker) nested(s string) Finding {
+	if c.depth >= maxDepth {
+		return Finding{}
+	}
+	n := *c
+	n.depth++
+	return n.run(s)
+}
+
+// cd is the working directory after `cd args` from cwd: "" when it cannot be
+// told. A word the shell expands that this cannot (`$X`, `+1`) is joined as
+// written, as one path component, so `cd $X/..` is where it started.
+func (c *checker) cd(args []string, cwd string) string {
+	target, has := "", false
+	for _, a := range args {
 		if a == "--" {
 			continue
 		}
@@ -135,84 +211,325 @@ func nextCwd(fields []string, cwd, home, root string) string {
 			return ""
 		}
 		if !strings.HasPrefix(a, "-") {
-			target = strings.Trim(a, `"'`)
+			target, has = a, true
 			break
 		}
 	}
-	abs := home
-	if target != "" {
-		var ok bool
-		abs, ok = expand(target, home)
-		if !ok {
-			// A relative target joins the known cwd; a word the shell expands
-			// ($X, ~user, +1) may land anywhere, the root included (`cd $X/..`
-			// is exactly the root), so it is joined as written, not resolved.
-			abs = path.Join(cwd, target)
-		}
+	if !has {
+		return c.home
 	}
-	if abs == "/" || abs == root || strings.HasPrefix(root, abs+"/") {
-		return abs
-	}
-	return ""
+	saved := c.cwd
+	c.cwd = cwd
+	abs, _ := c.resolve(target) // a word it cannot place resolves to ""
+	c.cwd = saved
+	return abs
 }
 
-// relativeGlob is shape (a) for a bare word when the working directory is the
-// root or above it: after `cd <root>`, `ls go-*` lists the root. Only an
-// unquoted word expands, so a quoted one (a grep pattern) is left alone.
-func relativeGlob(fields []string, cwd, home, root string) Finding {
-	for _, tok := range fields {
-		if tok == "" || strings.ContainsAny(tok[:1], "-\"'/~$") {
+// globbedWord is shape (a).
+func (c *checker) globbedWord(w word) Finding {
+	tok, _ := w.pathLike() // prose gives "", which resolve cannot place
+	words := []string{tok}
+	if len(tok) <= maxBraceWord {
+		words = expandBraces(tok)
+	}
+	for _, t := range words {
+		abs, ok := c.resolve(t)
+		if !ok {
 			continue
 		}
-		f := globbedFirstSegment(path.Join(cwd, tok), home, root)
-		if f.Found() {
-			f.Match = tok + " (in " + cwd + ")"
-			return f
+		first, below := c.firstBelowRoot(abs)
+		if below && strings.ContainsAny(first, "*?[") {
+			return Finding{"glob", w.v, "a glob in the first path segment below the clone root lists thousands of clones other sessions are working in, and the listing is truncated"}
 		}
 	}
 	return Finding{}
 }
 
-// globbedFirstSegment is shape (a).
-func globbedFirstSegment(tok, home, root string) Finding {
-	abs, _ := expand(strings.Trim(tok, `"'`), home)
-	rest, below := strings.CutPrefix(abs, root+"/")
-	first, _, _ := strings.Cut(rest, "/")
-	if !below || !strings.ContainsAny(first, "*?[") {
-		return Finding{}
-	}
-	return Finding{"glob", tok, "a glob in the first path segment below the clone root lists thousands of clones other sessions are working in, and the listing is truncated"}
+// maxBraceWord is the longest word whose braces are expanded.
+const maxBraceWord = 4096
+
+// shells are the programs whose -c argument is a command line.
+var shells = map[string]bool{"bash": true, "sh": true, "zsh": true, "dash": true, "ksh": true, "ash": true}
+
+// reserved are the shell words that may stand before a command.
+var reserved = map[string]bool{
+	"if": true, "then": true, "else": true, "elif": true, "while": true, "until": true,
+	"do": true, "!": true, "{": true, "}": true, "fi": true, "done": true,
+	"export": true, "local": true, "declare": true, "readonly": true, "typeset": true,
 }
 
-// searchedRoot is shape (b).
-func searchedRoot(fields []string, home, root, cwd string) Finding {
-	name, args := searchCommand(fields)
+// wrapper describes a program that runs the next command: its options that
+// take a value in a separate word, and how many plain operands precede that
+// command.
+type wrapper struct {
+	valued   map[string]bool
+	operands int
+}
+
+var wrappers = map[string]wrapper{
+	"exec": {}, "command": {}, "builtin": {}, "nohup": {}, "time": {}, "setsid": {}, "caffeinate": {},
+	"timeout": {valued: map[string]bool{"-s": true, "-k": true}, operands: 1},
+	"nice":    {valued: map[string]bool{"-n": true}},
+	"ionice":  {valued: map[string]bool{"-c": true, "-n": true, "-p": true}},
+	"sudo":    {valued: map[string]bool{"-u": true, "-g": true, "-C": true, "-h": true, "-p": true, "-r": true, "-t": true, "-U": true, "-D": true, "-R": true, "-T": true}},
+	"env":     {valued: map[string]bool{"-u": true, "-C": true, "-S": true}},
+	"xargs":   {valued: map[string]bool{"-n": true, "-I": true, "-L": true, "-P": true, "-s": true, "-d": true, "-E": true, "-a": true, "-R": true, "-S": true}},
+	"stdbuf":  {valued: map[string]bool{"-i": true, "-o": true, "-e": true}},
+	"brief":   {valued: map[string]bool{"-n": true}},
+}
+
+// commandStart is the index of the command word of a segment: past
+// assignments (recorded), reserved words and wrappers with their options. It
+// also returns the directory of an `env -C`.
+func (c *checker) commandStart(vals []string) (int, string) {
+	envDir := ""
+	i := 0
+	for i < len(vals) {
+		v := vals[i]
+		if name, val, ok := assignment(v); ok {
+			c.assign(name, val)
+			i++
+			continue
+		}
+		if reserved[v] {
+			i++
+			continue
+		}
+		w, ok := wrappers[path.Base(v)]
+		if !ok {
+			break
+		}
+		isEnv := path.Base(v) == "env"
+		j := i + 1
+		operands := w.operands
+		for j < len(vals) {
+			a := vals[j]
+			switch {
+			case a == "--":
+				j++
+			case isEnv && (a == "-C" || a == "--chdir") && j+1 < len(vals):
+				envDir = vals[j+1]
+				j += 2
+			case isEnv && strings.HasPrefix(a, "--chdir="):
+				envDir = strings.TrimPrefix(a, "--chdir=")
+				j++
+			case strings.HasPrefix(a, "-") && a != "-":
+				j++
+				if w.valued[a] && j < len(vals) {
+					j++
+				}
+			case isEnv && isAssign(a):
+				j++
+			case operands > 0:
+				operands--
+				j++
+			default:
+				goto next
+			}
+		}
+	next:
+		i = j
+	}
+	return i, envDir
+}
+
+func isAssign(s string) bool { _, _, ok := assignment(s); return ok }
+
+// assignment splits NAME=value.
+func assignment(s string) (name, val string, ok bool) {
+	name, val, ok = strings.Cut(s, "=")
+	if !ok || name == "" || !isName(name) {
+		return "", "", false
+	}
+	return name, val, true
+}
+
+func isName(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if !(b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || i > 0 && b >= '0' && b <= '9') {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// maxVars bounds the variables remembered for one command line.
+const maxVars = 64
+
+// assign remembers NAME=value when value is a path this can place.
+func (c *checker) assign(name, val string) {
+	delete(c.vars, name)
+	if len(c.vars) >= maxVars || val == "" || !strings.ContainsAny(val[:1], "/~$") {
+		return
+	}
+	if abs, ok := c.resolve(val); ok {
+		c.vars[name] = abs
+	}
+}
+
+// resolve makes tok an absolute, cleaned path. It reports false for a word it
+// cannot place (a relative word with no known working directory, a variable
+// it does not know with no directory to join it to).
+func (c *checker) resolve(tok string) (string, bool) {
+	switch {
+	case tok == "":
+		return "", false
+	case tok[0] == '~':
+		rest := tok[1:]
+		user, after, _ := strings.Cut(rest, "/")
+		switch {
+		case user == "":
+			return path.Join(c.home, after), true
+		case user == "+":
+			if c.cwd == "" {
+				return "", false
+			}
+			return path.Join(c.cwd, after), true
+		case strings.HasPrefix(after, "..") && c.cwd != "":
+			// `cd ~u/..` with an unknown ~u: as written, one component.
+			return path.Join(c.cwd, tok), true
+		}
+		// ~user/…: another user's home has the same layout, so it is read as ours.
+		return path.Join(c.home, after), true
+	case tok[0] == '$':
+		// A reference varRef cannot read has name "": no case below matches
+		// it and no variable is called "", so it falls to joined.
+		name, after, _ := varRef(tok)
+		var base string
+		switch {
+		case name == "HOME":
+			base = c.home
+		case name == "PWD":
+			if c.cwd == "" {
+				return "", false
+			}
+			base = c.cwd
+		default:
+			b, known := c.vars[name]
+			if !known {
+				return c.joined(tok)
+			}
+			base = b
+		}
+		return path.Join(base, after), true
+	case tok[0] == '/':
+		return path.Clean(tok), true
+	case tok[0] == '-':
+		return "", false
+	}
+	return c.joined(tok)
+}
+
+// joined puts a relative (or unplaceable) word under the working directory.
+func (c *checker) joined(tok string) (string, bool) {
+	if c.cwd == "" {
+		return "", false
+	}
+	return path.Join(c.cwd, tok), true
+}
+
+// varRef reads $NAME or ${NAME…} at the start of tok and returns the name and
+// the path that follows it. It reports false when a character other than a
+// slash follows.
+func varRef(tok string) (name, after string, ok bool) {
+	s := tok[1:]
+	if strings.HasPrefix(s, "{") {
+		end := strings.IndexByte(s, '}')
+		if end < 0 {
+			return "", "", false
+		}
+		inner, rest := s[1:end], s[end+1:]
+		n := 0
+		for n < len(inner) && isName(inner[:n+1]) {
+			n++
+		}
+		if n == 0 || (rest != "" && rest[0] != '/') {
+			return "", "", false
+		}
+		return inner[:n], rest, true
+	}
+	n := 0
+	for n < len(s) && isName(s[:n+1]) {
+		n++
+	}
+	if n == 0 || (n < len(s) && s[n] != '/') {
+		return "", "", false
+	}
+	return s[:n], s[n:], true
+}
+
+// firstBelowRoot walks abs against the root segment by segment, a glob
+// segment matching case-insensitively, and returns the segment right below
+// the root.
+func (c *checker) firstBelowRoot(abs string) (string, bool) {
+	segs := splitPath(abs)
+	if len(segs) <= len(c.rsegs) || !c.matchesRoot(segs[:len(c.rsegs)]) {
+		return "", false
+	}
+	return segs[len(c.rsegs)], true
+}
+
+// aboveRoot reports whether abs is the root or an ancestor of it, and how many
+// directories below abs the root lies.
+func (c *checker) aboveRoot(abs string) (dist int, ok bool) {
+	segs := splitPath(abs)
+	if len(segs) > len(c.rsegs) || !c.matchesRoot(segs) {
+		return 0, false
+	}
+	return len(c.rsegs) - len(segs), true
+}
+
+// matchesRoot compares segs with the leading segments of the root.
+func (c *checker) matchesRoot(segs []string) bool {
+	for i, s := range segs {
+		r := c.rsegs[i]
+		if strings.ContainsAny(s, "*?[") {
+			if m, err := path.Match(strings.ToLower(s), strings.ToLower(r)); err != nil || !m {
+				return false
+			}
+		} else if !strings.EqualFold(s, r) {
+			return false
+		}
+	}
+	return true
+}
+
+func splitPath(abs string) []string {
+	abs = strings.Trim(abs, "/")
+	if abs == "" {
+		return nil
+	}
+	return strings.Split(abs, "/")
+}
+
+// searched is shape (b) for find and fd.
+func (c *checker) searched(name string, args []string) Finding {
 	var dirs []string
 	var hit string
 	depth := -1
-	switch name {
-	case "find":
+	if name == "find" {
 		dirs, hit, depth = findOperands(args)
-	case "fd", "fdfind":
+	} else {
 		dirs, hit, depth = fdOperands(args)
 	}
 	if hit == "" {
 		return Finding{}
 	}
-	if len(dirs) == 0 && cwd != "" {
-		dirs = []string{cwd}
+	if len(dirs) == 0 && c.cwd != "" {
+		dirs = []string{c.cwd}
 	}
 	for _, d := range dirs {
-		d = strings.Trim(d, `"'`)
-		abs, ok := expand(d, home)
-		if !ok && cwd != "" {
-			abs, ok = path.Join(cwd, d), true
+		abs, ok := c.resolve(d)
+		if !ok {
+			continue
 		}
-		if !ok || !(abs == root || abs == "/" || strings.HasPrefix(root, abs+"/")) {
+		dist, above := c.aboveRoot(abs)
+		if !above {
 			continue
 		}
 		// A depth that stops at the root never lists what is in it.
-		if depth >= 0 && depth <= distance(abs, root) {
+		if depth >= 0 && depth <= dist {
 			continue
 		}
 		return Finding{"search", name + " " + d + " … " + hit, name + " starts at the clone root or above it and matches by pattern: it descends into every clone there, lists thousands of clones other sessions are working in and prints far more than the one wanted. Run it in the ONE clone (" + name + " <root>/<org>-<repo> …), or stop it above the root with " + name + "'s depth limit (find -maxdepth N, fd --max-depth N, N no deeper than the root itself)"}
@@ -220,73 +537,84 @@ func searchedRoot(fields []string, home, root, cwd string) Finding {
 	return Finding{}
 }
 
-// distance is how many directories deep root lies below its ancestor abs.
-func distance(abs, root string) int {
-	if abs == "/" {
-		return strings.Count(root, "/")
+// findFlags are the options that may precede find's directories (POSIX -H -L
+// -P, GNU -O, BSD -E -X -d -s -x).
+func findFlag(a string) bool {
+	switch a {
+	case "-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x":
+		return true
 	}
-	return strings.Count(root, "/") - strings.Count(abs, "/")
-}
-
-// wrappers may precede the command they run.
-var wrappers = map[string]bool{"exec": true, "command": true, "sudo": true, "time": true, "nice": true, "env": true, "nohup": true, "--": true}
-
-// searchCommand is the find or fd command word (the first word, or one that
-// follows `--` or a wrapper) and its arguments; "" and none when there is no
-// such command.
-func searchCommand(fields []string) (name string, args []string) {
-	for i, f := range fields {
-		switch path.Base(f) {
-		case "find", "fd", "fdfind":
-			if allAssignments(fields[:i]) || wrappers[fields[i-1]] || wrappers[path.Base(fields[i-1])] {
-				return path.Base(f), fields[i+1:]
-			}
-		}
-	}
-	return "", nil
-}
-
-// allAssignments reports whether every word is a NAME=value prefix (true of no
-// words at all).
-func allAssignments(words []string) bool {
-	for _, w := range words {
-		if !strings.Contains(w, "=") || strings.HasPrefix(w, "-") {
-			return false
-		}
-	}
-	return true
+	return strings.HasPrefix(a, "-O")
 }
 
 // findOperands returns find's directory operands, the first pattern operand
-// that makes it a search ("" when none) and its -maxdepth (-1 when none).
+// that makes it a search ("" when none) and its -maxdepth (-1 when none, or
+// when any is not a number; the largest otherwise, the refusing side).
 func findOperands(args []string) (dirs []string, hit string, depth int) {
 	depth = -1
+	bad, exact := false, false
 	i := 0
-	for i < len(args) && (args[i] == "-H" || args[i] == "-L" || args[i] == "-P" || strings.HasPrefix(args[i], "-O")) {
-		i++
+	for i < len(args) {
+		a := args[i]
+		switch {
+		case findFlag(a):
+			i++
+		case (a == "-f" || a == "-D") && i+1 < len(args):
+			if a == "-f" {
+				dirs = append(dirs, args[i+1])
+			}
+			i += 2
+		default:
+			goto operands
+		}
 	}
+operands:
 	for ; i < len(args); i++ {
 		a := args[i]
-		if strings.HasPrefix(a, "-") || a == "(" || a == `\(` || a == "!" {
+		if a == "--" {
+			continue
+		}
+		if strings.HasPrefix(a, "-") || a == "(" || a == "!" {
 			break
 		}
 		dirs = append(dirs, a)
 	}
 	for ; i < len(args); i++ {
 		switch args[i] {
-		case "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename":
-			if i+1 < len(args) && strings.ContainsAny(args[i+1], "*?[") && hit == "" {
-				hit = args[i] + " " + args[i+1]
+		case "-exec", "-execdir", "-ok", "-okdir":
+			// Its words are another command's: -maxdepth there is not find's.
+			for i+1 < len(args) && args[i+1] != ";" && args[i+1] != "+" {
+				i++
+			}
+			i++
+		case "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-lname", "-ilname":
+			// Any name: an exact one still descends into every clone.
+			if i+1 < len(args) {
+				glob := strings.ContainsAny(args[i+1], "*?[")
+				if hit == "" || (exact && glob) {
+					hit = args[i] + " " + args[i+1]
+					exact = !glob
+				}
 			}
 		case "-maxdepth":
 			if i+1 < len(args) {
-				depth = atoi(args[i+1])
+				n := atoi(args[i+1])
+				bad = bad || n < 0
+				depth = max(depth, n)
 			}
 		case "-regex", "-iregex":
 			if i+1 < len(args) && hit == "" {
 				hit = args[i] + " " + args[i+1]
 			}
 		}
+	}
+	if bad {
+		depth = -1
+	}
+	// An exact name under a depth limit reads one level, not every clone; the
+	// same name with no limit walks them all.
+	if exact && depth >= 0 {
+		hit = ""
 	}
 	return dirs, hit, depth
 }
@@ -303,11 +631,10 @@ func atoi(s string) int {
 
 // fdValued are fd's options that take a value in a separate word.
 var fdValued = map[string]bool{
-	"-d": true, "--max-depth": true, "--min-depth": true, "--exact-depth": true,
 	"-t": true, "--type": true, "-e": true, "--extension": true,
 	"-E": true, "--exclude": true, "-S": true, "--size": true, "-c": true, "--color": true,
-	"-j": true, "--threads": true, "-o": true, "--owner": true,
-	"--changed-within": true, "--changed-before": true, "--base-directory": true,
+	"-j": true, "--threads": true, "-o": true, "--owner": true, "--min-depth": true,
+	"--changed-within": true, "--changed-before": true,
 	"--path-separator": true, "--ignore-file": true, "--and": true, "--max-results": true,
 	"--format": true,
 }
@@ -315,56 +642,78 @@ var fdValued = map[string]bool{
 // fdOperands returns fd's search paths and its pattern when it has one.
 func fdOperands(args []string) (dirs []string, hit string, depth int) {
 	var pos []string
+	base := ""
+	bad := false
 	depth = -1
+	setDepth := func(s string) {
+		n := atoi(s)
+		bad = bad || n < 0
+		depth = max(depth, n)
+	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		opt, val, eq := strings.Cut(a, "=")
 		switch {
-		case (a == "-d" || a == "--max-depth") && i+1 < len(args):
-			depth = atoi(args[i+1])
+		case (a == "-d" || a == "--max-depth" || a == "--exact-depth") && i+1 < len(args):
+			setDepth(args[i+1])
 			i++
-		case a == "-x" || a == "--exec" || a == "-X" || a == "--exec-batch":
-			i = len(args)
+		case eq && (opt == "--max-depth" || opt == "--exact-depth"):
+			setDepth(val)
+		case len(a) > 2 && a[:2] == "-d" && atoi(a[2:]) >= 0:
+			setDepth(a[2:])
+		case a == "-h" || a == "--help" || a == "-V" || a == "--version":
+			return nil, "", -1
+		case a == "--base-directory" && i+1 < len(args):
+			base = args[i+1]
+			i++
+		case eq && opt == "--base-directory":
+			base = val
 		case a == "--search-path" && i+1 < len(args):
 			dirs = append(dirs, args[i+1])
 			i++
+		case eq && opt == "--search-path":
+			dirs = append(dirs, val)
+		case a == "-x" || a == "--exec":
+			// Up to the terminating ; the words are the command to run.
+			for i+1 < len(args) && args[i+1] != ";" {
+				i++
+			}
+			i++
+		case a == "-X" || a == "--exec-batch":
+			i = len(args)
 		case a == "--":
 			pos = append(pos, args[i+1:]...)
 			i = len(args)
 		case strings.HasPrefix(a, "-"):
-			if fdValued[a] {
+			if !eq && fdValued[a] {
 				i++
 			}
 		default:
 			pos = append(pos, a)
 		}
 	}
-	if len(pos) == 0 {
-		return nil, "", depth
+	if bad {
+		depth = -1
 	}
-	return append(dirs, pos[1:]...), pos[0], depth
-}
-
-// expand makes tok an absolute, cleaned path, resolving a leading ~, $HOME or
-// ${HOME}. It reports false for anything that is not a path of that shape.
-func expand(tok, home string) (string, bool) {
-	switch {
-	case tok == "~" || tok == "$HOME" || tok == "${HOME}":
-		return home, true
-	case strings.HasPrefix(tok, "~/"):
-		return path.Join(home, tok[2:]), true
-	case strings.HasPrefix(tok, "$HOME/"):
-		return path.Join(home, tok[6:]), true
-	case strings.HasPrefix(tok, "${HOME}/"):
-		return path.Join(home, tok[8:]), true
-	case strings.HasPrefix(tok, "/"):
-		return path.Clean(tok), true
+	// No pattern at all matches everything: the widest listing of its paths.
+	pat := "(no pattern)"
+	if len(pos) > 0 {
+		pat = pos[0]
+		pos = pos[1:]
 	}
-	return "", false
-}
-
-func segments(cmd string) []string {
-	f := func(r rune) bool { return r == ';' || r == '&' || r == '|' || r == '\n' }
-	return strings.FieldsFunc(cmd, f)
+	if pat == "" {
+		pat = "(empty pattern)"
+	}
+	for _, d := range pos {
+		if base != "" && !strings.ContainsAny(d[:min(1, len(d))], "/~$") {
+			d = base + "/" + d
+		}
+		dirs = append(dirs, d)
+	}
+	if len(dirs) == 0 && base != "" {
+		dirs = []string{base}
+	}
+	return dirs, pat, depth
 }
 
 // Advice is what to do instead, printed with a refusal.
