@@ -143,6 +143,8 @@ func TestSequence(t *testing.T) {
 		{"1..3", "1 2 3", true},
 		{"3..1", "3 2 1", true},
 		{"1..7..3", "1 4 7", true},
+		{"1..7..-3", "1 4 7", true}, // a negative increment counts as its magnitude
+		{"1..3..0", "1 2 3", true},  // a zero increment counts as 1
 		{"a..c", "a b c", true},
 		{"c..a", "c b a", true},
 		{"a..3", "", false},
