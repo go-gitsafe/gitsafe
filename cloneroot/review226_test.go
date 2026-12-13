@@ -72,17 +72,17 @@ func trunc(s string) string {
 	return s
 }
 
-// A brace word bounds its WORK, not only its result: the words that took
-// 1941 MiB for one 4096-byte word before the bound now cost a few KiB, and
-// are refused. Deleting the work bound turns this red by allocation count
-// (exact under load), not by time.
+// A brace word bounds its WORK, not only its result: words of about 700 bytes
+// are refused at a few KiB. Deleting the work bound turns this red (the
+// 4096-byte shape, which took 1941 MiB per word, is held by the child-process
+// test in cmd/guard-bash; these are shrunk so a mutant fails fast, not hangs).
 func TestBraceBombIsRefusedAndCheap(t *testing.T) {
-	heavy := "{" + strings.Repeat(",", 255) + "}" + strings.Repeat("{", 4096-257)
+	heavy := "{" + strings.Repeat(",", 255) + "}" + strings.Repeat("{", 700-257)
 	words := map[string]string{
 		"heavy":          heavy,
-		"pairs":          strings.Repeat("{,}", 4096/3),
-		"open run pairs": strings.Repeat("{", 2000) + strings.Repeat("{,}", 698),
-		"a,b pairs":      strings.Repeat("{a,b}", 4096/5),
+		"pairs":          strings.Repeat("{,}", 700/3),
+		"open run pairs": strings.Repeat("{", 400) + strings.Repeat("{,}", 100),
+		"a,b pairs":      strings.Repeat("{a,b}", 700/5),
 	}
 	for name, w := range words {
 		cmd := ": " + strings.Repeat(w+" ", 8)

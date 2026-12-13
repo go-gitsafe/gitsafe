@@ -3,6 +3,7 @@ package cloneroot
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-gitsafe/gitsafe/cloneroot/rows"
 )
@@ -140,12 +141,19 @@ func TestHostileInputIsBounded(t *testing.T) {
 		"over the bound": "ls " + strings.Repeat("{a,b}", 1<<12),
 	} {
 		t.Run(name, func(t *testing.T) {
-			defer func() {
-				if r := recover(); r != nil {
+			done := make(chan any, 1)
+			go func() {
+				defer func() { done <- recover() }()
+				CheckIn(cmd, home, root)
+			}()
+			select {
+			case r := <-done:
+				if r != nil {
 					t.Fatalf("panicked: %v", r)
 				}
-			}()
-			CheckIn(cmd, home, root)
+			case <-time.After(20 * time.Second):
+				t.Fatalf("not finished in 20 s: the input is not read in linear work")
+			}
 		})
 	}
 }
