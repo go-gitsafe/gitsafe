@@ -174,8 +174,6 @@ scan:
 	return out, true
 }
 
-func isLetter(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
-
 // subshellOpen and subshellClose are one-word segments tokenize emits for a
 // `(` and a `)` outside any quote: a `cd` between them does not outlive them.
 // A NUL cannot be typed in a command, so no real word is one of them.

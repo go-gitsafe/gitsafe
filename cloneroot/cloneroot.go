@@ -44,6 +44,19 @@
 // The working directory starts at the one the caller passes ([CheckIn]) and is
 // carried across the segments of ONE command line by cd and pushd.
 //
+// # Which shell it models
+//
+// zsh, the shell of the hook, where it differs from bash 3.2: a brace sequence
+// takes ANY single character as an endpoint (`a{/../}b` is `a/b`; bash keeps it
+// literal), and the extended-glob characters `^ ~ # ( | < ! @ +` in the first
+// segment below the root are read as a glob whether or not the line sets
+// extendedglob/extglob (an option set in a startup file is invisible to a
+// text read). Brace expansion is made in ONE place (alternatives) and every
+// operand path judges every alternative: glob words, cd/pushd/env -C and the
+// directories of find/fd. /System/Volumes/Data/Users is read as /Users (the
+// macOS firmlink); other aliases of the root (a mount, a bind, a symlink) are
+// not.
+//
 // # What it does NOT hold
 //
 // It is a reminder about the cheap spellings, not a containment boundary: a
@@ -88,6 +101,19 @@ func (f Finding) Found() bool { return f.Rule != "" }
 
 // rootRel is the clone root, relative to $HOME.
 const rootRel = "Documents/VCS/GIT/localhost"
+
+// extGlobChars are the characters that make a segment a pattern only once an
+// option is set: zsh `setopt extendedglob` (`^x` not x, `x~y` except, `x#`
+// repeat, `<1-9>` range, `(a|b)` and `(#i)`), and bash `shopt -s extglob` or
+// zsh `setopt kshglob` (`!(x)` `?(x)` `*(x)` `+(x)` `@(x)`). A line may set the
+// option, or a startup file may have: the segment is read as a glob either way,
+// so a plain name that holds one of them (`!`, `~`, `#`) is refused too. The
+// tokenizer ends a word at `(`, so `@(a|b)` and `+(a)` reach here as the word
+// that ends in their prefix `@` or `+`.
+const extGlobChars = "^~#(|<!@+"
+
+// globChars are the characters read as a glob in the first segment below the root.
+const globChars = "*?[" + extGlobChars
 
 // maxDepth bounds how many times `bash -c` and `eval` are read again.
 const maxDepth = 4
@@ -251,7 +277,7 @@ func (c *checker) segment(ws []word, afterClose bool) Finding {
 	defer func() { c.cwd = saved }()
 	if envDir != "" {
 		c.cwd = "" // env -C D: the directory is D for this command only
-		if abs, ok := c.resolveAny(envDir); ok {
+		if abs, ok := c.resolveWord(envDir); ok {
 			c.cwd = abs
 		}
 	}
@@ -394,7 +420,7 @@ func (c *checker) cd(args []string, cwd string) string {
 	}
 	saved := c.cwd
 	c.cwd = cwd
-	abs, _ := c.resolveAny(target) // a word it cannot place resolves to ""
+	abs, _ := c.resolveWord(target) // a word it cannot place resolves to ""
 	c.cwd = saved
 	return abs
 }
@@ -419,24 +445,60 @@ func (c *checker) queryString(v string) bool {
 	return q >= 0 && strings.IndexByte(v[q:], '=') > 0
 }
 
+// alternatives is the ONE place a word's brace expansion is made, for every
+// operand path: a glob word, the operand of cd/pushd/env -C, the directory of
+// find/fd. Each caller judges EVERY alternative; a word the shell expands to
+// a path under the root must be read as that path, not as written
+// (`find ~/Documents/VCS/GIT/localhos{t,t} -name 'go-*'`). The expansion is
+// charged to the command's budget (c.bud) here and nowhere else, so a brace bomb
+// is refused the same way wherever it stands. ok is false when the expansion was
+// refused by a bound: the word cannot be placed, and is not assumed to be outside
+// the root.
+func (c *checker) alternatives(tok string) (words []string, ok bool) {
+	switch {
+	case !strings.Contains(tok, "{"):
+		return []string{tok}, true
+	case c.bud.spent():
+		return nil, false // no expansion is started once the command's budget is gone
+	}
+	words, work, ok := expandBracesWork(tok)
+	c.bud.work += work
+	if ok && len(words) > 1 {
+		c.bud.leaves += len(words)
+	}
+	return words, ok
+}
+
+// resolveWord places a word that may brace-expand to several paths: the first
+// alternative related to the root, or else the first it can place.
+func (c *checker) resolveWord(tok string) (string, bool) {
+	words, ok := c.alternatives(tok)
+	if !ok {
+		return "", false
+	}
+	first, have := "", false
+	for _, t := range words {
+		abs, ok := c.resolveAny(t)
+		if !ok {
+			continue
+		}
+		if _, above := c.aboveRoot(abs); above {
+			return abs, true
+		}
+		if _, below := c.firstBelowRoot(abs); below {
+			return abs, true
+		}
+		if !have {
+			first, have = abs, true
+		}
+	}
+	return first, have
+}
+
 // globbedWord is shape (a).
 func (c *checker) globbedWord(w word) Finding {
 	tok, _ := w.pathLike() // prose gives "", which resolve cannot place
-	var words []string
-	ok := true
-	switch {
-	case !strings.Contains(tok, "{"):
-		words = []string{tok}
-	case c.bud.spent():
-		ok = false // no expansion is started once the command's budget is gone
-	default:
-		var work int
-		words, work, ok = expandBracesWork(tok)
-		c.bud.work += work
-		if ok && len(words) > 1 {
-			c.bud.leaves += len(words)
-		}
-	}
+	words, ok := c.alternatives(tok)
 	if !ok && c.elsewhere(tok) {
 		return Finding{}
 	}
@@ -464,7 +526,7 @@ func (c *checker) globbedWord(w word) Finding {
 				continue
 			}
 			first, below := c.firstBelowRoot(abs)
-			if below && strings.ContainsAny(first, "*?[") {
+			if below && strings.ContainsAny(first, globChars) {
 				return Finding{"glob", clip(w.v), "a glob in the first path segment below the clone root lists thousands of clones other sessions are working in, and the listing is truncated"}
 			}
 		}
@@ -744,6 +806,31 @@ func (c *checker) resolveAny(tok string) (string, bool) {
 // cannot place (a relative word with no known working directory, a variable
 // it does not know with no directory to join it to).
 func (c *checker) resolve(tok string) (string, bool) {
+	abs, ok := c.resolveText(tok)
+	return unfirmlink(abs), ok
+}
+
+// firmlinkData is where macOS mounts the data volume: /System/Volumes/Data/Users
+// is /Users through a firmlink, so the one directory has two spellings.
+const firmlinkData = "/System/Volumes/Data"
+
+// unfirmlink gives the spelling the root is written in.
+func unfirmlink(abs string) string {
+	// The volume is case-insensitive, like the rest of the root's spelling.
+	n := len(firmlinkData)
+	if len(abs) < n || !strings.EqualFold(abs[:n], firmlinkData) {
+		return abs
+	}
+	if len(abs) == n {
+		return "/"
+	}
+	if abs[n] == '/' {
+		return abs[n:]
+	}
+	return abs
+}
+
+func (c *checker) resolveText(tok string) (string, bool) {
 	switch {
 	case tok == "":
 		return "", false
@@ -906,6 +993,9 @@ func (c *checker) matchesRoot(segs []string) bool {
 			// as #231 — the fix belongs in tokenize, not here.
 			continue
 		}
+		if strings.ContainsAny(s, extGlobChars) {
+			continue // an extended-glob segment (`^x`, `!(x)`) can be anything
+		}
 		if strings.ContainsAny(s, "*?[") {
 			// POSIX 2.13.1 negates a class with `!`; Go's path.Match with `^`.
 			pat := strings.ReplaceAll(strings.ToLower(s), "[!", "[^")
@@ -946,14 +1036,23 @@ func (c *checker) searched(name string, args []string) Finding {
 		dirs = []string{c.cwd}
 	}
 	for _, d := range dirs {
-		cands, deep := paramWords(d)
-		for _, cand := range cands {
-			if f := c.searchedAt(name, d, cand, hit, depth, exact); f.Found() {
-				return f
+		alts, ok := c.alternatives(d)
+		if !ok {
+			if c.elsewhere(d) {
+				continue
 			}
+			return Finding{"search", clip(d), "a directory whose brace expansion is too large to check cannot be shown not to be the clone root or above it, so it is refused rather than allowed"}
 		}
-		if deep {
-			return Finding{"bound", clip(d), "a directory that nests `${NAME:-…}` more than 32 levels deep cannot be shown not to be the clone root, so it is refused rather than allowed"}
+		for _, alt := range alts {
+			cands, deep := paramWords(alt)
+			for _, cand := range cands {
+				if f := c.searchedAt(name, d, cand, hit, depth, exact); f.Found() {
+					return f
+				}
+			}
+			if deep {
+				return Finding{"bound", clip(d), "a directory that nests `${NAME:-…}` more than 32 levels deep cannot be shown not to be the clone root, so it is refused rather than allowed"}
+			}
 		}
 	}
 	return Finding{}

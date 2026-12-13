@@ -35,7 +35,15 @@ func sequence(body string) (els []string, isSeq bool) {
 	z, errZ := strconv.ParseInt(parts[1], 10, 64)
 	letters := false
 	if errA != nil || errZ != nil {
-		if len(parts[0]) != 1 || len(parts[1]) != 1 || !isLetter(parts[0][0]) || !isLetter(parts[1][0]) {
+		// zsh takes ANY single character as an endpoint, not only a letter:
+		// `a{/../}b` is `a/b` (zsh -f, measured), so `{/../}` can rebuild a `..`
+		// that a text read would fold away. bash 3.2 keeps such a word literal;
+		// the package models zsh, the shell of the hook, and over-expanding for
+		// bash only judges one more alternative.
+		if errA == nil || errZ == nil { // an integer beside a character is no sequence
+			return nil, false
+		}
+		if len(parts[0]) != 1 || len(parts[1]) != 1 || parts[0][0] >= 0x80 || parts[1][0] >= 0x80 {
 			return nil, false
 		}
 		a, z, letters = int64(parts[0][0]), int64(parts[1][0]), true
