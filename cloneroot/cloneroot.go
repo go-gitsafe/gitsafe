@@ -131,7 +131,7 @@ func nextCwd(fields []string, cwd, home, root string) string {
 		if a == "--" {
 			continue
 		}
-		if a == "-" || strings.HasPrefix(a, "+") {
+		if a == "-" {
 			return ""
 		}
 		if !strings.HasPrefix(a, "-") {
@@ -144,9 +144,9 @@ func nextCwd(fields []string, cwd, home, root string) string {
 		var ok bool
 		abs, ok = expand(target, home)
 		if !ok {
-			if cwd == "" || strings.HasPrefix(target, "$") || strings.HasPrefix(target, "~") {
-				return ""
-			}
+			// A relative target joins the known cwd; with none, or for a word
+			// the shell expands ($X, ~user), the result is never the root or
+			// an ancestor of it, so the directory is forgotten.
 			abs = path.Join(cwd, target)
 		}
 	}
@@ -176,10 +176,10 @@ func relativeGlob(fields []string, cwd, home, root string) Finding {
 // globbedFirstSegment is shape (a).
 func globbedFirstSegment(tok, home, root string) Finding {
 	abs, _ := expand(strings.Trim(tok, `"'`), home)
-	if !strings.HasPrefix(abs, root+"/") {
+	rest, below := strings.CutPrefix(abs, root+"/")
+	if !below {
 		return Finding{}
 	}
-	rest := abs[len(root)+1:]
 	if i := strings.IndexByte(rest, '/'); i >= 0 {
 		rest = rest[:i]
 	}
@@ -191,12 +191,7 @@ func globbedFirstSegment(tok, home, root string) Finding {
 
 // searchedRoot is shape (b).
 func searchedRoot(fields []string, home, root, cwd string) Finding {
-	i := commandIndex(fields)
-	if i < 0 {
-		return Finding{}
-	}
-	name := path.Base(fields[i])
-	args := fields[i+1:]
+	name, args := searchCommand(fields)
 	var dirs []string
 	var hit string
 	depth := -1
@@ -241,18 +236,19 @@ func distance(abs, root string) int {
 // wrappers may precede the command they run.
 var wrappers = map[string]bool{"exec": true, "command": true, "sudo": true, "time": true, "nice": true, "env": true, "nohup": true, "--": true}
 
-// commandIndex is the position of a find or fd command word: the first word,
-// or one that follows `--` or a wrapper. -1 when there is none.
-func commandIndex(fields []string) int {
+// searchCommand is the find or fd command word (the first word, or one that
+// follows `--` or a wrapper) and its arguments; "" and none when there is no
+// such command.
+func searchCommand(fields []string) (name string, args []string) {
 	for i, f := range fields {
 		switch path.Base(f) {
 		case "find", "fd", "fdfind":
 			if allAssignments(fields[:i]) || wrappers[fields[i-1]] || wrappers[path.Base(fields[i-1])] {
-				return i
+				return path.Base(f), fields[i+1:]
 			}
 		}
 	}
-	return -1
+	return "", nil
 }
 
 // allAssignments reports whether every word is a NAME=value prefix (true of no
@@ -300,10 +296,11 @@ func findOperands(args []string) (dirs []string, hit string, depth int) {
 	return dirs, hit, depth
 }
 
-// atoi reads a non-negative decimal depth; anything else is -1 (no limit).
+// atoi reads a decimal depth; anything else is -1, and a negative depth is
+// no limit either (the caller only honours depth >= 0).
 func atoi(s string) int {
 	n, err := strconv.Atoi(s)
-	if err != nil || n < 0 {
+	if err != nil {
 		return -1
 	}
 	return n
