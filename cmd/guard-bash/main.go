@@ -37,6 +37,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/bgstatus"
 	"github.com/go-gitsafe/gitsafe/bypass"
 	"github.com/go-gitsafe/gitsafe/chainedgate"
+	"github.com/go-gitsafe/gitsafe/cloneroot"
 	"github.com/go-gitsafe/gitsafe/discard"
 	"github.com/go-gitsafe/gitsafe/ghbyhand"
 	"github.com/go-gitsafe/gitsafe/literaltick"
@@ -238,12 +239,12 @@ func run(stdin io.Reader, stdout io.Writer) int {
 	// It goes before [shellwork] deliberately: both could refuse the same
 	// command, and the specific advice — the name of the program to run — is
 	// worth more than the general one. See [ghbyhand].
-	// ⛔ NO os.Getenv WRAPPER, UNLIKE ITS NEIGHBOURS ABOVE. This hook runs
-	// BEFORE any shell, so an escape typed in front of the command has not been
-	// assigned to anything when the guard reads it: [ghbyhand.Escape] is read
-	// from the command's own text, the way [volatile] and [bypass] read theirs.
-	// Measured with hookcheck on the installed v0.37.0 binary, which answered
-	// "refuse" to the escape row the corpus says to allow.
+	// ⛔ THIS RULE HAS NO ESCAPE, UNLIKE ITS NEIGHBOURS ABOVE. It had one for
+	// one version (v0.37.0, GITSAFE_ALLOW_RAW_GH): this hook runs BEFORE any
+	// shell, so an escape typed in front of the command has not been assigned to
+	// anything when the guard reads it, and the installed binary answered
+	// "refuse" to the escape row the corpus says to allow. It was removed rather
+	// than repaired: see "THIS RULE HAS NO ESCAPE" in ghbyhand/ghbyhand.go.
 	//
 	// ⛔ A WRITE NO PROGRAM COVERS IS REFUSED TOO, since 2026-11-08: it used to
 	// pass, so `gh issue create` was typed by hand three times. The refusal
@@ -306,6 +307,28 @@ func run(stdin io.Reader, stdout io.Writer) int {
 		return deny(stdout, fmt.Sprintf(
 			"Refused: %s.\n\n%s\n\nUse instead: %s\n\n%s",
 			f.Why(), f.String(), f.Instead, testrun.Advice))
+	}
+
+	// ⛔⛔ A LISTING OF THE CLONE ROOT, which is a search by another name. Twice
+	// on 2026-12-13, two hours apart: `ls -d <root>/go-zpkg-*` put about 20 000
+	// truncated characters in a session's context, and `find <root> -maxdepth 1
+	// -name 'go-zpkg-recipes*'` printed 170 paths for one wanted clone. The path
+	// of a clone is NAMED (<org>-<repo>[-topic]), not searched. See [cloneroot]:
+	// it starts from the payload's cwd and carries a `cd`/`pushd` across the
+	// segments, so typing `cd <root> &&` first does not switch the rule off.
+	//
+	// ⛔ THIS IS A REMINDER ABOUT THE CHEAP SPELLINGS, NOT A BOUNDARY. It
+	// refuses a glob in the first segment below the root and find/fd (any fd
+	// pattern, or none) from the root or above it, and nothing else. It does NOT refuse
+	// the wider listing (`ls <root>`, `find <root> -type d`, `tree`, `du`), a
+	// variable set on an earlier line, a script file, or any spelling its
+	// text reading does not reach: a denylist of spellings cannot hold a
+	// property. There is no escape token, so a refusal is answered by the two
+	// ways out in the advice, which are cheaper than the search.
+	if f := cloneroot.CheckIn(p.ToolInput.Command, os.Getenv("HOME"), p.Cwd); f.Found() {
+		return deny(stdout, fmt.Sprintf(
+			"Refused: %s.\n\nIt matched %s\n\n%s",
+			f.Why, f.Match, cloneroot.Advice))
 	}
 
 	// ⛔⛔ A GATE AND THE WRITE IT GATES, IN ONE COMMAND LINE. See [chainedgate].

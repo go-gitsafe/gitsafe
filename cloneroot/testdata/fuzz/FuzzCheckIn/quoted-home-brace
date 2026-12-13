@@ -1,0 +1,4 @@
+go test fuzz v1
+string("ls -d \"${HOME}\"/Documents/VCS/GIT/localhost/go-*")
+string("")
+string("/Users/someone")

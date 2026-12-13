@@ -12,6 +12,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/bgstatus"
 	"github.com/go-gitsafe/gitsafe/bypass"
 	"github.com/go-gitsafe/gitsafe/chainedgate"
+	"github.com/go-gitsafe/gitsafe/cloneroot"
 	"github.com/go-gitsafe/gitsafe/discard"
 	"github.com/go-gitsafe/gitsafe/literaltick"
 	"github.com/go-gitsafe/gitsafe/pipestatus"
@@ -352,6 +353,7 @@ func TestEveryRuleGuardBashRunsFiresOnThisCorpus(t *testing.T) {
 		"literaltick": func(c string) bool { return literaltick.Check(c).Found() },
 		"waiveenv":    func(c string) bool { return waiveenv.Check(c).Found() },
 		"sshweak":     func(c string) bool { return sshweak.Check(c).Found() },
+		"cloneroot":   func(c string) bool { return cloneroot.Check(c, home).Found() },
 		"chainedgate": func(c string) bool {
 			return chainedgate.Check(c).Found() || chainedgate.Require(c).Found()
 		},

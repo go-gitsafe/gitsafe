@@ -2322,3 +2322,53 @@ Option names are case-insensitive; `-oX=Y`, `-o X=Y` and `-o "X Y"` all count, i
 position (after `&&`, in `bash -c`, behind `sudo`/`env`). A `-o` on the command line
 overrides `~/.ssh/config`, so only a parse of the command can refuse it (measured
 2026-11-22). An unknown or changed host key means stop and report to the user.
+
+### `cloneroot`: a listing of the clone root
+
+`guard-bash` refuses a command that LISTS `~/Documents/VCS/GIT/localhost` (the durable
+clone root, thousands of entries shared by ~25 sessions) by one of two shapes. It is a
+REMINDER about the cheap spellings, not a boundary: a text matcher cannot be one, and
+the refusal has no escape token because its two ways out (below) are cheaper.
+
+- an UNQUOTED `*`, `?` or `[` in the first path segment below the root:
+  `ls -d <root>/go-zpkg-*`, `cd <root> && ls "go-zpkg-"*`. The path to the root may
+  itself be written with globs (`ls -d ~/*/VCS/GIT/*/go-*` is refused); a glob that
+  stops AT the root (`ls -d ~/*/VCS/GIT/local*`) is not read. Braces are expanded
+  first, sequences `{x..y[..incr]}` included (`<root>/{go-*,x}` is refused,
+  `<root>/{go-a,go-b}` has no glob and is allowed). A word whose braces need more
+  than 256 alternatives or 64 KiB of work, or a command whose braces need more than
+  4096 alternatives or 4 MiB of work in all, is refused, not skipped, unless the
+  word provably stays away from the root (`mkdir -p /var/tmp/x/{a,b,c,d}/{e,f,g,h}/{i,j,k,l}/{m,n,o,p}/{q,r,s,t}`
+  is allowed); a command with a NUL byte is refused by name;
+- `find` or `fd` starting at the root or above it, with a pattern (find `-name` and
+  friends, exact names included, `-regex`; any fd pattern, or none) and no depth limit
+  that stops at the root (an exact `-name` may read one level further:
+  `find <root> -maxdepth 1 -name x` is allowed, `-maxdepth 99` is refused). Behind
+  `timeout`, `nice`, `sudo`, `xargs`, `$(...)`, `if`, `bash -c` and `eval` too.
+
+The reader is a tokenizer with quote, escape and line-continuation state: a quoted or
+escaped metacharacter is data, EXCEPT that a quoted `*` or `?` still counts in a word
+that starts with `/`, `~` or `$` (`ls -d "<root>/go-*"` is refused: the intent is a
+listing; a quoted `[` never counts, so a regex handed to `git grep` passes). A quoted
+word with a space is prose (`git commit -m "ls
+<root>/go-*"` passes), and the `cwd` of the hook payload places a relative word
+(`ls -d ../go-zpkg-*` from a clone). It follows `cd`, `pushd`, `env -C`, simple
+`NAME=<path>` assignments on the same line, `~`, `~+`, `$HOME`, `$PWD`, other casings of
+the root, and fd's `--base-directory` / `--search-path` / `-d1`.
+
+What it does NOT hold: the wider listing (`ls <root>`, `find <root> -type d`, `tree`,
+`du`, `rg --files`) is allowed, as is anything read from a variable set on an earlier
+line (so is an `OLDPWD` for `cd -`), a script file, a function or the output of another
+program, and any spelling not listed here. A bound that is hit refuses and never allows:
+an `eval`/`bash -c` nested more than four deep, more than 64 remembered paths on one line, a
+brace sequence over 256 words, a `${…}` nested more than 32 deep. `${NAME:-<root>}/go-*` is read as
+`<root>/go-*` (also `-`, `:=`, `=`, `:+`, `+`; `${NAME:?…}` exits and is allowed); a here-string is read
+only when the line names a shell. The property still
+unheld is a bound on the OUTPUT of a root listing, measured where the output lands.
+Measured 2026-12-13, twice in two hours:
+`ls -d <root>/go-zpkg-*` put ~20 000 truncated characters in a session's context, then
+`find <root> -maxdepth 1 -name 'go-zpkg-recipes*'` printed ~170 paths for one wanted
+clone. A truncated listing is a wrong answer (the name may be in the cut part) and shows
+clones other sessions are working in. The refusal names the two ways out: test the EXACT
+path (`git -C <path> rev-parse HEAD`, `cat <path>/.git/HEAD`; it is
+`<org>-<repo>[-topic]`), or, when it is genuinely unknown, re-clone at a path you name.

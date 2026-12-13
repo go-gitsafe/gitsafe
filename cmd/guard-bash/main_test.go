@@ -322,6 +322,31 @@ func TestAnSSHWithItsChecksOffIsDenied(t *testing.T) {
 	}
 }
 
+// ⛔ A listing of the clone root (2026-12-13) is denied, the refusal names both
+// ways out, and a glob inside one clone still passes.
+func TestAListingOfTheCloneRootIsDenied(t *testing.T) {
+	t.Setenv("HOME", "/Users/someone")
+	cmd := "ls -d ~/Documents/VCS/GIT/localhost/go-zpkg-*"
+	out, _ := drive(t, `{"tool_input":{"command":`+jsonString(cmd)+`}}`)
+	var d decision
+	if err := json.Unmarshal([]byte(out), &d); err != nil {
+		t.Fatalf("not the JSON the harness expects: %v\n%s", err, out)
+	}
+	if d.HookSpecificOutput.PermissionDecision != "deny" {
+		t.Fatalf("decision = %q, want deny", d.HookSpecificOutput.PermissionDecision)
+	}
+	reason := d.HookSpecificOutput.PermissionDecisionReason
+	for _, want := range []string{"NAMED", "rev-parse HEAD", ".git/HEAD", "re-clone"} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("the reason does not mention %q:\n%s", want, reason)
+		}
+	}
+	ok := "ls ~/Documents/VCS/GIT/localhost/go-zpkg-recipes-readme/projects/*"
+	if out, _ := drive(t, `{"tool_input":{"command":`+jsonString(ok)+`}}`); strings.Contains(out, "deny") {
+		t.Errorf("a glob inside one clone was denied:\n%s", out)
+	}
+}
+
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
