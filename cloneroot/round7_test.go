@@ -96,6 +96,24 @@ func TestABraceBombInADirectoryOperandIsRefused(t *testing.T) {
 	refused(t, "cd "+bomb+" && ls -d "+root+"/go-*", true)
 }
 
+// An expansion the budget refuses is refused wherever it stands, including in
+// the operand of cd/pushd/env -C. 9 pairs of `{,x}` is 512 alternatives: over
+// the 256-leaf bound, but a listing the shell runs without trouble, and its
+// FIRST alternative -- the one cd takes -- is the root itself. A word the guard
+// cannot expand must not leave the working directory merely "unknown", which
+// would make every relative word after it unplaceable and so unread.
+func TestAnOperandWhoseExpansionIsRefusedDoesNotBlindTheCommand(t *testing.T) {
+	bomb := root + strings.Repeat("{,x}", 9)
+	refused(t, "cd "+bomb+" && ls -d go-*", true)
+	refused(t, "pushd "+bomb+" && ls -d go-*", true)
+	refused(t, "env -C "+bomb+" ls -d go-*", true)
+	refused(t, "cd "+bomb+" && find . -maxdepth 1 -name 'go-zpkg*'", true)
+	// Controls: the bound is not a blanket refusal. A directory unrelated to the
+	// root carries the same shape and is allowed.
+	refused(t, "cd /var/tmp/elsewhere"+strings.Repeat("{,x}", 9)+" && ls -d go-*", false)
+	refused(t, "cd /var/tmp/elsewhere && ls -d go-*", false)
+}
+
 // zsh accepts any single character as a sequence endpoint: a{/../}b is a/b.
 func TestASlashDotDotSlashSequenceRebuildsAParentDirectory(t *testing.T) {
 	refused(t, "ls -d "+root+"{/../}go-*", true)
