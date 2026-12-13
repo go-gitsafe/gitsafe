@@ -39,6 +39,54 @@ func TestABraceExpandedDirectoryOperandIsReadAsEveryAlternative(t *testing.T) {
 	}
 }
 
+// The alternative that is related to the root wins over an earlier one that is
+// only placeable, whichever side of the root it lies on.
+func TestAnUnrelatedAlternativeDoesNotHideTheRelatedOne(t *testing.T) {
+	git := home + "/Documents/VCS/GIT"
+	refused(t, "cd {/nowhere,"+root+"} && ls -d go-*", true)          // at or below the root
+	refused(t, "cd {/nowhere,"+git+"} && ls -d localhost/go-*", true) // above the root
+	refused(t, "cd {/nowhere,/elsewhere} && ls -d go-*", false)       // control
+	refused(t, "cd {/nowhere,"+git+"} && ls -d nope/go-*", false)     // control
+}
+
+// The firmlink prefix is cut on a path boundary only.
+func TestUnfirmlinkCutsOnAPathBoundary(t *testing.T) {
+	for in, want := range map[string]string{
+		"/System/Volumes/Data":         "/",
+		"/system/volumes/DATA":         "/",
+		"/System/Volumes/Data/Users/a": "/Users/a",
+		"/System/Volumes/Datax":        "/System/Volumes/Datax",
+		"/System/Volumes/Datax/Users":  "/System/Volumes/Datax/Users",
+		"/System/Volumes":              "/System/Volumes",
+		"/a":                           "/a",
+		"":                             "",
+	} {
+		if got := unfirmlink(in); got != want {
+			t.Errorf("unfirmlink(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A find directory whose expansion is refused is not allowed on the ground that
+// it was not read: an operand the budget cannot place is refused unless it is
+// provably elsewhere.
+func TestAnOverBudgetFindDirectoryIsRefusedNotSkipped(t *testing.T) {
+	bomb := strings.Repeat("{a,b}", 40)
+	// The glob rule meets the word first through CheckIn, so the search rule is
+	// driven directly.
+	c := func() *checker {
+		return &checker{home: home, root: root, rsegs: strings.Split(strings.TrimPrefix(root, "/"), "/"), vars: map[string]string{}, bud: &cmdBudget{}}
+	}
+	f := c().searched("find", []string{bomb, "-name", "go-zpkg*"})
+	if f.Rule != "search" {
+		t.Errorf("an over-budget find directory: %+v, want a search refusal", f)
+	}
+	g := c().searched("find", []string{home + "/x/" + bomb, "-name", "go-zpkg*"})
+	if g.Found() {
+		t.Errorf("an over-budget directory provably elsewhere was refused: %+v", g)
+	}
+}
+
 // A bomb in a directory operand is charged to the same budget as one in a glob.
 func TestABraceBombInADirectoryOperandIsRefused(t *testing.T) {
 	bomb := strings.Repeat("{a,b}", 40)                        // 2^40 alternatives

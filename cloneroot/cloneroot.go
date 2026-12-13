@@ -466,16 +466,16 @@ func (c *checker) alternatives(tok string) (words []string, ok bool) {
 	if ok && len(words) > 1 {
 		c.bud.leaves += len(words)
 	}
-	return words, ok
+	if !ok {
+		return nil, false
+	}
+	return words, true
 }
 
 // resolveWord places a word that may brace-expand to several paths: the first
 // alternative related to the root, or else the first it can place.
 func (c *checker) resolveWord(tok string) (string, bool) {
-	words, ok := c.alternatives(tok)
-	if !ok {
-		return "", false
-	}
+	words, _ := c.alternatives(tok) // refused: no words, so nothing is placed
 	first, have := "", false
 	for _, t := range words {
 		abs, ok := c.resolveAny(t)
@@ -818,13 +818,10 @@ const firmlinkData = "/System/Volumes/Data"
 func unfirmlink(abs string) string {
 	// The volume is case-insensitive, like the rest of the root's spelling.
 	n := len(firmlinkData)
-	if len(abs) < n || !strings.EqualFold(abs[:n], firmlinkData) {
-		return abs
-	}
-	if len(abs) == n {
-		return "/"
-	}
-	if abs[n] == '/' {
+	if len(abs) >= n && strings.EqualFold(abs[:n], firmlinkData) && (len(abs) == n || abs[n] == '/') {
+		if len(abs) == n {
+			return "/"
+		}
 		return abs[n:]
 	}
 	return abs
