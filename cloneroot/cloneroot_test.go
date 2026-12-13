@@ -79,6 +79,8 @@ func TestRefusals(t *testing.T) {
 		{"fd with a glob", "fd -g 'go-zpkg-*' ~/Documents/VCS/GIT/localhost"},
 		{"fd with --search-path", "fd --search-path " + root + " zpkg"},
 		{"fd with typed options before the pattern", "fd -t d -d 1 zpkg " + root},
+		{"fd with an exec tail after the operands", "fd zpkg " + root + " -x ls"},
+		{"fd with the operands after --", "fd -- zpkg " + root},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := check(t, c.cmd, home)
