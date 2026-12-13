@@ -33,6 +33,7 @@ func TestReview226Verdicts(t *testing.T) {
 		// finding 4: an overflow is refused, never allowed
 		{"brace word over 4096", "ls -d ~/Documents/VCS/GIT/{localhost," + long + "}/go-zpkg-*", "", true},
 		{"brace alternatives over 256", "ls -d ~/Documents/VCS/GIT/{" + many + "localhost}/go-zpkg-*", "", true},
+		{"work bound alone: 256 alternatives, then 700 open braces", "ls {" + strings.Repeat(",", 255) + "}" + strings.Repeat("{", 700), "", true},
 		{"nested braces over the work bound", "echo " + strings.Repeat("{,}", 40), "", true},
 		{"small braces", "ls -d ~/Documents/VCS/GIT/{x,localhost}/go-zpkg-*", "", true},
 		// finding 5, each shell side measured (bash and zsh print the quote)

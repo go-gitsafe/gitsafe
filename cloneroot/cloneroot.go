@@ -178,15 +178,6 @@ func (c *checker) namesShell(cmd string) bool {
 // testBracket are the words that open and close the `test` builtin.
 var testBracket = map[string]bool{"[": true, "[[": true, "]": true, "]]": true}
 
-func allBare(w word) bool {
-	for _, h := range w.how {
-		if h != bare {
-			return false
-		}
-	}
-	return true
-}
-
 // segment checks one simple command.
 func (c *checker) segment(ws []word) Finding {
 	vals := make([]string, len(ws))
@@ -215,7 +206,7 @@ func (c *checker) segment(ws []word) Finding {
 		}
 	}
 	for _, w := range checked {
-		if testBracket[w.v] && allBare(w) {
+		if testBracket[w.v] {
 			continue // `[ -d x ]`: the brackets of test, not a glob
 		}
 		if f := c.globbedWord(w); f.Found() {
