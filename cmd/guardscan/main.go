@@ -308,7 +308,7 @@ func rules(cwd, home, tmpdir string) map[string]func(string) refusal {
 			return kind(f, f.Found(), f.Gate+" chained with "+f.Write)
 		},
 		"cloneroot": func(c string) refusal {
-			f := cloneroot.Check(c, home)
+			f := cloneroot.CheckIn(c, home, cwd)
 			return kind(f, f.Found(), f.Rule)
 		},
 		"stalebase": func(c string) refusal {

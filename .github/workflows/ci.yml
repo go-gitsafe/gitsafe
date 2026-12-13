@@ -145,6 +145,8 @@ jobs:
           - { target: FuzzReadLedger, pkg: ./ghbudget }
           - { target: FuzzRoute, pkg: ./ghbudget }
           - { target: FuzzParse, pkg: ./clonestate }
+          # The clone-root rule tokenizes and brace-expands arbitrary command text (#226).
+          - { target: FuzzCheckIn, pkg: ./cloneroot }
           # (FuzzBody, which fuzzed a heredoc body against bash 3.2's scan, was
           # removed with that scan in #156.) zsh is installed by the step below,
           # so no shell goes unasked.

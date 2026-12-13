@@ -614,10 +614,24 @@ func (c *checker) joined(tok string) (string, bool) {
 func varRef(tok string) (name, after string, ok bool) {
 	s := tok[1:]
 	if strings.HasPrefix(s, "{") {
-		inner, rest, found := strings.Cut(s[1:], "}")
-		if !found {
+		// The matching brace: a default may hold another `${…}`.
+		end, depth := -1, 0
+	scan:
+		for i := 0; i < len(s); i++ {
+			switch s[i] {
+			case '{':
+				depth++
+			case '}':
+				if depth--; depth == 0 {
+					end = i
+					break scan
+				}
+			}
+		}
+		if end < 0 {
 			return "", "", false
 		}
+		inner, rest := s[1:end], s[end+1:]
 		n := nameLen(inner)
 		if n == 0 || (rest != "" && rest[0] != '/') {
 			return "", "", false

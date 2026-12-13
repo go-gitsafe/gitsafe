@@ -31,7 +31,30 @@ func (w word) pathLike() (string, bool) {
 	}
 	absolute := w.v != "" && strings.ContainsAny(w.v[:1], "/~$")
 	b := []byte(w.v)
+	// The braces of a `${NAME…}` are the parameter's own, not a brace
+	// expansion's: bash does not brace-expand inside one, quoted or not, and
+	// folding them to `_` made `"${HOME}"` read as the unknown variable
+	// `$_HOME_` (TestQuotedParameterBracesAreRead). param is the depth of the
+	// `${` open at b[i]; a comma inside one is never a brace separator.
+	param := 0
 	for i := range b {
+		switch b[i] {
+		case '{':
+			if param > 0 || (i > 0 && b[i-1] == '$' && w.how[i-1] != escaped) {
+				param++
+				continue
+			}
+		case '}':
+			if param > 0 {
+				param--
+				continue
+			}
+		case ',':
+			if param > 0 {
+				b[i] = '_'
+				continue
+			}
+		}
 		switch b[i] {
 		case '*', '?', '[':
 			// A quoted `[` is a character class of a regex handed to grep, never
@@ -218,6 +241,30 @@ const (
 	subshellClose = "\x00)"
 )
 
+// arithEnd scans from the `((` at cmd[i] to the parenthesis that balances it
+// and returns its index (len(cmd) when unterminated). A `((` is arithmetic only
+// when that parenthesis is the second of an adjacent `))`: in
+// `((cd /var); ls go-*)` it is not, bash reads two nested subshells and runs
+// `ls` (measured, bash 3.2.57: it lists the clones and returns 0). An
+// unterminated `((` is a syntax error in bash (rc 2), so it may swallow the line.
+func arithEnd(cmd string, i int) (end int, closed bool) {
+	depth := 0
+	for j := i; j < len(cmd); j++ {
+		if cmd[j] == '(' {
+			depth++
+		} else if cmd[j] == ')' {
+			depth--
+			if depth == 0 {
+				return j, cmd[j-1] == ')' && j-1 > i+1
+			}
+		}
+	}
+	return len(cmd), true
+}
+
+// isArith reports whether the `((` at cmd[i] opens an arithmetic command.
+func isArith(cmd string, i int) bool { _, ok := arithEnd(cmd, i); return ok }
+
 // tokenize reads cmd the way the shell splits it: into simple commands, each a
 // list of words with quote removal done and a backslash-newline joined away.
 // A `;` `&` `|` newline, a parenthesis or a backtick ends a command; so does
@@ -364,22 +411,10 @@ func tokenize(cmd string) [][]word {
 				i++
 			}
 			flushSeg()
-		case c == '(' && i+1 < len(cmd) && cmd[i+1] == '(' && !inWord && len(cur) == 0 && len(frames) == 0:
+		case c == '(' && i+1 < len(cmd) && cmd[i+1] == '(' && !inWord && len(cur) == 0 && len(frames) == 0 && isArith(cmd, i):
 			// `((` opening a command is arithmetic, where `*` multiplies: nothing
 			// of it is a word, to the matching `))` (TestReview226Verdicts).
-			depth := 0
-			j := i
-			for ; j < len(cmd); j++ {
-				if cmd[j] == '(' {
-					depth++
-				} else if cmd[j] == ')' {
-					depth--
-					if depth == 0 {
-						break
-					}
-				}
-			}
-			i = j
+			i, _ = arithEnd(cmd, i)
 		case c == '(':
 			flushSeg()
 			if n := len(frames); n > 0 {

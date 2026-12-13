@@ -1,0 +1,4 @@
+go test fuzz v1
+string("((cd /var); ls go-*)")
+string("/Users/someone/Documents/VCS/GIT/localhost")
+string("/Users/someone")

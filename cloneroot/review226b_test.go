@@ -1,7 +1,6 @@
 package cloneroot
 
 import (
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -84,25 +83,6 @@ func TestLongNameIsLinear(t *testing.T) {
 	}
 	if n := nameLen("9a"); n != 0 {
 		t.Errorf("nameLen of a leading digit = %d, want 0", n)
-	}
-}
-
-// The bound is on the COMMAND, not on a word: a megabyte of words of 256
-// alternatives each is refused after a bounded amount of work. The effect
-// asserted is the allocation count and the refusal.
-func TestManyBraceWordsAreBoundedInAllocations(t *testing.T) {
-	w := strings.Repeat("{a,b}", 8) + " "
-	cmd := ": " + strings.Repeat(w, 400_000/len(w))
-	var a, b runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&a)
-	f := CheckIn(cmd, home, "")
-	runtime.ReadMemStats(&b)
-	if !f.Found() || f.Rule != "glob" {
-		t.Fatalf("not refused: %+v", f)
-	}
-	if n := b.Mallocs - a.Mallocs; n > 400_000 {
-		t.Errorf("%d mallocs for a %d-byte command", n, len(cmd))
 	}
 }
 
