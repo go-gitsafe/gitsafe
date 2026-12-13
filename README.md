@@ -2358,8 +2358,12 @@ the root, and fd's `--base-directory` / `--search-path` / `-d1`.
 
 What it does NOT hold: the wider listing (`ls <root>`, `find <root> -type d`, `tree`,
 `du`, `rg --files`) is allowed, as is anything read from a variable set on an earlier
-line, a script file, a function or the output of another program, an `eval`/`bash -c`
-nested more than four deep, and any spelling not listed here. The property still
+line (so is an `OLDPWD` for `cd -`), a script file, a function or the output of another
+program, and any spelling not listed here. A bound that is hit refuses and never allows:
+an `eval`/`bash -c` nested more than four deep, more than 64 remembered paths on one line, a
+brace sequence over 256 words, a `${…}` nested more than 32 deep. `${NAME:-<root>}/go-*` is read as
+`<root>/go-*` (also `-`, `:=`, `=`, `:+`, `+`; `${NAME:?…}` exits and is allowed); a here-string is read
+only when the line names a shell. The property still
 unheld is a bound on the OUTPUT of a root listing, measured where the output lands.
 Measured 2026-12-13, twice in two hours:
 `ls -d <root>/go-zpkg-*` put ~20 000 truncated characters in a session's context, then

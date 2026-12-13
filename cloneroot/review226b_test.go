@@ -163,7 +163,7 @@ func TestQueryString(t *testing.T) {
 		{"a*?x=1", false},
 		{"a[?x=1", false},
 	} {
-		if got := c.queryString(word{v: w.v}); got != w.want {
+		if got := c.queryString(w.v); got != w.want {
 			t.Errorf("queryString(%q) = %v, want %v", w.v, got, w.want)
 		}
 	}

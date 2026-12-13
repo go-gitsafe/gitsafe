@@ -1,7 +1,6 @@
 package cloneroot
 
 import (
-	"strconv"
 	"strings"
 )
 
@@ -21,14 +20,13 @@ type word struct {
 
 // pathLike returns the word as a path to test for a glob, with every
 // metacharacter that is data replaced by an underscore; false for a word that
-// is not a path at all. Prose (a word with a space in it: a commit message, a
-// --gate text, a pattern handed to grep) is never a path. A QUOTED
+// is not a path at all. Prose (an ALTERNATIVE with a space in it: a commit
+// message, a --gate text, a pattern handed to grep) is never a path, but that
+// is judged by the caller AFTER the brace expansion, per alternative
+// (proseAlt): a space in one alternative must not hide another. A QUOTED
 // metacharacter counts only in a word that reads as an absolute path
 // (`ls -d "<root>/go-*"`); an ESCAPED one never does (`<root>/go-\*`).
 func (w word) pathLike() (string, bool) {
-	if strings.ContainsAny(w.v, " \t\n") {
-		return "", false
-	}
 	absolute := w.v != "" && strings.ContainsAny(w.v[:1], "/~$")
 	b := []byte(w.v)
 	// The braces of a `${NAME…}` are the parameter's own, not a brace
@@ -175,62 +173,6 @@ scan:
 	return out, true
 }
 
-// sequence reads the body of a sequence expression `x..y[..incr]` (two
-// integers or two single letters, Bash manual, Brace Expansion): isSeq is
-// false for any other body, and els is nil for a sequence of more than
-// maxWords elements. Zero padding is not reproduced: a name made of digits
-// cannot hold a glob character either way (TestExpandBraces, sequence rows).
-func sequence(body string) (els []string, isSeq bool) {
-	parts := strings.Split(body, "..")
-	if len(parts) < 2 || len(parts) > 3 {
-		return nil, false
-	}
-	step := 1
-	if len(parts) == 3 {
-		n, err := strconv.Atoi(parts[2])
-		if err != nil {
-			return nil, false
-		}
-		if n < 0 {
-			n = -n
-		}
-		if n != 0 {
-			step = n
-		}
-	}
-	a, errA := strconv.Atoi(parts[0])
-	z, errZ := strconv.Atoi(parts[1])
-	letters := false
-	if errA != nil || errZ != nil {
-		if len(parts[0]) != 1 || len(parts[1]) != 1 || !isLetter(parts[0][0]) || !isLetter(parts[1][0]) {
-			return nil, false
-		}
-		a, z, letters = int(parts[0][0]), int(parts[1][0]), true
-	}
-	n := a - z
-	if n < 0 {
-		n = -n
-	}
-	if n/step >= maxWords {
-		return nil, true
-	}
-	dir := 1
-	if z < a {
-		dir = -1
-	}
-	for v := a; ; v += dir * step {
-		if letters {
-			els = append(els, string(rune(v)))
-		} else {
-			els = append(els, strconv.Itoa(v))
-		}
-		if (dir > 0 && v+step > z) || (dir < 0 && v-step < z) {
-			break
-		}
-	}
-	return els, true
-}
-
 func isLetter(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
 
 // subshellOpen and subshellClose are one-word segments tokenize emits for a
@@ -239,6 +181,12 @@ func isLetter(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 const (
 	subshellOpen  = "\x00("
 	subshellClose = "\x00)"
+	// cmdsubClose follows the end of a command substitution written inside
+	// double quotes, and every backtick: the next word is an argument of the
+	// command around it, not a command of its own (`ls $(pwd) <root>/go-*`).
+	cmdsubClose = "\x00]"
+	// hereStringMark starts the one-word segment of a `<<<` target.
+	hereStringMark = "\x00<"
 )
 
 // arithEnd scans from the `((` at cmd[i] to the parenthesis that balances it
@@ -247,23 +195,51 @@ const (
 // `((cd /var); ls go-*)` it is not, bash reads two nested subshells and runs
 // `ls` (measured, bash 3.2.57: it lists the clones and returns 0). An
 // unterminated `((` is a syntax error in bash (rc 2), so it may swallow the line.
+//
+// Every parenthesis is matched ONCE, by a stack (parenMatch), and arithEnd
+// reads the answer: a scan from each `((` to the end of the text is quadratic
+// in the text (6.1 s of user CPU at 400 kB, TestArithScanIsLinear), and the
+// guard that burns that is the guard that is switched off.
 func arithEnd(cmd string, i int) (end int, closed bool) {
-	depth := 0
-	for j := i; j < len(cmd); j++ {
-		if cmd[j] == '(' {
-			depth++
-		} else if cmd[j] == ')' {
-			depth--
-			if depth == 0 {
-				return j, cmd[j-1] == ')' && j-1 > i+1
+	return arithEndAt(cmd, parenMatch(cmd), i)
+}
+
+// parenMatch[i] is the index of the `)` that closes the `(` at cmd[i], or -1
+// (not a `(`, or never closed). One pass, quotes ignored, a `)` with nothing
+// open is skipped: the same pairing the scan from a `(` gives.
+func parenMatch(cmd string) []int32 {
+	match := make([]int32, len(cmd))
+	var open []int32
+	for j := 0; j < len(cmd); j++ {
+		match[j] = -1
+		switch cmd[j] {
+		case '(':
+			open = append(open, int32(j))
+		case ')':
+			if n := len(open); n > 0 {
+				match[open[n-1]] = int32(j)
+				open = open[:n-1]
 			}
 		}
 	}
-	return len(cmd), true
+	return match
+}
+
+func arithEndAt(cmd string, match []int32, i int) (end int, closed bool) {
+	j := int(match[i])
+	if j < 0 {
+		return len(cmd), true
+	}
+	return j, cmd[j-1] == ')' && j-1 > i+1
 }
 
 // isArith reports whether the `((` at cmd[i] opens an arithmetic command.
 func isArith(cmd string, i int) bool { _, ok := arithEnd(cmd, i); return ok }
+
+func isArithAt(cmd string, match []int32, i int) bool {
+	_, ok := arithEndAt(cmd, match, i)
+	return ok
+}
 
 // tokenize reads cmd the way the shell splits it: into simple commands, each a
 // list of words with quote removal done and a backslash-newline joined away.
@@ -277,11 +253,17 @@ func tokenize(cmd string) [][]word {
 	var how []uint8
 	inWord := false
 	skipTarget := false // the next word is a redirection's target
+	hereStr := false    // ... of a `<<<`: a string a shell may read as a command line
+	match := parenMatch(cmd)
 
 	flushWord := func() {
 		if inWord {
 			if skipTarget {
 				skipTarget = false
+				if hereStr {
+					segs = append(segs, []word{{v: hereStringMark + string(b)}})
+					hereStr = false
+				}
 			} else {
 				cur = append(cur, word{string(b), how})
 			}
@@ -290,7 +272,7 @@ func tokenize(cmd string) [][]word {
 	}
 	flushSeg := func() {
 		flushWord()
-		skipTarget = false
+		skipTarget, hereStr = false, false
 		if len(cur) > 0 {
 			segs = append(segs, cur)
 			cur = nil
@@ -349,33 +331,34 @@ func tokenize(cmd string) [][]word {
 					add(cmd[i], escaped)
 				}
 			}
-		case c == '$' && strings.HasPrefix(cmd[i:], "$(("):
+		case c == '$' && strings.HasPrefix(cmd[i:], "$((") && isArithAt(cmd, match, i+1):
 			// Arithmetic: `*` there multiplies. One opaque word, to the matching
-			// `))` (or the end of the text).
-			depth := 0
-			j := i + 1
-			for ; j < len(cmd); j++ {
-				if cmd[j] == '(' {
-					depth++
-				} else if cmd[j] == ')' {
-					depth--
-					if depth == 0 {
-						break
-					}
-				}
-			}
+			// `))` (or the end of the text). `$((cd x); ls)` is not arithmetic: no
+			// `))` closes it, so it is a command substitution of a subshell and
+			// falls to the `$` and `(` arms (bash 3.2.57 and zsh 5.9 run the `ls`).
+			j, _ := arithEndAt(cmd, match, i+1)
 			add('_', quoted)
 			i = j
 		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '\'':
-			// ANSI-C quoting: a backslash escapes the closing quote inside it.
+			// ANSI-C quoting: a backslash escapes the closing quote inside it. A
+			// backslash sequence (`\x6c`, `\154`, `l`) names a byte this
+			// cannot decode, so the text holding one is UNKNOWN: one bare `*`
+			// stands for it, and a segment that may be anything matches anything.
 			i += 2
 			inWord = true
+			opaque := false
+			start := len(b)
 			for i < len(cmd) && cmd[i] != '\'' {
 				if cmd[i] == '\\' && i+1 < len(cmd) {
+					opaque = true
 					i++
 				}
 				add(cmd[i], quoted)
 				i++
+			}
+			if opaque {
+				b, how = b[:start], how[:start]
+				add('*', bare)
 			}
 		case c == '<' || c == '>':
 			// A redirection is not part of the word before it, and its target is
@@ -387,10 +370,11 @@ func tokenize(cmd string) [][]word {
 			if c == '<' && i+1 < len(cmd) && cmd[i+1] == '(' {
 				break
 			}
+			here := strings.HasPrefix(cmd[i:], "<<<")
 			for i+1 < len(cmd) && strings.IndexByte("<>&|", cmd[i+1]) >= 0 {
 				i++
 			}
-			skipTarget = true
+			skipTarget, hereStr = true, here
 		case c == '\'':
 			j := strings.IndexByte(cmd[i+1:], '\'')
 			if j < 0 {
@@ -411,10 +395,10 @@ func tokenize(cmd string) [][]word {
 				i++
 			}
 			flushSeg()
-		case c == '(' && i+1 < len(cmd) && cmd[i+1] == '(' && !inWord && len(cur) == 0 && len(frames) == 0 && isArith(cmd, i):
+		case c == '(' && i+1 < len(cmd) && cmd[i+1] == '(' && !inWord && len(cur) == 0 && len(frames) == 0 && isArithAt(cmd, match, i):
 			// `((` opening a command is arithmetic, where `*` multiplies: nothing
 			// of it is a word, to the matching `))` (TestReview226Verdicts).
-			i, _ = arithEnd(cmd, i)
+			i, _ = arithEndAt(cmd, match, i)
 		case c == '(':
 			flushSeg()
 			if n := len(frames); n > 0 {
@@ -432,6 +416,7 @@ func tokenize(cmd string) [][]word {
 				} else if !frames[n-1].backtick {
 					frames = frames[:n-1]
 					inDouble = true
+					segs = append(segs, []word{{v: cmdsubClose}})
 				}
 			}
 		case c == '`':
@@ -440,6 +425,7 @@ func tokenize(cmd string) [][]word {
 				frames = frames[:n-1]
 				inDouble = true
 			}
+			segs = append(segs, []word{{v: cmdsubClose}})
 		case c == ';' || c == '&' || c == '|' || c == '\n':
 			flushSeg()
 		default:

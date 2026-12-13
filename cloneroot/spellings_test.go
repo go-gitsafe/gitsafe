@@ -48,8 +48,8 @@ func TestNestedReadingIsBounded(t *testing.T) {
 		t.Error("a string at depth 0 must be read")
 	}
 	c.depth = maxDepth
-	if c.nested(ls).Found() {
-		t.Error("a string past the bound is documented as unread")
+	if f := c.nested(ls); !f.Found() || f.Rule != "bound" {
+		t.Errorf("a string past the bound must be REFUSED as a bound, got %+v", f)
 	}
 }
 
@@ -99,15 +99,15 @@ func TestTokenize(t *testing.T) {
 		{`a>b c`, "a c"},
 		{`a 2>&1 c`, "a c"},
 		{`a<(b) c`, "a|(|b|)|c"},
-		{`a $'\'' b`, `a ' b`},
-		{`"$(y z) w"`, "|y z| w"},
-		{"\"`y z` w\"", "|y z| w"},
+		{`a $'\'' b`, `a * b`}, // an escape inside $'…' is unknown: a wildcard
+		{`"$(y z) w"`, "|y z|]| w"},
+		{"\"`y z` w\"", "|y z|]| w"},
 		{`a \$ "\$" "\q"`, `a $ $ \q`},
 		{`a # b c`, "a"},
 		{"a #b\nc", "a|c"},
 		{`''`, ""},
 		{`(a (b))`, "(|a|(|b|)|)"},
-		{`"a $(b (c)) d"`, "a |b|c| d"},
+		{`"a $(b (c)) d"`, "a |b|c|]| d"},
 		{"a 'b", "a b"},
 		{"\"a\\\nb\"", "ab"},
 	} {
@@ -115,7 +115,7 @@ func TestTokenize(t *testing.T) {
 		for _, ws := range tokenize(c.in) {
 			var vs []string
 			for _, w := range ws {
-				vs = append(vs, strings.NewReplacer(subshellOpen, "(", subshellClose, ")").Replace(w.v))
+				vs = append(vs, strings.NewReplacer(subshellOpen, "(", subshellClose, ")", cmdsubClose, "]").Replace(w.v))
 			}
 			segs = append(segs, strings.Join(vs, " "))
 		}

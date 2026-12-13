@@ -1,0 +1,68 @@
+package cloneroot
+
+import (
+	"strconv"
+	"strings"
+)
+
+// sequence reads the body of a sequence expression `x..y[..incr]` (two
+// integers or two single letters, Bash manual, Brace Expansion): isSeq is
+// false for any other body, and els is nil for a sequence of more than
+// maxWords elements. Zero padding is not reproduced: a name made of digits
+// cannot hold a glob character either way (TestExpandBraces, sequence rows).
+//
+// The size of the sequence is computed in uint64: the difference of two int64
+// (`{-9223372036854775808..9223372036854775807}`) does not fit an int64, and
+// an overflowed count that reads small made the loop below run for 2^64 steps
+// (TestSequenceCountCannotOverflow). The loop runs on a counter bounded by
+// maxWords, never on the value of the expansion.
+func sequence(body string) (els []string, isSeq bool) {
+	parts := strings.Split(body, "..")
+	if len(parts) < 2 || len(parts) > 3 {
+		return nil, false
+	}
+	step := uint64(1)
+	if len(parts) == 3 {
+		n, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			return nil, false
+		}
+		if n != 0 {
+			step = absU(n)
+		}
+	}
+	a, errA := strconv.ParseInt(parts[0], 10, 64)
+	z, errZ := strconv.ParseInt(parts[1], 10, 64)
+	letters := false
+	if errA != nil || errZ != nil {
+		if len(parts[0]) != 1 || len(parts[1]) != 1 || !isLetter(parts[0][0]) || !isLetter(parts[1][0]) {
+			return nil, false
+		}
+		a, z, letters = int64(parts[0][0]), int64(parts[1][0]), true
+	}
+	dir, span := int64(1), uint64(z)-uint64(a) // exact modulo 2^64: z >= a
+	if z < a {
+		dir, span = -1, uint64(a)-uint64(z)
+	}
+	count := span / step // steps after the first element
+	if count >= maxWords {
+		return nil, true
+	}
+	for k := uint64(0); k <= count; k++ {
+		v := a + dir*int64(k*step) // k*step <= span, so v stays between a and z
+		if letters {
+			els = append(els, string(rune(v)))
+		} else {
+			els = append(els, strconv.FormatInt(v, 10))
+		}
+	}
+	return els, true
+}
+
+// absU is |n| as a uint64, MinInt64 included.
+func absU(n int64) uint64 {
+	if n < 0 {
+		return -uint64(n)
+	}
+	return uint64(n)
+}

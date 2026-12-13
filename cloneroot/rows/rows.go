@@ -115,6 +115,24 @@ var Refused = []Row{
 	{"B2 find with an exact name", "find " + Root + " -name README.md", ""},
 	// F7: a heredoc that feeds a shell.
 	{"F7 bash heredoc", "bash <<'EOF'\nls -d " + Root + "/go-zpkg-*\nEOF", ""},
+	// Round 5 (items 4-7).
+	{"R5 ${NOPE:-root}", "ls -d ${NOPE:-" + Root + "}/go-*", ""},
+	{"R5 double-quoted ${NOPE:-root}", `ls -d "${NOPE:-` + Root + `}"/go-*`, ""},
+	{"R5 ${NOPE-root}", "ls -d ${NOPE-" + Root + "}/go-*", ""},
+	{"R5 ${NOPE:=root}", "ls -d ${NOPE:=" + Root + "}/go-*", ""},
+	{"R5 ${NOPE:+root}", "NOPE=1; ls -d ${NOPE:+" + Root + "}/go-*", ""},
+	{"R5 ${NOPE:-$HOME/...}", "ls -d ${NOPE:-$HOME/Documents/VCS/GIT/localhost}/go-*", ""},
+	{"R5 cd ${X:-root} then bare glob", "cd ${X:-" + Root + "} && ls -d go-*", ""},
+	{"R5 $(( not arithmetic is a subshell", "ls $((:); ls -d " + Root + "/go-*)", ""},
+	{"R5 lone word after a substitution", "ls $(pwd) " + Root + "/go-*", ""},
+	{"R5 [[ not at command position", "ls [[ " + Root + "/go-*", ""},
+	{"R5 negated class segment", "ls -d ~/Documents/VCS/GIT/[!x]ocalhost/go-*", ""},
+	{"R5 $'\\x' segment", `ls -d ~/Documents/VCS/GIT/$'\x6cocalhost'/go-*`, ""},
+	{"R5 brace alternative holding a space", "ls -d {'a b'," + Root + "/go-?}", ""},
+	{"R5 bash -c --", "bash -c -- 'ls -d " + Root + "/go-*'", ""},
+	{"R5 here-string to bash", "bash <<< 'ls -d " + Root + "/go-*'", ""},
+	{"R5 cd - back to the root", "cd " + Root + " && cd " + Clone + " && cd - && ls -d go-*", ""},
+	{"R5 query-looking brace alternative", "ls -d {http://x?a=1," + Root + "/go-?}", ""},
 }
 
 // Allowed lists text about the pattern, a quoted pattern handed to another
@@ -169,4 +187,7 @@ var Allowed = []Row{
 	{"${HOME} followed by a dot is not a path under it", "ls -d ${HOME}.x/../Documents/VCS/GIT/localhost/go-zpkg-*", ""},
 	{"unterminated quote", "echo 'unterminated " + Root + "/go-*", ""},
 	{"unterminated double quote with a substitution", `echo "$(ls`, ""},
+	// Round 5: an exit on unset is not a substitution; a here-string to a non-shell is text.
+	{"R5 ${NOPE:?} exits and substitutes nothing", "ls -d ${NOPE:?unset}/go-*", ""},
+	{"R5 here-string to cat is text", "cat <<< 'ls go-*'", ""},
 }
