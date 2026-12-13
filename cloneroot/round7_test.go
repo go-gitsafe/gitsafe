@@ -45,6 +45,7 @@ func TestAnUnrelatedAlternativeDoesNotHideTheRelatedOne(t *testing.T) {
 	git := home + "/Documents/VCS/GIT"
 	refused(t, "cd {/nowhere,"+root+"} && ls -d go-*", true)          // at or below the root
 	refused(t, "cd {/nowhere,"+git+"} && ls -d localhost/go-*", true) // above the root
+	refused(t, "cd {/nowhere,"+root+"/go-a} && ls -d ../go-*", true)  // inside a clone
 	refused(t, "cd {/nowhere,/elsewhere} && ls -d go-*", false)       // control
 	refused(t, "cd {/nowhere,"+git+"} && ls -d nope/go-*", false)     // control
 }
