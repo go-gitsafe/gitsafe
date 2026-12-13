@@ -191,6 +191,9 @@ var corpus = []struct {
 	// truncated characters, then 170 paths for one wanted clone). A clone is NAMED.
 	{"a glob in the first segment below the clone root", "ls -d ~/Documents/VCS/GIT/localhost/go-zpkg-*", "refuse"},
 	{"find by pattern at the clone root", "find ~/Documents/VCS/GIT/localhost -maxdepth 1 -type d -name 'go-zpkg-recipes*'", "refuse"},
+	{"cd to the clone root then a bare glob", "cd ~/Documents/VCS/GIT/localhost && ls go-zpkg-*", "refuse"},
+	{"pushd to the clone root then a bare glob", "pushd ~/Documents/VCS/GIT/localhost && ls go-*", "refuse"},
+	{"cd into one clone then a glob", "cd ~/Documents/VCS/GIT/localhost/go-gitsafe-gitsafe && ls *.go", "allow"},
 	{"a glob inside one clone", "ls ~/Documents/VCS/GIT/localhost/go-zpkg-recipes-readme/projects/*", "allow"},
 	{"find by pattern inside one clone", "find ~/Documents/VCS/GIT/localhost/go-gitsafe-gitsafe -name '*.hcl'", "allow"},
 	{"an ordinary assignment before a build", "GOFLAGS=-count=1 go build ./...", "allow"},

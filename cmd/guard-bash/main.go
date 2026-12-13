@@ -313,7 +313,9 @@ func run(stdin io.Reader, stdout io.Writer) int {
 	// on 2026-12-13, two hours apart: `ls -d <root>/go-zpkg-*` put about 20 000
 	// truncated characters in a session's context, and `find <root> -maxdepth 1
 	// -name 'go-zpkg-recipes*'` printed 170 paths for one wanted clone. The path
-	// of a clone is NAMED (<org>-<repo>[-topic]), not searched. See [cloneroot].
+	// of a clone is NAMED (<org>-<repo>[-topic]), not searched. See [cloneroot],
+	// which carries the cwd of a `cd`/`pushd` across the segments, so typing `cd
+	// <root> &&` first does not switch the rule off.
 	//
 	// ⛔ NO ESCAPE: the two ways out in the advice are cheaper than the search.
 	if f := cloneroot.Check(p.ToolInput.Command, os.Getenv("HOME")); f.Found() {

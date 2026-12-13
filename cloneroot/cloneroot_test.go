@@ -31,7 +31,23 @@ func TestRefusals(t *testing.T) {
 		{"find with -path", "find " + root + " -path '*zpkg*'"},
 		{"find with -regex", "find " + root + " -regex '.*zpkg.*'"},
 		{"find at an ancestor", "find ~/Documents/VCS -name 'go-zpkg*'"},
-		{"find at the home directory", "find ~ -maxdepth 4 -name 'go-zpkg*'"},
+		{"find at the home directory", "find ~ -name 'go-zpkg*'"},
+		{"find at home, deep enough to list the root", "find ~ -maxdepth 5 -name 'go-zpkg*'"},
+		{"fd at home, deep enough to list the root", "fd --max-depth 5 zpkg ~"},
+		{"find from slash", "find / -name 'go-zpkg*'"},
+		{"cd to the root then a bare glob", "cd " + root + " && ls go-*"},
+		{"cd to the root with ~", "cd ~/Documents/VCS/GIT/localhost && ls -d go-zpkg-*"},
+		{"cd to the root then a glob after a semicolon", "cd " + root + "; ls go-*"},
+		{"pushd to the root then a bare glob", "pushd " + root + " && ls go-*"},
+		{"pushd to the root, then a star", "pushd " + root + " >/dev/null && ls *"},
+		{"cd with -- to the root", "cd -- " + root + " && ls go-*"},
+		{"cd to an ancestor then a path through the root", "cd ~/Documents/VCS/GIT && ls localhost/go-*"},
+		{"cd to home then a path through the root", "cd && ls Documents/VCS/GIT/localhost/go-*"},
+		{"a subshell", "(cd " + root + " && ls go-*)"},
+		{"cd behind an assignment", "X=1 cd " + root + " && ls go-*"},
+		{"cd then find with no directory", "cd " + root + " && find . -name 'go-*'"},
+		{"cd then find with no operand at all", "cd " + root + " && find -name 'go-*'"},
+		{"cd to the root then a relative find", "cd ~/Documents/VCS/GIT && find localhost -iname 'go-*'"},
 		{"find with -L before the directory", "find -L " + root + " -name 'go-*'"},
 		{"find behind an assignment", "LC_ALL=C find " + root + " -name 'go-*'"},
 		{"find behind sudo", "sudo find " + root + " -name 'go-*'"},
@@ -74,6 +90,30 @@ func TestAllowed(t *testing.T) {
 		{"a glob under a directory that is not the root", "ls ~/Documents/VCS/GIT/other/go-*"},
 		{"a glob under home", "ls ~/Documents/*"},
 		{"a glob in the working directory", "ls go-*"},
+		{"find at home, stopping above the root", "find ~ -maxdepth 3 -name 'Doc*'"},
+		{"find at home, stopping at the root", "find ~ -maxdepth 4 -name 'local*'"},
+		{"find at slash, stopping above the root", "find / -maxdepth 2 -name 'Us*'"},
+		{"find in the root, depth 0", "find " + root + " -maxdepth 0 -name 'local*'"},
+		{"fd at home, stopping above the root", "fd -d 2 Doc ~"},
+		{"cd into one clone then a glob", "cd " + root + "/go-gitsafe-gitsafe && ls *.go"},
+		{"cd into one clone with ~ then a find", "cd ~/Documents/VCS/GIT/localhost/go-x && find . -name '*.hcl'"},
+		{"pushd into one clone then a glob", "pushd " + root + "/go-x && ls *"},
+		{"cd elsewhere then a glob", "cd /var/log && ls go-*"},
+		{"cd to the root then an exact name", "cd " + root + " && ls go-gitsafe-gitsafe"},
+		{"cd to the root then a glob inside a clone", "cd " + root + " && ls go-x/*"},
+		{"cd to the root then a quoted pattern", "cd " + root + " && git -C go-x grep -n 'f*' -- '*.go'"},
+		{"cd to the root then an option", "cd " + root + " && ls -d --color=never go-x"},
+		{"cd to the root then a find in one clone", "cd " + root + " && find go-x -name '*.go'"},
+		{"cd to the root then a find with a depth stopping at it", "cd " + root + " && find . -maxdepth 0 -name 'x*'"},
+		{"cd to the root and back out into a clone", "cd " + root + " && cd go-x && ls *"},
+		{"cd - forgets the directory", "cd " + root + " && cd - && ls go-*"},
+		{"popd forgets the directory", "pushd " + root + " && popd && ls go-*"},
+		{"cd to a variable forgets the directory", "cd " + root + " && cd $X && ls go-*"},
+		{"a relative cd from an unknown directory", "cd localhost && ls go-*"},
+		{"the directory of an earlier line is not known", "ls go-*\ncd " + root},
+		{"cd with no glob after it", "cd " + root},
+		{"cd to an unrelated directory under home", "cd ~/Documents/VCS/GIT/other && ls go-*"},
+		{"cd to the root only inside a quoted heredoc", "cat <<'EOF'\ncd " + root + "\nEOF\nls go-*"},
 		{"fd in a single clone", "fd '\\.go$' " + root + "/go-gitsafe-gitsafe"},
 		{"fd elsewhere", "fd zpkg /var/log"},
 		{"fd with a pattern and no directory", "fd zpkg"},
@@ -95,6 +135,19 @@ func TestNoHomeAllows(t *testing.T) {
 	for _, h := range []string{"", "/"} {
 		if f := Check("ls -d ~/Documents/VCS/GIT/localhost/go-*", h); f.Found() {
 			t.Errorf("home %q: refused %+v", h, f)
+		}
+	}
+}
+
+// A refusal of a search from above the root says WHY and what to run instead.
+func TestSearchRefusalNamesTheNextCommand(t *testing.T) {
+	f := Check("find ~ -name 'x*'", home)
+	if !f.Found() {
+		t.Fatal("not refused")
+	}
+	for _, want := range []string{"descends into every clone", "ONE clone", "-maxdepth", "--max-depth"} {
+		if !strings.Contains(f.Why, want) {
+			t.Errorf("Why does not mention %q: %s", want, f.Why)
 		}
 	}
 }

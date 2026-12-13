@@ -2338,8 +2338,12 @@ a clone in it. Two shapes, and only these:
 
 The root is written `~/...`, `$HOME/...`, `${HOME}/...` or absolute. Still allowed: a
 glob inside one clone, `go test ./...`, an exact path, `find <one clone> -name '*.hcl'`,
-a glob under any other directory. The rule reads the command's text and does not track
-`cd`, so `cd <root> && ls go-*` is not seen. Measured 2026-12-13, twice in two hours:
+a glob under any other directory, and a `find`/`fd` depth limit that stops at the root
+(`find ~ -maxdepth 3 -name 'Doc*'`). The working directory is carried across the
+segments of one command line: after a `cd` or `pushd` to the root or above it, a bare
+unquoted word (`cd <root> && ls go-*`) and a `find`/`fd` with no directory operand read
+as the root. Any other `cd`, `popd`, `cd -` or a variable forgets it, and the directory
+of an earlier command line is unknown: every doubt allows. Measured 2026-12-13, twice in two hours:
 `ls -d <root>/go-zpkg-*` put ~20 000 truncated characters in a session's context, then
 `find <root> -maxdepth 1 -name 'go-zpkg-recipes*'` printed ~170 paths for one wanted
 clone. A truncated listing is a wrong answer (the name may be in the cut part) and shows

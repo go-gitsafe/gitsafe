@@ -32,14 +32,21 @@
 //
 // # Limits
 //
-// The root is read from $HOME, so a relative path from a cwd that is the root
-// (`cd <root> && ls go-*`) is not seen: the rule reads the command's own text
-// and does not track `cd`. Every doubt allows. There is NO escape: the two ways
-// out in [Advice] are cheaper than the search.
+// The root is read from $HOME. The working directory is carried across the
+// segments of ONE command line: a cd or pushd to the root, or to a directory
+// above it, makes a later bare unquoted word (`cd <root> && ls go-*`) and a
+// find or fd with no directory operand read as the root. A gate that read only
+// the first word of each segment would be switched off by typing `cd`. Anything
+// else forgets the directory (a cd elsewhere, popd, `cd -`, a variable), and
+// the cwd of an earlier command line is unknown: every doubt allows. A find or
+// fd depth limit that stops at the root (find -maxdepth N, fd --max-depth N,
+// N no deeper than the root) never lists it and is allowed. There is NO
+// escape: the two ways out in [Advice] are cheaper than the search.
 package cloneroot
 
 import (
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/go-gitsafe/gitsafe/shellcmd"
@@ -66,14 +73,100 @@ func Check(cmd, home string) Finding {
 		return Finding{}
 	}
 	root := path.Join(home, rootRel)
+	cwd := ""
 	for _, part := range segments(shellcmd.StripQuotedHeredocs(cmd)) {
-		fields := strings.Fields(part)
+		fields := openingGone(strings.Fields(part))
 		for _, tok := range fields {
 			if f := globbedFirstSegment(tok, home, root); f.Found() {
 				return f
 			}
 		}
-		if f := searchedRoot(fields, home, root); f.Found() {
+		if cwd != "" {
+			if f := relativeGlob(fields, cwd, home, root); f.Found() {
+				return f
+			}
+		}
+		if f := searchedRoot(fields, home, root, cwd); f.Found() {
+			return f
+		}
+		cwd = nextCwd(fields, cwd, home, root)
+	}
+	return Finding{}
+}
+
+// openingGone drops a leading ( or { so that `(cd <root> && ls go-*)` reads
+// like the unwrapped command.
+func openingGone(fields []string) []string {
+	if len(fields) > 0 {
+		fields[0] = strings.TrimLeft(fields[0], "({")
+		if fields[0] == "" {
+			return fields[1:]
+		}
+	}
+	return fields
+}
+
+// nextCwd is the working directory after this segment: cwd carried across the
+// segments of one command line. It is known ("" when not) only when a cd or
+// pushd went to the root or to a directory above it, the places from which a
+// bare word can name a clone-root entry. Every other cd, and popd, forget it:
+// a doubt allows.
+func nextCwd(fields []string, cwd, home, root string) string {
+	i := 0
+	for i < len(fields) && strings.Contains(fields[i], "=") && !strings.HasPrefix(fields[i], "-") {
+		i++
+	}
+	if i >= len(fields) {
+		return cwd
+	}
+	switch fields[i] {
+	case "cd", "pushd":
+	case "popd":
+		return ""
+	default:
+		return cwd
+	}
+	target := ""
+	for _, a := range fields[i+1:] {
+		if a == "--" {
+			continue
+		}
+		if a == "-" || strings.HasPrefix(a, "+") {
+			return ""
+		}
+		if !strings.HasPrefix(a, "-") {
+			target = strings.Trim(a, `"'`)
+			break
+		}
+	}
+	abs := home
+	if target != "" {
+		var ok bool
+		abs, ok = expand(target, home)
+		if !ok {
+			if cwd == "" || strings.HasPrefix(target, "$") || strings.HasPrefix(target, "~") {
+				return ""
+			}
+			abs = path.Join(cwd, target)
+		}
+	}
+	if abs == "/" || abs == root || strings.HasPrefix(root, abs+"/") {
+		return abs
+	}
+	return ""
+}
+
+// relativeGlob is shape (a) for a bare word when the working directory is the
+// root or above it: after `cd <root>`, `ls go-*` lists the root. Only an
+// unquoted word expands, so a quoted one (a grep pattern) is left alone.
+func relativeGlob(fields []string, cwd, home, root string) Finding {
+	for _, tok := range fields {
+		if tok == "" || strings.ContainsAny(tok[:1], "-\"'/~$") {
+			continue
+		}
+		f := globbedFirstSegment(path.Join(cwd, tok), home, root)
+		if f.Found() {
+			f.Match = tok + " (in " + cwd + ")"
 			return f
 		}
 	}
@@ -82,8 +175,8 @@ func Check(cmd, home string) Finding {
 
 // globbedFirstSegment is shape (a).
 func globbedFirstSegment(tok, home, root string) Finding {
-	abs, ok := expand(strings.Trim(tok, `"'`), home)
-	if !ok || !strings.HasPrefix(abs, root+"/") {
+	abs, _ := expand(strings.Trim(tok, `"'`), home)
+	if !strings.HasPrefix(abs, root+"/") {
 		return Finding{}
 	}
 	rest := abs[len(root)+1:]
@@ -97,7 +190,7 @@ func globbedFirstSegment(tok, home, root string) Finding {
 }
 
 // searchedRoot is shape (b).
-func searchedRoot(fields []string, home, root string) Finding {
+func searchedRoot(fields []string, home, root, cwd string) Finding {
 	i := commandIndex(fields)
 	if i < 0 {
 		return Finding{}
@@ -106,22 +199,43 @@ func searchedRoot(fields []string, home, root string) Finding {
 	args := fields[i+1:]
 	var dirs []string
 	var hit string
+	depth := -1
 	switch name {
 	case "find":
-		dirs, hit = findOperands(args)
+		dirs, hit, depth = findOperands(args)
 	case "fd", "fdfind":
-		dirs, hit = fdOperands(args)
+		dirs, hit, depth = fdOperands(args)
 	}
 	if hit == "" {
 		return Finding{}
 	}
+	if len(dirs) == 0 && cwd != "" {
+		dirs = []string{cwd}
+	}
 	for _, d := range dirs {
-		abs, ok := expand(strings.Trim(d, `"'`), home)
-		if ok && (abs == root || abs == "/" || strings.HasPrefix(root, abs+"/")) {
-			return Finding{"search", name + " " + d + " … " + hit, name + " searches the clone root (or a directory above it) by pattern, which lists clones other sessions are working in"}
+		d = strings.Trim(d, `"'`)
+		abs, ok := expand(d, home)
+		if !ok && cwd != "" {
+			abs, ok = path.Join(cwd, d), true
 		}
+		if !ok || !(abs == root || abs == "/" || strings.HasPrefix(root, abs+"/")) {
+			continue
+		}
+		// A depth that stops at the root never lists what is in it.
+		if depth >= 0 && depth <= distance(abs, root) {
+			continue
+		}
+		return Finding{"search", name + " " + d + " … " + hit, name + " starts at the clone root or above it and matches by pattern: it descends into every clone there, lists thousands of clones other sessions are working in and prints far more than the one wanted. Run it in the ONE clone (" + name + " <root>/<org>-<repo> …), or stop it above the root with " + name + "'s depth limit (find -maxdepth N, fd --max-depth N, N no deeper than the root itself)"}
 	}
 	return Finding{}
+}
+
+// distance is how many directories deep root lies below its ancestor abs.
+func distance(abs, root string) int {
+	if abs == "/" {
+		return strings.Count(root, "/")
+	}
+	return strings.Count(root, "/") - strings.Count(abs, "/")
 }
 
 // wrappers may precede the command they run.
@@ -152,9 +266,10 @@ func allAssignments(words []string) bool {
 	return true
 }
 
-// findOperands returns find's directory operands and the first pattern
-// operand that makes it a search ("" when none).
-func findOperands(args []string) (dirs []string, hit string) {
+// findOperands returns find's directory operands, the first pattern operand
+// that makes it a search ("" when none) and its -maxdepth (-1 when none).
+func findOperands(args []string) (dirs []string, hit string, depth int) {
+	depth = -1
 	i := 0
 	for i < len(args) && (args[i] == "-H" || args[i] == "-L" || args[i] == "-P" || strings.HasPrefix(args[i], "-O")) {
 		i++
@@ -172,13 +287,26 @@ func findOperands(args []string) (dirs []string, hit string) {
 			if i+1 < len(args) && strings.ContainsAny(args[i+1], "*?[") && hit == "" {
 				hit = args[i] + " " + args[i+1]
 			}
+		case "-maxdepth":
+			if i+1 < len(args) {
+				depth = atoi(args[i+1])
+			}
 		case "-regex", "-iregex":
 			if i+1 < len(args) && hit == "" {
 				hit = args[i] + " " + args[i+1]
 			}
 		}
 	}
-	return dirs, hit
+	return dirs, hit, depth
+}
+
+// atoi reads a non-negative decimal depth; anything else is -1 (no limit).
+func atoi(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return -1
+	}
+	return n
 }
 
 // fdValued are fd's options that take a value in a separate word.
@@ -193,11 +321,15 @@ var fdValued = map[string]bool{
 }
 
 // fdOperands returns fd's search paths and its pattern when it has one.
-func fdOperands(args []string) (dirs []string, hit string) {
+func fdOperands(args []string) (dirs []string, hit string, depth int) {
 	var pos []string
+	depth = -1
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
+		case (a == "-d" || a == "--max-depth") && i+1 < len(args):
+			depth = atoi(args[i+1])
+			i++
 		case a == "-x" || a == "--exec" || a == "-X" || a == "--exec-batch":
 			i = len(args)
 		case a == "--search-path" && i+1 < len(args):
@@ -215,9 +347,9 @@ func fdOperands(args []string) (dirs []string, hit string) {
 		}
 	}
 	if len(pos) == 0 {
-		return nil, ""
+		return nil, "", depth
 	}
-	return append(dirs, pos[1:]...), pos[0]
+	return append(dirs, pos[1:]...), pos[0], depth
 }
 
 // expand makes tok an absolute, cleaned path, resolving a leading ~, $HOME or
