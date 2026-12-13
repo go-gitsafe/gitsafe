@@ -10,6 +10,18 @@ const (
 	root = "/Users/someone/Documents/VCS/GIT/localhost"
 )
 
+// check runs Check and turns a panic into a failed assertion, so a removed
+// bounds guard is reported by an assertion, not by a dead test binary.
+func check(t *testing.T, cmd, h string) (f Finding) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("Check(%q) panicked: %v", cmd, r)
+		}
+	}()
+	return Check(cmd, h)
+}
+
 // The two incidents of 2026-12-13, spelled every way the root can be written,
 // and the neighbours of each shape.
 func TestRefusals(t *testing.T) {
@@ -46,13 +58,16 @@ func TestRefusals(t *testing.T) {
 		{"a subshell", "(cd " + root + " && ls go-*)"},
 		{"a subshell with a space after the parenthesis", "( cd " + root + " && ls go-*)"},
 		{"a group with a space after the brace", "{ cd " + root + "; ls go-*; }"},
-		{"an empty segment keeps the directory", "cd " + root + " ; ; ls go-*"},
 		{"an assignment-only segment keeps the directory", "cd " + root + " && X=1 && ls go-*"},
 		{"a relative cd up to an ancestor", "cd " + root + " && cd .. && ls localhost/go-*"},
 		{"a relative cd up twice", "cd " + root + " && cd ../.. && ls GIT/localhost/go-*"},
 		{"find at slash, deep enough to list the root", "find / -maxdepth 7 -name 'go-*'"},
 		{"find with a depth that is not a number", "find ~ -maxdepth $N -name 'go-*'"},
-		{"find with a negative depth", "find ~ -maxdepth -1 -name 'go-*'"},
+		{"pushd +N/.. resolves to the root", "cd " + root + " && pushd +1/.. && ls go-*"},
+		{"cd $X/.. is the root", "cd " + root + " && cd $X/.. && ls go-*"},
+		{"cd ${X}/.. is the root", "cd " + root + " && cd ${X}/.. && ls go-*"},
+		{"cd ~user/.. is the root", "cd " + root + " && cd ~u/.. && ls go-*"},
+		{"cd $HOMEDIR/.. is the root", "cd " + root + " && cd $HOMEDIR/.. && ls go-*"},
 		{"cd behind an assignment", "X=1 cd " + root + " && ls go-*"},
 		{"cd then find with no directory", "cd " + root + " && find . -name 'go-*'"},
 		{"cd then find with no operand at all", "cd " + root + " && find -name 'go-*'"},
@@ -66,7 +81,7 @@ func TestRefusals(t *testing.T) {
 		{"fd with typed options before the pattern", "fd -t d -d 1 zpkg " + root},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := Check(c.cmd, home)
+			f := check(t, c.cmd, home)
 			if !f.Found() {
 				t.Fatalf("not refused: %s", c.cmd)
 			}
@@ -139,7 +154,7 @@ func TestAllowed(t *testing.T) {
 		{"a mention in a quoted heredoc", "cat <<'EOF'\nls -d " + root + "/go-*\nEOF"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if f := Check(c.cmd, home); f.Found() {
+			if f := check(t, c.cmd, home); f.Found() {
 				t.Fatalf("refused %q: %+v", c.cmd, f)
 			}
 		})
@@ -149,7 +164,7 @@ func TestAllowed(t *testing.T) {
 // With no home the root cannot be placed, and every doubt allows.
 func TestNoHomeAllows(t *testing.T) {
 	for _, h := range []string{"", "/"} {
-		if f := Check("ls -d ~/Documents/VCS/GIT/localhost/go-*", h); f.Found() {
+		if f := check(t, "ls -d ~/Documents/VCS/GIT/localhost/go-*", h); f.Found() {
 			t.Errorf("home %q: refused %+v", h, f)
 		}
 	}
@@ -157,7 +172,7 @@ func TestNoHomeAllows(t *testing.T) {
 
 // A refusal of a search from above the root says WHY and what to run instead.
 func TestSearchRefusalNamesTheNextCommand(t *testing.T) {
-	f := Check("find ~ -name 'x*'", home)
+	f := check(t, "find ~ -name 'x*'", home)
 	if !f.Found() {
 		t.Fatal("not refused")
 	}

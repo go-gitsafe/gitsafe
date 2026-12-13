@@ -144,9 +144,9 @@ func nextCwd(fields []string, cwd, home, root string) string {
 		var ok bool
 		abs, ok = expand(target, home)
 		if !ok {
-			// A relative target joins the known cwd; with none, or for a word
-			// the shell expands ($X, ~user), the result is never the root or
-			// an ancestor of it, so the directory is forgotten.
+			// A relative target joins the known cwd; a word the shell expands
+			// ($X, ~user, +1) may land anywhere, the root included (`cd $X/..`
+			// is exactly the root), so it is joined as written, not resolved.
 			abs = path.Join(cwd, target)
 		}
 	}
@@ -177,13 +177,8 @@ func relativeGlob(fields []string, cwd, home, root string) Finding {
 func globbedFirstSegment(tok, home, root string) Finding {
 	abs, _ := expand(strings.Trim(tok, `"'`), home)
 	rest, below := strings.CutPrefix(abs, root+"/")
-	if !below {
-		return Finding{}
-	}
-	if i := strings.IndexByte(rest, '/'); i >= 0 {
-		rest = rest[:i]
-	}
-	if !strings.ContainsAny(rest, "*?[") {
+	first, _, _ := strings.Cut(rest, "/")
+	if !below || !strings.ContainsAny(first, "*?[") {
 		return Finding{}
 	}
 	return Finding{"glob", tok, "a glob in the first path segment below the clone root lists thousands of clones other sessions are working in, and the listing is truncated"}
