@@ -48,7 +48,17 @@ func sequence(body string) (els []string, isSeq bool) {
 	if count >= maxWords {
 		return nil, true
 	}
-	for k := uint64(0); k <= count; k++ {
+	// The loop is clamped a second time, by a min() rather than by a test: the
+	// clamp is not a branch, so nothing can delete it, and the loop cannot run
+	// more than maxWords times whatever the bound above says. Without it the
+	// bound above is the ONLY thing between this loop and 2^64 iterations, and
+	// removing it makes the suite HANG -- a mutation sweep reads a hang as "no
+	// answer", which is not a caught mutant. With it, removing the bound
+	// returns maxWords words instead of none: a wrong answer, caught by
+	// TestSequenceBound and TestSequenceCountCannotOverflow in milliseconds and
+	// within bounded memory.
+	limit := min(count, uint64(maxWords-1))
+	for k := uint64(0); k <= limit; k++ {
 		v := a + dir*int64(k*step) // k*step <= span, so v stays between a and z
 		if letters {
 			els = append(els, string(rune(v)))
