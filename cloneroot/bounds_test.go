@@ -6,7 +6,6 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
-	"time"
 )
 
 // allocated is the bytes the process allocated while f ran (TotalAlloc is
@@ -46,7 +45,9 @@ func TestSequenceCountCannotOverflow(t *testing.T) {
 // The bomb: the refusal is asserted AND its effect is measured. The bytes
 // allocated while deciding stay under a ceiling, with the collector held to
 // 256 MiB. ulimit -v is not enforceable on darwin, so the measured effect is
-// the evidence (before the fix: gigabytes and 25 s of CPU).
+// the evidence (before the fix: gigabytes and 25 s of CPU). There is no clock
+// here: the ceiling is the gate, and a duration under the load of this machine
+// can only produce a false red.
 func TestBracesBombIsRefusedWithBoundedMemory(t *testing.T) {
 	old := debug.SetMemoryLimit(256 << 20)
 	defer debug.SetMemoryLimit(old)
@@ -58,18 +59,14 @@ func TestBracesBombIsRefusedWithBoundedMemory(t *testing.T) {
 		"ls {1..255}{1..255}{1..255}",
 		"ls " + strings.Repeat("{0..9223372036854775807}", 8),
 	} {
-		start := time.Now()
 		var f Finding
 		got := allocated(func() { f = CheckIn(cmd, home, "") })
-		t.Logf("%.50s: %d bytes allocated, %v", cmd, got, time.Since(start))
+		t.Logf("%.50s: %d bytes allocated", cmd, got)
 		if !f.Found() {
 			t.Errorf("not refused: %.60s", cmd)
 		}
 		if got > ceiling {
 			t.Errorf("%.60s: allocated %d bytes deciding, ceiling %d", cmd, got, ceiling)
-		}
-		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("%.60s: took %v", cmd, d)
 		}
 	}
 }
@@ -110,60 +107,30 @@ func TestAssignmentBoundRefuses(t *testing.T) {
 	}
 }
 
-// ⛔ There used to be a TestArithScanIsLinear here: two sizes of the same shape
-// timed on the same machine, red when the big one cost more than scaleCeiling
-// times the small one. It is GONE, and what follows is the measurement that
-// removed it, kept because the obvious next idea is to put it back.
+// ⛔ The linearity gate has no clock in it, and the reason is measured. A ratio
+// of two timings was the careful version and still failed: the healthy scan of
+// 1 800 000 bytes took 5.09 s on a CI runner and 1.27 s on a developer machine
+// (a 4x spread between two HEALTHY machines), and at a 1-minute load of 66 the
+// healthy `$((` ratio was 9.58 against 8.11 ABLATED. What replaced it counts
+// STEPS: the bytes the parenthesis scan walks (arithScanSteps), read before and
+// after one command, at two sizes of one shape.
 //
-// A ratio was already the careful version. An ABSOLUTE ceiling on the clock is
-// not a measurement of linearity at all: the healthy scan of 1 800 000 bytes
-// took 5.089294416s on a macos-latest runner under -race (job 151016379862,
-// which is how this test used to go red against a 5s ceiling) and 1.272582375s
-// for the very same input on a developer machine, also under -race -- a 4x
-// spread between two HEALTHY machines. A ratio divides that spread out: both
-// halves pay the same instrumentation, the same -race factor, the same load.
-//
-// The window was measured at both ends, not guessed: arithEndAt was ablated
-// back to the quadratic scan (one added line, `match = parenMatch(cmd)`) and
-// the test re-run. Ablated, per shape:
-//
-//	nested  16.89   (150 000 -> 600 000 bytes: 18.9s -> 5m19s)
-//	mixed   11.27   (199 998 -> 799 998 bytes: 29.3s -> 5m29s)
-//	dollar   8.11   (666 668 -> 2 666 668 bytes: 3.0ms -> 24.5ms)  <- see below:
-//	                this one measured NOTHING; the pass count proves the ablated
-//	                scan never ran twice on that shape.
-//
-// Then the HEALTHY ratios, on this machine, which carries ~25 agent sessions:
-//
-//	load 36, sizes as then:  six ratios, 3.63 to 5.23 (which belonged to which
-//	                         shape was not recorded, so they are one set)
-//	load 66:                 nested 7.97, mixed 3.98, dollar 9.58
-//	load 39, nested 600 kB:  4.98
-//	load 55, nested 600 kB:  7.16;  mixed 1 000 kB: 9.97
-//
-// Read the `dollar` line: 9.58 healthy against 8.11 ABLATED. For that shape the
-// instrument ranked the fix BELOW the defect -- so no ceiling placed on it can
-// mean anything, whichever side of 8.11 it falls. `dollar` was dropped first,
-// and the floor raised to 50 ms so no shape would be judged on a 1.1 ms
-// measurement (taking the shortest of several runs does not rescue one that
-// small). Sized up to clear that floor, `mixed` then measured 9.97 against its
-// own ablated 11.27: a 13% margin is a coin toss, not a gate. And `nested`,
-// the one shape with a real separation, moved 4.98 -> 7.16 on nothing but the
-// load average going 39 -> 55, against a ceiling of 8.
-//
-// A gate whose verdict is set by the load average of the machine it runs on is
-// not evidence about this package. What replaced it is below: the SAME property
-// -- one pass over the text, not one per `((` -- read off a counter instead of
-// a clock, which no load can move, which covers all three shapes including the
-// two the clock could not judge, and whose own ablation control runs in
-// seconds rather than the 2369s the clock's control took.
+// ⛔ The counter used to sit at the ENTRY of parenMatch and counted calls, which
+// is one per tokenize whatever the scan costs: with the quadratic scan restored
+// byte for byte it read "1 pass -> 1 pass, green" while the work grew x16.0.
+// A gate is only worth what its counter counts.
+
+// scaleFactor is how much bigger the large input is than the small one; a linear
+// scan grows its steps by about that factor, a quadratic one by its square.
 const (
-	scaleFactor = 4 // the big input is scaleFactor times the small one
+	scaleFactor = 2
+	// maxGrowth is the allowed growth of the steps: the factor and ~10% for the
+	// constant parts that do not scale with the text.
+	maxGrowth = 2.2
 )
 
 // arithShape is one input generator whose shape made the old scan quadratic:
-// every "$((" or "((" start rescanned to the end. n is the size at which the
-// shape is cheap enough to build and still carries its own red.
+// every "((" start rescanned to the end. n is the size of the small input.
 type arithShape struct {
 	mk func(n int) string
 	n  int
@@ -171,59 +138,85 @@ type arithShape struct {
 
 // nestedParens is "(" n times then "x)" n times: every "((" matches a far ")"
 // that is preceded by x, so none is arithmetic and each used to rescan to the
-// end (measured before the fix: 276 ms at 60 kB, 4.5 s at 240 kB, 26.9 s at
-// 600 kB).
+// end.
 func nestedParens(n int) string { return strings.Repeat("(", n) + strings.Repeat("x)", n) }
 
-// arithShapes are the shapes the linearity gate feeds on. The sizes are small
-// on purpose: counting passes separates a per-text pass from a per-`((` one at
-// ANY size, so nothing here has to be slow enough to time. The clock needed
-// sizes a quarter of a minute wide and a floor under them; this does not.
+// arithShapes are the shapes the linearity gate feeds on, each quadratic under
+// the defect (the old scan ran from every `((` outside a word to the end).
 func arithShapes() map[string]arithShape {
 	return map[string]arithShape{
-		"nested": {nestedParens, 50_000},
-		"dollar": {func(n int) string { return "ls " + strings.Repeat("$((", n/3) + strings.Repeat("x)", n/3) }, 150_000},
-		"mixed":  {func(n int) string { return nestedParens(n/2) + strings.Repeat("$((a) ", n/12) }, 60_000},
+		"nested": {nestedParens, 4_000},
+		"mixed":  {func(n int) string { return nestedParens(n/2) + strings.Repeat(" ((a) ", n/12) }, 6_000},
 	}
 }
 
-// TestArithScanPassesOverTextOnce is the linearity gate, and it has no clock in
-// it. tokenize makes exactly ONE pass over the text to pair its parentheses;
-// the quadratic scan made one per `((`. Counting the passes separates those two
-// by construction, at every size, under any load. A count that grows with the
-// text is the regression; a count that does not is the fix.
-//
-// ⛔ Verified by ablation, not by reasoning. With `match = parenMatch(cmd)` put
-// back inside arithEndAt, measured:
-//
-//	nested  50 000 pass(es) -> 200 000   RED
-//	mixed   30 002 pass(es) -> 120 002   RED
-//	dollar       1 pass     ->       1   unchanged
-//
-// Healthy, same run: exactly 1 for all three. ⛔ Read the `dollar` row: that
-// shape does not reach arithEndAt a second time through CheckIn, so the ablated
-// scan has nothing to repeat on it. It is kept because it asserts the per-text
-// property over a text full of `$((`, NOT because it guards the regression --
-// and it is the proof that the clock's ablated 8.11 for `dollar` never measured
-// the defect at all (see above): for that one shape, BOTH of the clock's
-// numbers were noise, which is why a healthy 9.58 could sit above them.
-func TestArithScanPassesOverTextOnce(t *testing.T) {
+// linearVerdict judges one scanner: steps(n) is the work it did on an input of
+// n bytes. It returns "" when doubling the input grew the steps by at most
+// maxGrowth, and the reason otherwise. It takes the scanner as a function so the
+// assertion can be run against a scanner KNOWN to be quadratic
+// (TestTheLinearityVerdictRefusesAQuadraticScanner).
+func linearVerdict(steps func(n int) int64, n int) string {
+	small, big := steps(n), steps(n*scaleFactor)
+	if small < 1 {
+		return fmt.Sprintf("%d steps at %d bytes: the counter is not reached, so this measures nothing", small, n)
+	}
+	if g := float64(big) / float64(small); g > maxGrowth {
+		return fmt.Sprintf("%dx the input grew the steps %d -> %d (x%.2f, allowed x%.1f): the scan is not linear", scaleFactor, small, big, g, maxGrowth)
+	}
+	return ""
+}
+
+// TestArithScanStepsGrowLinearly reads arithScanSteps across one command at two
+// sizes of each shape.
+func TestArithScanStepsGrowLinearly(t *testing.T) {
 	for name, c := range arithShapes() {
-		var passes [2]int64
-		for k, n := range [2]int{c.n, c.n * scaleFactor} {
+		steps := func(n int) int64 {
 			cmd := c.mk(n)
-			before := parenMatchCalls.Load()
+			before := arithScanSteps.Load()
 			CheckIn(cmd, home, "")
-			passes[k] = parenMatchCalls.Load() - before
+			return arithScanSteps.Load() - before
 		}
-		t.Logf("%s: %d pass(es) at %d bytes, %d at %d bytes", name,
-			passes[0], len(c.mk(c.n)), passes[1], len(c.mk(c.n*scaleFactor)))
-		if passes[0] < 1 {
-			t.Errorf("%s: %d pass(es) over the text: the counter is not being reached, so this test measures nothing", name, passes[0])
+		if v := linearVerdict(steps, c.n); v != "" {
+			t.Errorf("%s: %s", name, v)
 		}
-		if passes[1] != passes[0] {
-			t.Errorf("%s: %dx the input took %d pass(es) over the text against %d: the pass is per `((` again, not per text",
-				name, scaleFactor, passes[1], passes[0])
+	}
+}
+
+// quadraticScan is the defect itself, in the test file: a scan from every `(`
+// to its balancing parenthesis, counted per byte walked, as the old arithEnd
+// did. It is the reference the verdict must refuse.
+func quadraticScan(n int) int64 {
+	cmd := nestedParens(n)
+	var steps int64
+	for i := 0; i+1 < len(cmd); i++ {
+		if cmd[i] == '(' && cmd[i+1] == '(' {
+			depth := 0
+			for j := i; j < len(cmd); j++ {
+				steps++
+				if cmd[j] == '(' {
+					depth++
+				} else if cmd[j] == ')' {
+					if depth--; depth == 0 {
+						break
+					}
+				}
+			}
 		}
+	}
+	return steps
+}
+
+// TestTheLinearityVerdictRefusesAQuadraticScanner is the self-test of the
+// assertion: the same helper that judges the real scan must REFUSE a scan that
+// is quadratic, and a counter that never moves, and accept a linear one.
+func TestTheLinearityVerdictRefusesAQuadraticScanner(t *testing.T) {
+	if v := linearVerdict(quadraticScan, 1000); v == "" || !strings.Contains(v, "not linear") {
+		t.Errorf("a quadratic scan was not refused: %q", v)
+	}
+	if v := linearVerdict(func(int) int64 { return 0 }, 1000); v == "" || !strings.Contains(v, "not reached") {
+		t.Errorf("a counter that never moves was not refused: %q", v)
+	}
+	if v := linearVerdict(func(n int) int64 { return int64(n) }, 1000); v != "" {
+		t.Errorf("a linear scan was refused: %q", v)
 	}
 }

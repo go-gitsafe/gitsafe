@@ -197,33 +197,34 @@ const (
 //
 // Every parenthesis is matched ONCE, by a stack (parenMatch), and arithEnd
 // reads the answer: a scan from each `((` to the end of the text is quadratic
-// in the text (6.1 s of user CPU at 400 kB, TestArithScanPassesOverTextOnce
-// holds the pass count that separates the two by construction), and the
+// in the text (6.1 s of user CPU at 400 kB, TestArithScanStepsGrowLinearly
+// holds the step count that separates the two), and the
 // guard that burns that is the guard that is switched off.
 func arithEnd(cmd string, i int) (end int, closed bool) {
 	return arithEndAt(cmd, parenMatch(cmd), i)
 }
 
-// parenMatchCalls counts whole-text passes. It is the deterministic instrument
-// of the linearity gate: the quadratic scan took one pass per `((`, tokenize
-// takes exactly one per text (see the single call at the top of tokenize), so a
-// count that GROWS with the text is the regression itself -- read without a
-// clock, so no load can move it (TestArithScanPassesOverTextOnce). There is no
-// clock left in that gate, and the reason is measured: at a 1-minute load
-// average of 66 the HEALTHY `$((`-shape ratio was 9.58 while its own ABLATED
-// ratio was 8.11, so for that shape the wall clock ranked the fix below the
-// defect. One atomic add beside a pass over the whole text is not a cost worth
-// a build tag.
-var parenMatchCalls atomic.Int64
+// arithScanSteps counts the BYTES the parenthesis scan walks, one per step of
+// its loop (added once per scan, from a local counter, so the loop pays no
+// atomic). It is the deterministic instrument of the linearity gate: the
+// quadratic scan walked to the end of the text from every `((`, so its steps
+// grow with the SQUARE of the text; the single pass of parenMatch walks each
+// byte once. The gate reads how the count grows between two sizes of one shape
+// (TestArithScanStepsGrowLinearly), no clock, so no load can move it. A counter
+// at the entry of the function counted CALLS, which is one per tokenize whatever
+// the scan costs: it read green with the quadratic scan restored.
+var arithScanSteps atomic.Int64
 
 // parenMatch[i] is the index of the `)` that closes the `(` at cmd[i], or -1
 // (not a `(`, or never closed). One pass, quotes ignored, a `)` with nothing
 // open is skipped: the same pairing the scan from a `(` gives.
 func parenMatch(cmd string) []int32 {
-	parenMatchCalls.Add(1)
 	match := make([]int32, len(cmd))
 	var open []int32
+	steps := int64(0)
+	defer func() { arithScanSteps.Add(steps) }()
 	for j := 0; j < len(cmd); j++ {
+		steps++
 		match[j] = -1
 		switch cmd[j] {
 		case '(':
