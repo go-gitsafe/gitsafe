@@ -122,28 +122,17 @@ func TestArithScanIsLinear(t *testing.T) {
 		"dollar": func(n int) string { return "ls " + strings.Repeat("$((", n/3) + strings.Repeat("x)", n/3) },
 		"mixed":  func(n int) string { return nested(n/2) + strings.Repeat("$((a) ", n/12) },
 	} {
-		small := mk(20_000)
-		big := mk(80_000)
-		best := func(s string) time.Duration {
-			m := time.Hour
-			for i := 0; i < 3; i++ {
-				st := time.Now()
-				CheckIn(s, home, "")
-				if d := time.Since(st); d < m {
-					m = d
-				}
-			}
-			return m
-		}
-		ts, tb := best(small), best(big)
-		t.Logf("%s: %v for %d bytes, %v for %d bytes", name, ts, len(small), tb, len(big))
-		// 4x the input: linear is ~4x, quadratic ~16x. Allow up to 10x for noise.
-		if ts > time.Millisecond && tb > 10*ts {
-			t.Errorf("%s: %v for %d bytes, %v for %d bytes (x%.1f for 4x the input)",
-				name, ts, len(small), tb, len(big), float64(tb)/float64(ts))
-		}
-		if tb > 3*time.Second {
-			t.Errorf("%s: %d bytes took %v", name, len(big), tb)
+		// An absolute ceiling, not a ratio: a ratio of two timings flakes under
+		// load. 600 kB took 26.9 s with the quadratic scan and tens of
+		// milliseconds with the linear one, so 5 s is 100x of noise on the one
+		// side and 5x under the defect on the other.
+		big := mk(600_000)
+		st := time.Now()
+		CheckIn(big, home, "")
+		tb := time.Since(st)
+		t.Logf("%s: %v for %d bytes", name, tb, len(big))
+		if tb > 5*time.Second {
+			t.Errorf("%s: %d bytes took %v (the linear scan takes milliseconds)", name, len(big), tb)
 		}
 	}
 }
