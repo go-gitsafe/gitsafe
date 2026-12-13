@@ -46,6 +46,35 @@ func TestSequenceBoundIsExactlyMaxWords(t *testing.T) {
 	}
 }
 
+// Run before any test that could crash on the same input: a deleted guard
+// must fail an assertion here, not panic in a later test.
+func TestShortInputsHaveValues(t *testing.T) {
+	for _, c := range []struct {
+		body  string
+		isSeq bool
+	}{{"", false}, {"x", false}, {"1..2..3..4", false}, {"1..x", false}, {"ab..cd", false}, {"1..3", true}, {"a..c", true}} {
+		safely(t, "sequence "+c.body, func() {
+			if _, isSeq := sequence(c.body); isSeq != c.isSeq {
+				t.Errorf("sequence(%q) isSeq=%v; want %v", c.body, isSeq, c.isSeq)
+			}
+		})
+	}
+	safely(t, "expandBraces(abc)", func() {
+		if got, ok := expandBraces("abc"); !ok || !reflect.DeepEqual(got, []string{"abc"}) {
+			t.Errorf("expandBraces(abc) = %q, %v", got, ok)
+		}
+	})
+	c := testChecker("")
+	for abs, want := range map[string]string{"/Users": "", "/": "", root: "", root + "/go-a/x": "go-a", "/other/x": ""} {
+		safely(t, "firstBelowRoot "+abs, func() {
+			got, below := c.firstBelowRoot(abs)
+			if got != want || below != (want != "") {
+				t.Errorf("firstBelowRoot(%q) = %q, %v; want %q", abs, got, below, want)
+			}
+		})
+	}
+}
+
 func TestParamWordsValues(t *testing.T) {
 	for tok, want := range map[string][]string{
 		"${:-/x}":    {"${:-/x}"},            // no name: nothing to read
