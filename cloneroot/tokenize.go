@@ -2,6 +2,7 @@ package cloneroot
 
 import (
 	"strings"
+	"sync/atomic"
 )
 
 // How a byte of a word was written.
@@ -198,16 +199,30 @@ const (
 //
 // Every parenthesis is matched ONCE, by a stack (parenMatch), and arithEnd
 // reads the answer: a scan from each `((` to the end of the text is quadratic
-// in the text (6.1 s of user CPU at 400 kB, TestArithScanIsLinear), and the
+// in the text (6.1 s of user CPU at 400 kB, TestArithScanPassesOverTextOnce
+// holds the pass count that separates the two by construction), and the
 // guard that burns that is the guard that is switched off.
 func arithEnd(cmd string, i int) (end int, closed bool) {
 	return arithEndAt(cmd, parenMatch(cmd), i)
 }
 
+// parenMatchCalls counts whole-text passes. It is the deterministic instrument
+// of the linearity gate: the quadratic scan took one pass per `((`, tokenize
+// takes exactly one per text (see the single call at the top of tokenize), so a
+// count that GROWS with the text is the regression itself -- read without a
+// clock, so no load can move it (TestArithScanPassesOverTextOnce). There is no
+// clock left in that gate, and the reason is measured: at a 1-minute load
+// average of 66 the HEALTHY `$((`-shape ratio was 9.58 while its own ABLATED
+// ratio was 8.11, so for that shape the wall clock ranked the fix below the
+// defect. One atomic add beside a pass over the whole text is not a cost worth
+// a build tag.
+var parenMatchCalls atomic.Int64
+
 // parenMatch[i] is the index of the `)` that closes the `(` at cmd[i], or -1
 // (not a `(`, or never closed). One pass, quotes ignored, a `)` with nothing
 // open is skipped: the same pairing the scan from a `(` gives.
 func parenMatch(cmd string) []int32 {
+	parenMatchCalls.Add(1)
 	match := make([]int32, len(cmd))
 	var open []int32
 	for j := 0; j < len(cmd); j++ {

@@ -133,6 +133,11 @@ var Refused = []Row{
 	{"R5 here-string to bash", "bash <<< 'ls -d " + Root + "/go-*'", ""},
 	{"R5 cd - back to the root", "cd " + Root + " && cd " + Clone + " && cd - && ls -d go-*", ""},
 	{"R5 query-looking brace alternative", "ls -d {http://x?a=1," + Root + "/go-?}", ""},
+	// Round 6: `env` takes NAME=value operands of its own, so the real command
+	// sits behind words the outer assignment loop never sees.
+	{"R6 env with an assignment", "env FOO=bar ls -d " + Root + "/go-zpkg-*", ""},
+	{"R6 env with an assignment then -C", "env FOO=bar -C " + Root + " ls go-zpkg-*", ""},
+	{"R6 env with an assignment, bare glob in the root", "env FOO=bar ls -d go-zpkg-*", Root},
 }
 
 // Allowed lists text about the pattern, a quoted pattern handed to another
@@ -158,6 +163,7 @@ var Allowed = []Row{
 	{"F5 bash -c on a clone", "bash -c 'ls " + Clone + "/*.go'", ""},
 	{"F5 bash -c prose", "bash -c 'echo hello'", ""},
 	{"F5 env -C a clone", "env -C " + Clone + " ls *.go", ""},
+	{"R6 env with an assignment, a clone", "env FOO=bar ls -d " + Clone + "/*.go", ""},
 	{"F6 base-directory is a clone", "fd --base-directory " + Clone + " go-zpkg", ""},
 	{"F7 cat heredoc", "cat <<'EOF'\nls -d " + Root + "/go-zpkg-*\nEOF", ""},
 	{"F7 heredoc with an unrelated shell word", "bash x.sh && cat <<'EOF'\nok\nEOF", ""},
