@@ -46,6 +46,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -108,6 +109,21 @@ func ghsaCall(path string) (int, http.Header, []byte, error) {
 	return ghsaAPI(path)
 }
 
+// The texts by which a refusal tells the ways a request ends without an answer
+// apart (the errors are built where they happen; TestRealAPIErrorTexts holds
+// the two spellings together).
+const (
+	errTextDeadline = "deadline exceeded"
+	errTextTimeout  = "request timed out"
+	errTextTooLarge = "response too large"
+)
+
+// isTimeout is true for a transport error that is a timeout.
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 // objectID is a full SHA-1 or SHA-256 object name.
 var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
@@ -149,6 +165,9 @@ func realGHSAAPI(path string) (int, http.Header, []byte, error) {
 	}
 	c := &http.Client{Timeout: timeout}
 	resp, err := c.Do(req)
+	if isTimeout(err) {
+		return 0, nil, nil, errors.New(errTextTimeout)
+	}
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("request failed")
 	}
@@ -227,19 +246,42 @@ func githubRepoKind(raw string) (owner, repo string, ok, github bool) {
 // never printed.
 type ghsaHit struct {
 	sha, where, id string
+	// repo is "owner/repo" when the id was cited by an advisory URL
+	// https://github.com/<owner>/<repo>/security/advisories/<id>, else "". It
+	// only names where to ASK; it is never believed: the API answer decides.
+	repo string
 }
 
-// ghsaIn returns the ids in text, with the 1-based line each is on. The id is
+// ghsaURL matches an advisory URL; group 3 starts where ghsaPattern matches.
+var ghsaURL = regexp.MustCompile(`(?i)https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/security/advisories/(GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4})`)
+
+// ghsaIn returns the ids in text, with the 1-based line each is on and the
+// "owner/repo" of the advisory URL that cites it ("" for a bare id). The id is
 // normalised to GHSA- plus lowercase, the spelling the API documents.
-func ghsaIn(text string) (lines []int, ids []string) {
+func ghsaIn(text string) (lines []int, ids, repos []string) {
 	for i, l := range strings.Split(text, "\n") {
 		l = strings.ReplaceAll(l, "\x00", "") // UTF-16 text reads as the id once the NULs go
-		for _, m := range ghsaPattern.FindAllString(l, -1) {
+		cited := map[int]string{}             // start of the id -> owner/repo
+		for _, m := range ghsaURL.FindAllStringSubmatchIndex(l, -1) {
+			cited[m[6]] = l[m[2]:m[3]] + "/" + l[m[4]:m[5]]
+		}
+		for _, m := range ghsaPattern.FindAllStringIndex(l, -1) {
 			lines = append(lines, i+1)
-			ids = append(ids, "GHSA-"+strings.ToLower(m[5:]))
+			ids = append(ids, "GHSA-"+strings.ToLower(l[m[0]+5:m[1]]))
+			repos = append(repos, cited[m[0]])
 		}
 	}
-	return lines, ids
+	return lines, ids, repos
+}
+
+// ghsaHitsIn is every hit in text, named "<what> line N".
+func ghsaHitsIn(sha, what, text string) []ghsaHit {
+	var hits []ghsaHit
+	ls, ids, repos := ghsaIn(text)
+	for i := range ids {
+		hits = append(hits, ghsaHit{sha, fmt.Sprintf("%s line %d", what, ls[i]), ids[i], repos[i]})
+	}
+	return hits
 }
 
 // addedLines keeps what a diff ADDS or names, remembering each line's number in
@@ -379,11 +421,7 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 		gitFailed = true
 	}
 	for _, u := range updates {
-		if ls, ids := ghsaIn(u.RemoteRef); len(ids) > 0 {
-			for i := range ids {
-				hits = append(hits, ghsaHit{u.LocalSHA, fmt.Sprintf("ref name line %d", ls[i]), ids[i]})
-			}
-		}
+		hits = append(hits, ghsaHitsIn(u.LocalSHA, "ref name", u.RemoteRef)...)
 		// A deletion publishes no content, only the name read above: its local
 		// object is the all-zero id, which git reports as no such object.
 		// (a deletion's local object is the all-zero id, which "cat-file -e"
@@ -453,6 +491,9 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	ghsaDeadline = ghsaClock().Add(ghsaTotal)
 	defer func() { ghsaDeadline = time.Time{} }() // never leaks into another call
 	sib := &siblingCache{owner: owner}
+	for _, h := range hits {
+		sib.cite(h.id, h.repo)
+	}
 	private, err := repoIsPrivate(owner, repo)
 	if err == nil && private {
 		return 0
@@ -489,7 +530,17 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 	for _, h := range bad {
 		fmt.Fprintf(stderr, "      commit %s, %s\n", h.sha, h.where)
 	}
-	fmt.Fprintf(stderr, "\n  The id of an unpublished advisory is embargoed. A draft looks like a 404\n")
+	// what each cited repository answered, without the id
+	shown := map[string]bool{}
+	for _, h := range bad {
+		for _, w := range sib.why[h.id] {
+			if !shown[w] {
+				shown[w] = true
+				fmt.Fprintf(stderr, "\n  cited advisory URL: %s", w)
+			}
+		}
+	}
+	fmt.Fprintf(stderr, "\n\n  The id of an unpublished advisory is embargoed. A draft looks like a 404\n")
 	fmt.Fprintf(stderr, "  to this check, so an unreadable advisory is refused too. The id is not\n")
 	fmt.Fprintf(stderr, "  printed here on purpose. Reword the commit, or publish the advisory first.\n\n")
 	fmt.Fprintf(stderr, "  If this really is meant:\n")
@@ -510,10 +561,7 @@ const (
 func scanPeeled(sha, typ string, failed *bool) (string, []ghsaHit) {
 	var hits []ghsaHit
 	add := func(what, text string) {
-		ls, ids := ghsaIn(text)
-		for i := range ids {
-			hits = append(hits, ghsaHit{sha, fmt.Sprintf("%s line %d", what, ls[i]), ids[i]})
-		}
+		hits = append(hits, ghsaHitsIn(sha, what, text)...)
 	}
 	cur := sha
 	for depth := 0; typ == "tag"; depth++ {
@@ -581,10 +629,7 @@ func scanCommits(out string, seen map[string]bool, failed *bool) []ghsaHit {
 		}
 		seen[sha] = true
 		if msg, err := gitNoReplace("show", "-s", "--format=%B", sha); err == nil {
-			ls, ids := ghsaIn(msg)
-			for i := range ids {
-				hits = append(hits, ghsaHit{sha, fmt.Sprintf("message line %d", ls[i]), ids[i]})
-			}
+			hits = append(hits, ghsaHitsIn(sha, "message", msg)...)
 		} else {
 			*failed = true
 		}
@@ -594,28 +639,19 @@ func scanCommits(out string, seen map[string]bool, failed *bool) []ghsaHit {
 			// re-encode or cut at a NUL before the text above is read
 			head, body, _ := strings.Cut(raw, "\n\n")
 			for what, text := range map[string]string{"header": head, "stored message": body} {
-				ls, ids := ghsaIn(text)
-				for i := range ids {
-					hits = append(hits, ghsaHit{sha, fmt.Sprintf("%s line %d", what, ls[i]), ids[i]})
-				}
+				hits = append(hits, ghsaHitsIn(sha, what, text)...)
 			}
 		} else {
 			*failed = true
 		}
 		if diff, err := gitNoReplace("diff-tree", "--root", "-m", "-p", "-U0", "--text", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-commit-id", sha); err == nil {
-			ls, ids := ghsaIn(addedLines(diff))
-			for i := range ids {
-				hits = append(hits, ghsaHit{sha, fmt.Sprintf("diff line %d", ls[i]), ids[i]})
-			}
+			hits = append(hits, ghsaHitsIn(sha, "diff", addedLines(diff))...)
 		} else {
 			*failed = true
 		}
 		// -p prints no entry whose tree holds no blob: name every entry.
 		if names, err := gitNoReplace("diff-tree", "--root", "-m", "-r", "-t", "--name-only", "-z", "--ignore-submodules=none", "--no-commit-id", sha); err == nil {
-			ls, ids := ghsaIn(names)
-			for i := range ids {
-				hits = append(hits, ghsaHit{sha, fmt.Sprintf("path line %d", ls[i]), ids[i]})
-			}
+			hits = append(hits, ghsaHitsIn(sha, "path", names)...)
 		} else {
 			*failed = true
 		}
@@ -651,6 +687,7 @@ func advisoryPublished(owner, repo, id string, sib *siblingCache) bool {
 	if sib == nil {
 		sib = &siblingCache{owner: owner}
 	}
+	sib.repo = repo
 	if st, _, body, err := ghsaCall("/repos/" + owner + "/" + repo + "/security-advisories/" + id); err == nil && st == http.StatusOK {
 		var v struct {
 			State       string  `json:"state"`
