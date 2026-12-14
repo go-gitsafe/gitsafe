@@ -23,12 +23,15 @@ const (
 // yet found, and what was read serves every later id.
 type siblingCache struct {
 	owner   string
+	repo    string // the pushed repository, already asked: never asked again
 	started bool
 	pages   int
 	next    string // path+query of the next page; "" once the listing ended
 	done    bool   // listing read to its end
 	failed  bool   // a request, status, body or bound left the rest unread
 	seen    map[string]bool
+	cited   map[string][]string // id -> owner/repo of the advisory URLs citing it
+	why     map[string][]string // id -> what each cited repository answered
 }
 
 // published is true only on positive evidence: the id is listed, as published,
@@ -40,6 +43,10 @@ type siblingCache struct {
 // deadline, an unreadable or truncated body, or an id beyond the page bound.
 func (c *siblingCache) published(id string) bool {
 	key := strings.ToLower(id)
+	// first the repositories the text cites by URL, in any organisation
+	if c.citedPublished(id) {
+		return true
+	}
 	// one pass per page, plus the one that finds the end or the bound: the loop
 	// cannot spin, whatever fetch answers.
 	for i := 0; i <= orgAdvisoryPages+1; i++ {
