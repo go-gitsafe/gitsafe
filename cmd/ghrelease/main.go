@@ -511,7 +511,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	sha, base, err := ownCommit(token, repo, number)
 	if err != nil {
 		fmt.Fprintf(stderr, "ghrelease: merged, but %v\n", err)
-		fmt.Fprintf(stderr, "ghrelease: nothing was tagged; tag the merge commit by hand\n")
+		fmt.Fprintf(stderr, "ghrelease: nothing was tagged; rerun the same ghrelease command, which resumes the work (a pull request already merged is tagged, not merged again)\n")
 		return 1
 	}
 	// A nested module's tag names a module that must EXIST at the commit being
@@ -1066,24 +1066,6 @@ func mergeState(token, repo string, number int) (merged bool, sha, base string, 
 		return false, "", "", err
 	}
 	return pr.Merged, pr.MergeSHA, pr.Base.Ref, nil
-}
-
-// mergeCommit is the commit the merge produced.
-//
-// A squash merge makes a NEW commit, so the pull request's head sha is not it
-// and tagging that would tag a commit no branch contains.
-func mergeCommit(token, repo string, number int) (sha, base string, err error) {
-	merged, sha, base, err := mergeState(token, repo, number)
-	if err != nil {
-		return "", "", err
-	}
-	if !merged {
-		return "", "", errors.New("GitHub says the pull request is not merged")
-	}
-	if sha == "" {
-		return "", "", errors.New("GitHub gave no merge commit")
-	}
-	return sha, base, nil
 }
 
 // createTag publishes a lightweight tag at sha.

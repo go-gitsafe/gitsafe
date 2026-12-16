@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,7 +13,13 @@ import (
 // it names does not belong to it. GitHub computes merge_commit_sha after the
 // merge, and a read that lands early can name a commit that is not the one the
 // merge produced.
+//
+// The waits are 2, 4 and 6 s: 12 s in all, under the 15 s cap.
 const ownCommitReads = 4
+
+// errNotMergedYet is GitHub saying the pull request is not merged. Right after
+// a merge it may only be a read that has not caught up.
+var errNotMergedYet = errors.New("GitHub says the pull request is not merged")
 
 // ⛔ On 2026-11-29 `ghrelease go-fleettools/fleettools 500 v0.196.0` merged
 // #500 (db1568d) and tagged b95a592, the merge commit of #502, which another
@@ -84,9 +91,20 @@ func ownCommit(token, repo string, number int) (sha, base string, err error) {
 		if i > 0 {
 			sleep(time.Duration(i) * 2 * time.Second)
 		}
-		sha, base, err = mergeCommit(token, repo, number)
+		var merged bool
+		merged, sha, base, err = mergeState(token, repo, number)
 		if err != nil {
 			return "", "", err
+		}
+		if !merged {
+			// ⛔ The read right after a merge is eventually consistent: it said
+			// merged:false for a pull request that read merged 30 s later
+			// (2026-12-16). Re-read, bounded; fail closed at the end.
+			last = errNotMergedYet
+			continue
+		}
+		if sha == "" {
+			return "", "", errors.New("GitHub gave no merge commit")
 		}
 		nums, msg, cerr := commitPulls(token, repo, sha)
 		if cerr != nil {
