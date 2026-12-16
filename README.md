@@ -101,7 +101,7 @@ commit and the pull requests it belongs to. An unreadable answer refuses too.
 **A pull request that reads "not merged" right after its merge is read again.**
 The `pulls` read that follows the merge is eventually consistent: on 2026-12-16 it
 said `merged:false` for a pull request that read merged 30 s later. After the merge,
-`ghrelease` re-reads it up to 4 times, waiting 2, 4 and 6 s (12 s in all). It still
+`ghrelease` reads it up to 4 times in all (3 re-reads), waiting 2, 4 and 6 s (12 s in all). It still
 fails closed: if every read says not merged, nothing is tagged and the exit status is
 1, and the message asks you to rerun the same `ghrelease` command, which resumes the
 work.
