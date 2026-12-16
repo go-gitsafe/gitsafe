@@ -511,7 +511,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	sha, base, err := ownCommit(token, repo, number)
 	if err != nil {
 		fmt.Fprintf(stderr, "ghrelease: merged, but %v\n", err)
-		fmt.Fprintf(stderr, "ghrelease: nothing was tagged; tag the merge commit by hand\n")
+		fmt.Fprintf(stderr, "ghrelease: nothing was tagged; rerun the same ghrelease command, which resumes the work (a pull request already merged is tagged, not merged again)\n")
 		return 1
 	}
 	// A nested module's tag names a module that must EXIST at the commit being
