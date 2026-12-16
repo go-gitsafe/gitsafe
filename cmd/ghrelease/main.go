@@ -1068,6 +1068,24 @@ func mergeState(token, repo string, number int) (merged bool, sha, base string, 
 	return pr.Merged, pr.MergeSHA, pr.Base.Ref, nil
 }
 
+// mergeCommit is the commit the merge produced.
+//
+// A squash merge makes a NEW commit, so the pull request's head sha is not it
+// and tagging that would tag a commit no branch contains.
+func mergeCommit(token, repo string, number int) (sha, base string, err error) {
+	merged, sha, base, err := mergeState(token, repo, number)
+	if err != nil {
+		return "", "", err
+	}
+	if !merged {
+		return "", "", errors.New("GitHub says the pull request is not merged")
+	}
+	if sha == "" {
+		return "", "", errors.New("GitHub gave no merge commit")
+	}
+	return sha, base, nil
+}
+
 // createTag publishes a lightweight tag at sha.
 func createTag(token, repo, tag, sha string) error {
 	resp, err := api(token, http.MethodPost,
