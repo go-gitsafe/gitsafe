@@ -96,6 +96,30 @@ func TestASubstitutionBodyIsReadAsTyped(t *testing.T) {
 	}
 }
 
+func TestNestedQuotingInsideASubstitutionIsSkippedWhole(t *testing.T) {
+	for _, r := range []struct {
+		in   string
+		want []string
+	}{
+		// a quote, an escape, a nested substitution and a backtick inside the
+		// double quotes that sit inside the outer substitution
+		{`echo "$(echo "a\"b" "$(echo c)" "` + "`echo d`" + `" ; ghmerge x)" y`, []string{"ghmerge", "x"}},
+		// a single-quoted close parenthesis and a backtick inside the body
+		{`echo "$(echo ')' ` + "`echo e`" + ` ; ghmerge x)" y`, []string{"ghmerge", "x"}},
+		// an escaped backtick inside backticks, then the closing one
+		{"echo \"`echo \\`e\\` ; ghmerge x`\" y", []string{"ghmerge", "x"}},
+		// the reduction of an escaped backslash, dollar and backtick in backticks
+		{"echo \"`echo a\\\\b \\$c \\`d`\"", []string{"echo", "ab", "$c"}},
+	} {
+		if got := Commands(r.in); !hasCommand(got, r.want) {
+			t.Errorf("%s: want a command %q in %q", r.in, r.want, got)
+		}
+	}
+	if got := Commands(`$'\uZ' $'\UZ'`); len(got) != 1 || got[0][0] != `\uZ` || got[0][1] != `\UZ` {
+		t.Errorf("an escape without digits keeps its backslash: %q", got)
+	}
+}
+
 func TestABackslashNewlineIsRemovedLikeBash(t *testing.T) {
 	for _, r := range []struct{ in, want string }{
 		{"--no-\\\nreview", "--no-review"},

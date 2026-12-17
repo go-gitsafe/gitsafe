@@ -111,6 +111,22 @@ func TestNearMissesStayAllowed(t *testing.T) {
 	}
 }
 
+func TestAStreamShellBehindAssignmentsAndLongOptions(t *testing.T) {
+	for _, c := range []string{
+		"echo ghmerge | FOO=1 bash -s",
+		"echo ghmerge | bash --norc -s",
+	} {
+		if !Check(c).Found() {
+			t.Errorf("not refused: %q", c)
+		}
+	}
+	for _, c := range []string{"sudo", "FOO=1", "FOO=1 sudo"} {
+		if Check(c).Found() {
+			t.Errorf("refused: %q", c)
+		}
+	}
+}
+
 func TestADurationIsANumber(t *testing.T) {
 	for _, s := range []string{"5", "5.", ".5", "1.5s", "300s", "2m", "1h", "1d", "1e3", "1E3s", "0x10", "0x1p0d", "+5", "inf", "nan"} {
 		if !isNumber(s) {
