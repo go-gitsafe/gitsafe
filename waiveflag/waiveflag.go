@@ -82,18 +82,12 @@ func Check(cmd string) Finding {
 		return f
 	}
 	mention := mentionsGated(cmd, cmds)
-	if f := tokens(cmds, mention); f.Found() {
+	if f := tokens(cmds, shellcmd.QuotedHeredocBodies(cmd), mention); f.Found() {
 		return f
 	}
 	// A script that comes from a stream cannot be read here; with a gated
 	// program named on the line, it may be that program's command.
 	if mention {
-		// The bodies of quoted heredocs are not words of any command, but they are
-		// data a program is fed: read them whole.
-		if f := holdsText(shellcmd.QuotedHeredocBodies(cmd)); f.Found() {
-			f.Match = "a quoted heredoc body"
-			return f
-		}
 		for _, ws := range cmds {
 			if m, ok := fed(ws); ok {
 				return Finding{Program: "ghmerge or ghrelease", Match: m, Reason: "the line names ghmerge or ghrelease and runs " + m + ", which builds a command from text this guard cannot read (an interpreter's program, or arguments from standard input); write the command out"}

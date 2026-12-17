@@ -49,7 +49,7 @@ func holdsFlag(text string) string {
 // ([dataCommand]): a commit message, a grep pattern, `echo`, a `--gate` text.
 // Once the line names a gated program, nothing is exempt: the data can be fed
 // to it.
-func tokens(cmds [][]waiveenv.Word, mention bool) Finding {
+func tokens(cmds [][]waiveenv.Word, heredocs string, mention bool) Finding {
 	for _, ws := range cmds {
 		idx := commandIndex(ws)
 		exempt := !mention && dataCommand(ws, idx)
@@ -63,6 +63,14 @@ func tokens(cmds [][]waiveenv.Word, mention bool) Finding {
 			if nameTokenRe.MatchString(w.Text) {
 				return Finding{Program: "any program", Match: w.Text, Reason: "the line holds the name of a waiver variable as a token; whatever program it is for, a waiver is for a human to give, not for this line"}
 			}
+		}
+	}
+	// The bodies of quoted heredocs are not words of any command, but they are
+	// data a gated program can be fed: with one named, read them whole.
+	if mention {
+		if f := holdsText(heredocs); f.Found() {
+			f.Match = "a quoted heredoc body"
+			return f
 		}
 	}
 	return Finding{}
