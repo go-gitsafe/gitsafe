@@ -49,6 +49,8 @@ func TestAnExecutionPathOnAGatedLineIsRefused(t *testing.T) {
 		"cat <<'EOF'\nBUILDSCAN_SKIP=1 ghmerge o/r 1\nEOF",
 		"cat > f <<'EOF' && bash f\nghmerge --no-rev''iew r o/r 1\nEOF",
 		"cat > f <<'EOF' && bash f\nghmerge --no-review 'x\nEOF",
+		"cat > f <<'EOF' && bash f\nghmerge r o/r 1 # --no-review\nEOF",
+		"cat > f <<'EOF' && bash f\nghmerge o/r 1 # BUILDSCAN_SKIP=1\nEOF",
 		"echo 'ghmerge --no-review r o/r 1' > f; bash f",
 		"echo ghmerge --no-review r o/r 1 | tee f; bash f",
 		"git commit -m 'ghmerge --waive'",
