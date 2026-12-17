@@ -5,6 +5,25 @@ import (
 	"testing"
 )
 
+// Quoted data given to a program that does not execute it is allowed by the
+// whole hook; the same text on a line that names a gated program is not.
+func TestWaiverTextGivenToADataProgramIsAllowedByTheWholeHook(t *testing.T) {
+	for _, cmd := range []string{
+		`grep -rn -- --no-review docs`,
+		`git log --grep=MODTIDY_WAIVE`,
+		`git commit -m 'MODTIDY_WAIVE=1 was refused'`,
+		`recur --accept x --gate 'refuses MUTSWEEP_SKIP=1'`,
+		`echo --no-review`,
+	} {
+		out, _ := drive(t, `{"tool_input":{"command":`+jsonString(cmd)+`}}`)
+		var d decision
+		_ = json.Unmarshal([]byte(out), &d)
+		if d.HookSpecificOutput.PermissionDecision == "deny" {
+			t.Errorf("refused data: %s\n%s", cmd, out)
+		}
+	}
+}
+
 // Lines that reach a gated program, or a waiver variable, by a spelling the
 // program-resolving rules never read. Each is run through the whole hook, with
 // and without every GITSAFE_ALLOW_ escape set: the waiver rules have no escape.
@@ -66,6 +85,12 @@ func TestWaiverSpellingsAreRefusedByTheWholeHook(t *testing.T) {
 		{"env: declare via variable name", `n=BUILDSCAN_SKIP; export "$n=1"; gitpush -u origin t`},
 		{"env: brace", `export {BUILDSCAN_SKIP,X}=1; gitpush -u origin t`},
 		{"env: brace assign word", `env {BUILDSCAN_SKIP,X}=1 gitpush -u origin t`},
+		{"quoted heredoc body fed to xargs", "xargs ghmerge o/r 1 <<'EOF'\n--no-review reason\nEOF"},
+		{"quoted heredoc body written then run", "cat > f <<'EOF'\nghmerge --no-review reason o/r 1\nEOF\nbash f"},
+		{"flag built inside python", `python3 -c 'import os;os.system("ghmerge " + chr(45)*2 + "no-review reason o/r 1")'`},
+		{"flag built inside perl", `perl -e 'system("ghmerge", "-" . "-no-review", "reason", "o/r", "1")'`},
+		{"flag built inside awk", `awk 'BEGIN{system("ghmerge " "-" "-no-review reason o/r 1")}'`},
+		{"encoded printf fed to xargs", `printf '\x2d\x2dno-review' | xargs ghmerge reason o/r 1`},
 	}
 	for _, esc := range []bool{false, true} {
 		if esc {

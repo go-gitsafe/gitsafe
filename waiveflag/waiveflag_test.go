@@ -120,17 +120,22 @@ func TestNearMissesStayAllowed(t *testing.T) {
 // whatever the program in front of it, and each row fails without the rule.
 func TestATokenIsRefusedUnderAnyProgram(t *testing.T) {
 	for _, c := range []string{
-		`echo --no-review`,
+		`echo --no-review > f`,
+		`echo --no-review >> f`,
+		`echo --no-review 2>&1 &>f`,
 		`git commit -m 'never pass --no-review to ghmerge'`,
 		`git commit -m $'ghmerge --no-review'`,
-		`git grep -- --waive`,
+		`git -c alias.x='!y' commit -m 'm' --waive`,
+		`git submodule foreach --waive`,
+		`rg --pre sh --waive`,
+		`git grep -O --waive`,
 		`gitpush --issues-waiver x origin topic`,
-		`echo "$(echo --no-release)"`,
 		`timeout 300s echo --no-review`,
+		`sudo echo --no-review`,
 		`ghmerge {--no-review,reason} o/r 1`,
 		`g=ghmerge; $g --no-review x o/r 1`,
 		`echo 'ghmerge --no-review x' | bash -o pipefail`,
-		`echo BUILDSCAN_SKIP`,
+		`echo BUILDSCAN_SKIP > f`,
 		`printf -v MODTIDY_WAIVE 1`,
 		`export {BUILDSCAN_SKIP,X}=1`,
 		`n=BUILDSCAN_SKIP; export "$n=1"`,
@@ -144,10 +149,10 @@ func TestATokenIsRefusedUnderAnyProgram(t *testing.T) {
 			t.Errorf("no explanation: %q", c)
 		}
 	}
-	if !contains(Check(`echo BUILDSCAN_SKIP`).Why(), "waiver variable") {
+	if !contains(Check(`echo BUILDSCAN_SKIP > f`).Why(), "waiver variable") {
 		t.Error("a variable name is refused without its explanation")
 	}
-	if f := Check(`echo --waive`); f.Flag != "--waive" || f.Program == "" || !contains(f.String(), "--waive") {
+	if f := Check(`echo --waive > f`); f.Flag != "--waive" || f.Program == "" || !contains(f.String(), "--waive") {
 		t.Errorf("finding = %+v", f)
 	}
 }

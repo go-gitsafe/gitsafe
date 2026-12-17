@@ -2335,19 +2335,31 @@ more layers refuse by what the line HOLDS, whatever the program in front of it:
    `*_WAIVE`, `*_WAIVER`), held as a token anywhere in the line, after the quote and
    escape decoding, is refused under any program, with no escape. A word with spaces
    (a script handed to a shell) is searched whole and a brace list holds its members.
-   This changes an older rule on purpose: `echo --no-review` and a commit message that
-   mentions the flag are now refused too. Write such text to a file.
+   One exemption: text given to a **data command** is allowed, because that program
+   does not run it. The data commands are `echo`, `grep`/`egrep`/`fgrep`/`rg`, `recur`,
+   `ghissue`, `ghpr`, `agentsync`, and `git` with a reading or recording subcommand
+   (`log`, `commit`, `grep`, `show`, `diff`, `tag`, `blame`, ...), so `grep -rn --
+   --no-review docs`, `git log --grep=...` and `recur --accept ... --gate '<text>'` pass.
+   The exemption does not apply to a command with an expanding word, with an output
+   redirection, to `rg --pre`, or to `git` with `-c`, `--ext-diff` or a pager option,
+   and it is not given AT ALL on a line that names `ghmerge` or `ghrelease`
+   (`git commit -m 'ghmerge --waive'` is refused: use `git commit -F file`).
 2. **Opaque-construct layer**, on a line that names `ghmerge` or `ghrelease`: refused are
    what the gate cannot read statically, namely a process substitution, a program name
    built at run time (a variable, a substitution, a glob, a brace list, zsh `=name`,
    also after assignments and redirections), and an expansion in the words of a
    program that runs another (`eval`, `bash -c`, `env`, `xargs`, `find`, `coproc`,
-   `noglob`, an interpreter), and a script fed to a shell from a stream.
+   `noglob`, an interpreter), and a script fed to a shell from a stream. On such a line
+   the body of a quoted heredoc is read too (it is data to the parse, but a shell, an
+   `xargs` or a file written then run can execute it), an interpreter (`python`, `perl`,
+   `awk`, `node`, ...) is refused because it can assemble the flag inside its own program
+   text, and so is `xargs` or `parallel` feeding a gated program, a shell or an
+   interpreter (this covers an encoded `printf` piped to `xargs`).
 
 **What a text gate cannot close.** A line that builds BOTH the program name and the
 flag at run time, with no literal of either (a name and a flag assembled by `printf`
 and piped to a shell, say) holds nothing for a parse to match. No text gate closes
-it, and this one does not claim to. The real gate belongs inside `ghmerge` and
+it, and this one does not claim to (go-fleettools/fleettools#612). The real gate belongs inside `ghmerge` and
 `ghrelease` themselves (for example refusing the waiver flags when standard input is
 not a terminal); it is proposed separately on go-fleettools/fleettools.
 These hatches are for the user to run by hand (measured 2026-12-17: an agent ran

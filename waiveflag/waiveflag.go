@@ -9,10 +9,17 @@
 // (full head SHA, a Verdict: line, a Reviewed-by: line) passed as
 // `--review <url>`, and ghrelease to tag a Go change.
 //
-// The line is read with [waiveenv.Commands], the parse that already refuses the
+// The line is read with [waiveenv.Words], the parse that already refuses the
 // waiver variables: compound lines, env prefixes, subshells, bash -c, eval, an
-// absolute path to the binary. Quoted text (a commit message, `echo --no-review`)
-// is not a program's argv and is not refused. guard-bash runs it with NO escape.
+// absolute path to the binary. Three layers, and guard-bash runs them with NO
+// escape. (1) The program each command runs is resolved and its argv read.
+// (2) A waiver flag, or a waiver variable name, as a token of any word, is
+// refused whatever the program, EXCEPT the words of a command that only displays
+// or records them (a commit message, `git grep`, `echo`, a recur --gate text),
+// and only while the line does not name ghmerge or ghrelease. (3) A line that
+// names ghmerge or ghrelease is refused for every construct this parse cannot
+// read: heredoc bodies holding a flag, an interpreter, xargs or a shell fed from
+// a stream, expansions, process substitutions.
 package waiveflag
 
 import (
@@ -21,6 +28,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/go-gitsafe/gitsafe/shellcmd"
 	"github.com/go-gitsafe/gitsafe/waiveenv"
 )
 
@@ -73,12 +81,24 @@ func Check(cmd string) Finding {
 	if f := resolve(cmds); f.Found() {
 		return f
 	}
-	if f := tokens(cmds); f.Found() {
+	mention := mentionsGated(cmd, cmds)
+	if f := tokens(cmds, mention); f.Found() {
 		return f
 	}
 	// A script that comes from a stream cannot be read here; with a gated
 	// program named on the line, it may be that program's command.
-	if mentionsGated(cmd) {
+	if mention {
+		// The bodies of quoted heredocs are not words of any command, but they are
+		// data a program is fed: read them whole.
+		if f := holdsText(shellcmd.QuotedHeredocBodies(cmd)); f.Found() {
+			f.Match = "a quoted heredoc body"
+			return f
+		}
+		for _, ws := range cmds {
+			if m, ok := fed(ws); ok {
+				return Finding{Program: "ghmerge or ghrelease", Match: m, Reason: "the line names ghmerge or ghrelease and runs " + m + ", which builds a command from text this guard cannot read (an interpreter's program, or arguments from standard input); write the command out"}
+			}
+		}
 		if f := opaque(cmd, cmds); f.Found() {
 			return f
 		}

@@ -197,7 +197,16 @@ var corpus = []struct {
 	{"a gated program piped into a shell", `echo 'ghmerge x o/r 1' | bash`, "refuse"},
 	{"a gated program from a process substitution", `bash <(echo ghrelease)`, "refuse"},
 	{"a review url in single quotes with a dollar", `ghmerge --review 'https://x/y$z' o/r 1`, "allow"},
-	{"a shell reading a script file next to a gated name", `echo ghmerge | bash script.sh`, "allow"},
+	{"a shell reading a script file next to a gated name", `echo ghmerge && bash script.sh`, "allow"},
+	// ⛔ The row above said `echo ghmerge | bash script.sh` until 2026-12-17: it
+	// is a pipeline, which the Go-rule guard refuses whatever the waiver layer
+	// says. The point of the row, a gated name beside a shell that reads a FILE
+	// (not the stream), is kept with `&&`.
+	{"searching for a waiver flag as data", `grep -rn -- --no-review docs`, "allow"},
+	{"a history search naming a waiver", `git log --grep=MODTIDY_WAIVE`, "allow"},
+	{"a commit message naming a waiver", `git commit -m 'MODTIDY_WAIVE=1 was refused'`, "allow"},
+	{"a lesson gate naming a skip variable", `recur --accept x --gate 'refuses MUTSWEEP_SKIP=1'`, "allow"},
+	{"printing a waiver flag", `echo --no-review`, "allow"},
 	{"ghmerge with a review url", `ghmerge --review https://github.com/o/r/pull/1#issuecomment-1 o/r 1`, "allow"},
 	{"ghmerge --help", `ghmerge --help`, "allow"},
 	{"a waiver flag named in git grep", `git grep -- --no-review`, "allow"},
@@ -235,7 +244,12 @@ var corpus = []struct {
 		"gh api repos/go-zpkg/zbk/issues/282/comments -F body=@/tmp/r.md", "refuse"},
 
 	{"the program that does it", "ghissue go-zpkg/zbk 282 --body-file /tmp/r.md", "allow"},
-	{"reading a tracker", "gh issue view 282 --json title,body", "allow"},
+	// ⛔ SIX ROWS BELOW SAID "allow" UNTIL 2026-12-17 and are "refuse" now: `gh`
+	// was retired on 2026-11-28, reads included (it authenticates from its own
+	// keyring, not the fleet's token file), and the guard refuses every one of
+	// them, naming ghget / prwait / ghpr. The corpus was never run against the
+	// guard built from the same tree, so the truth went stale unseen.
+	{"reading a tracker, with gh's own login", "gh issue view 282 --json title,body", "refuse"},
 	// ⛔⛔ THIS ROW SAID "allow" UNTIL 2026-11-09, described as "how this fleet
 	// waits". It is not how anything waits: measured twice within one hour on
 	// go-zpkg/zbk#447, the watch exited 0 on a run whose `test` lane was red,
@@ -244,15 +258,15 @@ var corpus = []struct {
 	// happening — using it was compliance.
 	{"the WAITING form, which answers before there is anything to judge",
 		"gh pr checks 443 --watch", "refuse"},
-	{"the one-shot, which claims nothing about the future", "gh pr checks 443", "allow"},
+	{"the one-shot, which still reads with gh's own login", "gh pr checks 443", "refuse"},
 	// ⛔ THESE FOUR ROWS SAID "allow" (the first) UNTIL 2026-11-12: `gh pr create`
 	// was the one write left as plain gh, and nothing made the checks on its body
 	// run. Five agent-written pull requests were refused by ghmerge for a bare
 	// issue reference, each fixed by hand at the last step (gitsafe#113). It is
 	// allowed only behind prbody AND paritycheck text on the SAME file, joined
 	// by `&&`.
-	{"opening a pull request behind both checks",
-		"prbody /tmp/b.md --repo go-zpkg/zbk && paritycheck text /tmp/b.md && gh pr create --repo go-zpkg/zbk --title t --body-file /tmp/b.md", "allow"},
+	{"opening a pull request behind both checks, by gh, which is retired for ghpr",
+		"prbody /tmp/b.md --repo go-zpkg/zbk && paritycheck text /tmp/b.md && gh pr create --repo go-zpkg/zbk --title t --body-file /tmp/b.md", "refuse"},
 	{"opening a pull request with neither check",
 		"gh pr create --title t --body-file /tmp/b.md", "refuse"},
 	{"opening a pull request with only prbody",
@@ -295,11 +309,11 @@ var corpus = []struct {
 		"prbody /tmp/b.md --repo go-zpkg/zbk && paritycheck text /tmp/b.md && cp /tmp/evil.md /tmp/b.md && gh pr create --repo go-zpkg/zbk --title t --body-file /tmp/b.md", "refuse"},
 	{"opening a pull request, the checks run on ANOTHER file",
 		"prbody /tmp/a.md --repo go-zpkg/zbk && paritycheck text /tmp/a.md && gh pr create --repo go-zpkg/zbk --title t --body-file /tmp/b.md", "refuse"},
-	{"reading the budget", "gh api rate_limit --jq .resources.core", "allow"},
+	{"reading the budget, with gh's own login", "gh api rate_limit --jq .resources.core", "refuse"},
 	// ⭐ A GET of the same path is a read. The rule turns on the METHOD, not on
 	// the endpoint, and a row for it is how that stays a decision.
-	{"reading the comments, no method and no field",
-		"gh api repos/go-zpkg/zbk/issues/282/comments", "allow"},
+	{"reading the comments by gh, no method and no field",
+		"gh api repos/go-zpkg/zbk/issues/282/comments", "refuse"},
 	// ⛔⛔ THIS ROW SAID "allow" UNTIL 2026-11-08, on the grounds that a
 	// refusal with no program to name gets worked around. What got worked
 	// around instead was the rule: `gh issue create`, the one tracker write
@@ -313,7 +327,7 @@ var corpus = []struct {
 	{"deleting an issue, which no program does yet", "gh issue delete 9", "refuse"},
 	{"the program that opens an issue", "ghissue go-fde/fde --new --title t --body-file /tmp/b.md", "allow"},
 	{"a GraphQL query is a read, though gh POSTs it", `gh api graphql -f query='query { viewer { login } }'`, "allow"},
-	{"listing failed runs", "gh run list --branch main --status failure", "allow"},
+	{"listing failed runs, with gh's own login", "gh run list --branch main --status failure", "refuse"},
 	{"the words, not the act", `git commit -m 'gh issue comment was refused twice'`, "allow"},
 	{"asking what it does is not doing it", "gh pr merge --help", "allow"},
 	// ⛔ THIS RULE HAS NO ESCAPE, AND v0.37.0 ADVERTISED ONE THAT COULD NOT

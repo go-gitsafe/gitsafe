@@ -10,10 +10,20 @@ import (
 // mentionsGated reports whether the line names a gated program anywhere, quoted
 // or not: a line fed to a shell through a pipe can spell the program in text this
 // parse never reads as a command.
-func mentionsGated(cmd string) bool {
+//
+// The raw text is searched (it holds the heredoc bodies the parse drops) and so
+// are the decoded words (`'ghm”erge'` is one word to the shell).
+func mentionsGated(cmd string, cmds [][]waiveenv.Word) bool {
 	for p := range gated {
 		if strings.Contains(cmd, p) {
 			return true
+		}
+		for _, ws := range cmds {
+			for _, w := range ws {
+				if strings.Contains(w.Text, p) {
+					return true
+				}
+			}
 		}
 	}
 	return false
