@@ -140,6 +140,8 @@ func (g *waiveMain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *waiveMain) tagged() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	for _, e := range g.events {
 		if e == "tag" {
 			return true
@@ -174,6 +176,9 @@ func waiveScenario(t *testing.T, g *waiveMain, args ...string) (code int, out, e
 	full := append(append([]string{"-token-file", withToken(t, "t"), "-no-backfill"}, reviewFlags(args)...), args...)
 	full = append(full, "o/r", "3", "v1.0.0")
 	code = run(full, &o, &e)
+	// A dropped connection can leave a handler still writing the fake's state:
+	// wait for every handler to return before the test reads it.
+	srv.Close()
 	return code, o.String(), e.String()
 }
 
