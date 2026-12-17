@@ -26,8 +26,21 @@ import "strings"
 // (`echo "<<'EOF'"`) opens nothing and strips nothing, and a tag is a shell
 // word (`<<'END-MSG'`), not an identifier.
 func StripQuotedHeredocs(cmd string) string {
+	kept, _ := splitQuotedHeredocs(cmd)
+	return kept
+}
+
+// QuotedHeredocBodies is what [StripQuotedHeredocs] removes: the lines of every
+// quoted heredoc body, in order, joined by newlines. A guard that must read the
+// data a program is FED, not only the program, reads these.
+func QuotedHeredocBodies(cmd string) string {
+	_, body := splitQuotedHeredocs(cmd)
+	return body
+}
+
+func splitQuotedHeredocs(cmd string) (kept, body string) {
 	cls := Classify(cmd)
-	var out []string
+	var out, dropped []string
 	for pos := 0; pos <= len(cmd); {
 		end := strings.IndexByte(cmd[pos:], '\n')
 		next := len(cmd) + 1
@@ -37,10 +50,12 @@ func StripQuotedHeredocs(cmd string) string {
 		}
 		if pos >= len(cmd) || cls[pos] != ClassHeredocQuoted {
 			out = append(out, line)
+		} else {
+			dropped = append(dropped, line)
 		}
 		pos = next
 	}
-	return strings.Join(out, "\n")
+	return strings.Join(out, "\n"), strings.Join(dropped, "\n")
 }
 
 // Statements splits cmd on the separators that end a command, keeping order.
