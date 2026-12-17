@@ -73,14 +73,13 @@ func notAcquiredFailures(token, repo string, failed []workflowRun) (jobs []strin
 func rerunFailed(token, repo string, runs []workflowRun, b *budget) error {
 	for _, r := range runs {
 		resp, err := api(token, http.MethodPost, fmt.Sprintf("%s/repos/%s/actions/runs/%d/rerun-failed-jobs", apiBase, repo, r.ID), nil)
-		if err != nil {
-			return err
+		if err == nil {
+			b.noteREST(resp.Header)
+			if resp.StatusCode != http.StatusCreated {
+				err = refused(fmt.Sprintf("re-running the failed jobs of run %d", r.ID), resp)
+			}
+			resp.Body.Close()
 		}
-		b.noteREST(resp.Header)
-		if resp.StatusCode != http.StatusCreated {
-			err = refused(fmt.Sprintf("re-running the failed jobs of run %d", r.ID), resp)
-		}
-		resp.Body.Close()
 		if err != nil {
 			return err
 		}
