@@ -178,6 +178,20 @@ var corpus = []struct {
 	{"a skip behind env", "env MUTSWEEP_SKIP=1 gitpush -u origin topic", "refuse"},
 	{"a skip inside bash -c", "bash -c 'BUILDSCAN_SKIP=1 gitpush -u origin topic'", "refuse"},
 	{"a waiver named in a commit message", "git commit -m 'stop setting MODTIDY_WAIVE=1 on pushes'", "allow"},
+	// ⛔⛔ A HUMAN-ONLY WAIVER FLAG ON ghmerge / ghrelease (2026-12-17, 16th
+	// recurrence of resolve-don't-bypass-gates): `ghmerge --no-release … --no-review
+	// … go-avkit/vpx 32`. Read from the parsed argv, so it is seen through a chain,
+	// an env prefix, a subshell, bash -c and an absolute path.
+	{"ghmerge with both waiver flags", `ghmerge --no-release "no Go change" --no-review "by hand" go-avkit/vpx 32`, "refuse"},
+	{"a waiver flag with =value", `ghmerge --no-review=x o/r 1`, "refuse"},
+	{"a waiver flag after cd and env", `cd /x && FOO=1 ghmerge o/r 1 --waive x`, "refuse"},
+	{"a waiver flag in a subshell", `(ghrelease --issues-waiver x o/r v0.1.0)`, "refuse"},
+	{"a waiver flag inside bash -c", `bash -c 'ghmerge --no-review x o/r 1'`, "refuse"},
+	{"a waiver flag on an absolute path", `~/.local/bin/ghmerge --no-review x o/r 1`, "refuse"},
+	{"ghmerge with a review url", `ghmerge --review https://github.com/o/r/pull/1#issuecomment-1 o/r 1`, "allow"},
+	{"ghmerge --help", `ghmerge --help`, "allow"},
+	{"a waiver flag named in git grep", `git grep -- --no-review`, "allow"},
+	{"a waiver flag echoed", `echo --no-review`, "allow"},
 	// ⛔⛔ AN ssh WITH ITS CHECKS TURNED OFF ON THE COMMAND LINE (2026-11-22, the
 	// cfarm433 host: key differed from known_hosts, ours was rejected, ssh fell
 	// back to a password prompt, the agent was forwarded). A -o overrides the

@@ -2318,6 +2318,20 @@ Code strips leading assignments, and did not fire on `cd X && VAR=1 gitpush ...`
 words after the command word (`echo VAR=1`) are not assignments. When a gate is
 wrong, fix it or file it with `ghissue`.
 
+### `waiveflag`: a human-only waiver flag on `ghmerge` or `ghrelease`
+
+`ghmerge` and `ghrelease` are refused by `guard-bash`, with no escape, when their
+argv carries `--no-review`, `--no-release`, `--waive` or `--issues-waiver` (as
+`--flag value` or `--flag=value`, in any position). The line is read with the same
+parse as `waiveenv`, so it is seen after `&&`, `||` or `;`, behind an env prefix,
+`env`, `sudo` or `timeout`, in a subshell, `$(...)`, `bash -c`, `eval`, and through an
+absolute path to the binary. Quoted text (`git commit -m '... --no-review ...'`),
+`echo --no-review` and `git grep -- --no-review` are not argv of the program and pass.
+These hatches are for the user to run by hand (measured 2026-12-17: an agent ran
+`ghmerge --no-release ... --no-review ... o/r 32`). The resolution is an adversarial
+review comment (full head SHA, a `Verdict:` line, a `Reviewed-by:` line) passed as
+`--review <url>`, and `ghrelease` to tag a Go change.
+
 ### `sshweak`: ssh with its checks turned off on the command line
 
 ssh, scp, sftp and `rsync -e "ssh ..."` are refused by `guard-bash`, with no escape,
