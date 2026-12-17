@@ -41,12 +41,12 @@ func streamShell(cmds [][]waiveenv.Word) (string, bool) {
 			case strings.HasPrefix(w, "-") && len(w) > 1:
 				prevOpt = true
 				continue
-			case wrappers[base], isNumber(w):
-				continue
 			case shells[base] || base == "source" || base == ".":
 				if readsStream(ws[i+1:], shells[base]) {
 					return strings.Join(texts(ws), " "), true
 				}
+			case wrappers[base], isNumber(w):
+				continue
 			}
 			break
 		}

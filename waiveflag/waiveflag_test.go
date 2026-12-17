@@ -77,6 +77,7 @@ func TestEvasionsByClassAreRefused(t *testing.T) {
 		{"dot process substitution", `. <(echo ghrelease)`},
 		{"here-string", `bash <<< "ghmerge x"`},
 		{"stdin device", `echo ghmerge | bash /dev/stdin`},
+		{"stdin shell with an operand", `echo ghmerge | bash -s script.sh`},
 		{"wrapped shell from a pipe", `echo ghmerge | sudo -u me bash`},
 	}
 	for _, r := range rows {
@@ -96,6 +97,7 @@ func TestNearMissesStayAllowed(t *testing.T) {
 		{"substitution not in a gated argv", `echo "$(date)" ; ghmerge --review u o/r 1`},
 		{"substitution in echo", `echo "$(echo --no-review)"`},
 		{"shell runs a script file", `echo ghmerge | bash script.sh`},
+		{"shell -c takes its operand as a command", `echo ghmerge | bash -c /dev/stdin`},
 		{"shell with -c", `bash -c 'ghmerge --review u o/r 1'`},
 		{"pipe into a shell without the program", `echo hi | bash`},
 		{"timeout then echo", `timeout 300s echo --no-review`},
@@ -122,9 +124,15 @@ func TestADurationIsANumber(t *testing.T) {
 	}
 }
 
+func TestAReasonIsItsOwnExplanation(t *testing.T) {
+	if got := (Finding{Reason: "because"}).Why(); got != "because" {
+		t.Errorf("Why() = %q", got)
+	}
+}
+
 func TestAReasonFindingSpeaksForItself(t *testing.T) {
 	f := Check(`ghmerge $f o/r 1`)
-	if f.Why() == "" || f.Flag != "" || f.Program != "ghmerge" {
+	if !f.Found() || !(Finding{Reason: "r"}).Found() || (Finding{}).Found() || f.Why() == "" || f.Flag != "" || f.Program != "ghmerge" {
 		t.Errorf("finding = %+v", f)
 	}
 }

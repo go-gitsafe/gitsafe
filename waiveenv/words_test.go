@@ -62,6 +62,40 @@ func TestAnInsideSubstitutionOfDoubleQuotesIsACommandOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestASubstitutionIsCutAtItsOwnClosingParenthesis(t *testing.T) {
+	got := Commands(`echo "$(a $(b) c)" d`)
+	if len(got) == 0 || !reflect.DeepEqual(got[0], []string{"echo", "$(a $(b) c)", "d"}) {
+		t.Errorf("words = %q", got)
+	}
+	if !hasCommand(got, []string{"c"}) {
+		t.Errorf("the outer body was cut at the inner parenthesis: %q", got)
+	}
+}
+
+func hasCommand(all [][]string, want []string) bool {
+	for _, c := range all {
+		if reflect.DeepEqual(c, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestASubstitutionBodyIsReadAsTyped(t *testing.T) {
+	// Inside $( ) a backslash pair stays a backslash pair for the inner parse;
+	// inside backticks it is first reduced.
+	if got := Commands(`echo "$(echo a\\b)"`); !hasCommand(got, []string{"echo", `a\b`}) {
+		t.Errorf("dollar-paren body: %q", got)
+	}
+	// An unterminated substitution keeps its last character.
+	if got := Commands(`echo "$(ghmerge x`); !hasCommand(got, []string{"ghmerge", "x"}) {
+		t.Errorf("unterminated dollar-paren: %q", got)
+	}
+	if got := Commands("echo \"`ghmerge x"); !hasCommand(got, []string{"ghmerge", "x"}) {
+		t.Errorf("unterminated backtick: %q", got)
+	}
+}
+
 func TestABackslashNewlineIsRemovedLikeBash(t *testing.T) {
 	for _, r := range []struct{ in, want string }{
 		{"--no-\\\nreview", "--no-review"},

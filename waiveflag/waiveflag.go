@@ -165,4 +165,16 @@ func isIdent(s string) bool {
 // optional one-letter unit s, m, h or d.
 var durationRe = regexp.MustCompile(`(?i)^[+-]?(0x([0-9a-f]+\.?[0-9a-f]*|\.[0-9a-f]+)(p[+-]?[0-9]+)?|([0-9]+\.?[0-9]*|\.[0-9]+)(e[+-]?[0-9]+)?|inf(inity)?|nan)[smhd]?$`)
 
-func isNumber(s string) bool { return durationRe.MatchString(s) }
+// isNumber reports whether s is a wrapper's numeric argument: plain digits, or
+// any other DURATION form.
+func isNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if (s[i] < '0' || s[i] > '9') && s[i] != '.' {
+			return durationRe.MatchString(s)
+		}
+	}
+	return true
+}
