@@ -467,11 +467,21 @@ func commands(cmd string) [][]word {
 				i++
 			}
 			i--
+		case c == '&' && (i > 0 && (rs[i-1] == '>' || rs[i-1] == '<') || i+1 < len(rs) && rs[i+1] == '>'):
+			// The & of a descriptor duplication (2>&1) or of &> is part of a
+			// redirection, not the end of a command.
+			inWord = true
+			raw.WriteRune(c)
+			text.WriteRune(c)
 		case c == '\n' || c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '`':
 			endCommand()
 		default:
 			inWord = true
-			if c == '$' {
+			// An unquoted $, glob character or brace list is rewritten by the
+			// shell before the program runs (Bash manual, "Shell Expansions").
+			if c == '$' || c == '*' || c == '?' || c == '[' && strings.Trim(text.String(), "[") != "" ||
+				c == ',' && strings.Contains(text.String(), "{") ||
+				c == '.' && strings.HasSuffix(text.String(), ".") && strings.Contains(text.String(), "{") {
 				expands = true
 			}
 			raw.WriteRune(c)

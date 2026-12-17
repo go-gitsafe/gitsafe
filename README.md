@@ -2325,8 +2325,31 @@ argv carries `--no-review`, `--no-release`, `--waive` or `--issues-waiver` (as
 `--flag value` or `--flag=value`, in any position). The line is read with the same
 parse as `waiveenv`, so it is seen after `&&`, `||` or `;`, behind an env prefix,
 `env`, `sudo` or `timeout`, in a subshell, `$(...)`, `bash -c`, `eval`, and through an
-absolute path to the binary. Quoted text (`git commit -m '... --no-review ...'`),
-`echo --no-review` and `git grep -- --no-review` are not argv of the program and pass.
+absolute path to the binary. That is the first layer, and it resolves the program.
+
+Because resolving the program is a list that spellings walk around (a variable, a
+wrapper nobody listed, a redirection before the name, an alias, a function), two
+more layers refuse by what the line HOLDS, whatever the program in front of it:
+
+1. **Token layer.** A waiver flag, or the name of a waiver variable (`*_SKIP`,
+   `*_WAIVE`, `*_WAIVER`), held as a token anywhere in the line, after the quote and
+   escape decoding, is refused under any program, with no escape. A word with spaces
+   (a script handed to a shell) is searched whole and a brace list holds its members.
+   This changes an older rule on purpose: `echo --no-review` and a commit message that
+   mentions the flag are now refused too. Write such text to a file.
+2. **Opaque-construct layer**, on a line that names `ghmerge` or `ghrelease`: refused are
+   what the gate cannot read statically, namely a process substitution, a program name
+   built at run time (a variable, a substitution, a glob, a brace list, zsh `=name`,
+   also after assignments and redirections), and an expansion in the words of a
+   program that runs another (`eval`, `bash -c`, `env`, `xargs`, `find`, `coproc`,
+   `noglob`, an interpreter), and a script fed to a shell from a stream.
+
+**What a text gate cannot close.** A line that builds BOTH the program name and the
+flag at run time, with no literal of either (a name and a flag assembled by `printf`
+and piped to a shell, say) holds nothing for a parse to match. No text gate closes
+it, and this one does not claim to. The real gate belongs inside `ghmerge` and
+`ghrelease` themselves (for example refusing the waiver flags when standard input is
+not a terminal); it is proposed separately on go-fleettools/fleettools.
 These hatches are for the user to run by hand (measured 2026-12-17: an agent ran
 `ghmerge --no-release ... --no-review ... o/r 32`). The resolution is an adversarial
 review comment (full head SHA, a `Verdict:` line, a `Reviewed-by:` line) passed as

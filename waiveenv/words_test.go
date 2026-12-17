@@ -152,3 +152,41 @@ func TestWordsSayWhatBashExpands(t *testing.T) {
 		}
 	}
 }
+
+// A glob character or a brace list written unquoted is rewritten by the shell,
+// and the same text quoted or escaped is not; a descriptor duplication keeps its
+// & and does not end the command.
+func TestWordsSayWhatTheShellRewrites(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want bool
+	}{
+		{`a*`, true}, {`a?`, true}, {`a[b]`, true}, {`{a,b}`, true}, {`{1..3}`, true}, {`a$b`, true},
+		{`'a*'`, false}, {`"a?"`, false}, {`a\*`, false}, {`[`, false}, {`[[`, false}, {`{`, false}, {`{a}`, false}, {`a.b`, false}, {`.`, false}, {`..`, false},
+	} {
+		ws := Words(c.in)
+		if len(ws) != 1 || len(ws[0]) != 1 || ws[0][0].Expands != c.want {
+			t.Errorf("Words(%q) = %+v, want Expands=%v", c.in, ws, c.want)
+		}
+	}
+	for _, c := range []struct {
+		in   string
+		want []string
+	}{
+		{`a 2>&1 b`, []string{"a", "2>&1", "b"}},
+		{`a >&2 b`, []string{"a", ">&2", "b"}},
+		{`a &>f b`, []string{"a", "&>f", "b"}},
+		{`a && b`, nil},
+		{`a & b`, nil},
+	} {
+		if c.want == nil {
+			if got := Words(c.in); len(got) != 2 {
+				t.Errorf("Words(%q) = %+v, want two commands", c.in, got)
+			}
+			continue
+		}
+		if got := Commands(c.in); len(got) != 1 || !reflect.DeepEqual(got[0], c.want) {
+			t.Errorf("Commands(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

@@ -70,16 +70,31 @@ var shells = map[string]bool{"bash": true, "sh": true, "zsh": true, "dash": true
 // Check parses cmd and returns the first waiver flag, or a zero Finding.
 func Check(cmd string) Finding {
 	cmds := waiveenv.Words(cmd)
-	for _, ws := range cmds {
-		if f := scan(ws); f.Found() {
-			return f
-		}
+	if f := resolve(cmds); f.Found() {
+		return f
+	}
+	if f := tokens(cmds); f.Found() {
+		return f
 	}
 	// A script that comes from a stream cannot be read here; with a gated
 	// program named on the line, it may be that program's command.
 	if mentionsGated(cmd) {
+		if f := opaque(cmd, cmds); f.Found() {
+			return f
+		}
 		if m, ok := streamShell(cmds); ok {
 			return Finding{Program: "ghmerge or ghrelease", Match: m, Reason: "the line names ghmerge or ghrelease and feeds a shell its script from a stream (a pipe, a here-string, a process substitution), which this guard cannot read"}
+		}
+	}
+	return Finding{}
+}
+
+// resolve is the first layer: it finds which program each command runs, through
+// the wrappers it knows, and reads that program's arguments.
+func resolve(cmds [][]waiveenv.Word) Finding {
+	for _, ws := range cmds {
+		if f := scan(ws); f.Found() {
+			return f
 		}
 	}
 	return Finding{}

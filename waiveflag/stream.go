@@ -75,6 +75,8 @@ func readsStream(rest []waiveenv.Word, isShell bool) bool {
 			}
 		case w == "-" || strings.HasPrefix(w, "/dev/"):
 			return true
+		case isShell && (w == "-o" || w == "+o" || w == "-O" || w == "+O" || w == "--rcfile" || w == "--init-file"):
+			i++ // an option that takes the next word as its value, not a script file
 		case strings.HasPrefix(w, "--"):
 		case strings.HasPrefix(w, "-") && isShell:
 			if strings.Contains(w, "c") {

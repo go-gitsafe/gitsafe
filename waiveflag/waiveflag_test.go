@@ -1,6 +1,14 @@
 package waiveflag
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/go-gitsafe/gitsafe/waiveenv"
+)
+
+// resolved runs only the first layer (the program-resolving scan): the token
+// layer would refuse every row that spells a flag, and hide a regression in it.
+func resolved(cmd string) Finding { return resolve(waiveenv.Words(cmd)) }
 
 func TestRefused(t *testing.T) {
 	rows := []struct{ name, cmd, flag string }{
@@ -35,7 +43,7 @@ func TestRefused(t *testing.T) {
 		{"xargs", `echo o/r | xargs ghmerge --waive x`, "--waive"},
 	}
 	for _, r := range rows {
-		f := Check(r.cmd)
+		f := resolved(r.cmd)
 		if !f.Found() || f.Flag != r.flag {
 			t.Errorf("%s: Check(%q) = %+v, want flag %s", r.name, r.cmd, f, r.flag)
 		}
@@ -47,7 +55,7 @@ func TestEvasionsByClassAreRefused(t *testing.T) {
 		{"ansi-c word", `ghmerge $'--no-review' "x" o/r 1`},
 		{"ansi-c hex", `ghmerge $'\x2d\x2dno-review' "x" o/r 1`},
 		{"ansi-c octal", `ghmerge $'\055\055no-review' "x" o/r 1`},
-		{"ansi-c unicode", `ghmerge $'--no-review' "x" o/r 1`},
+		{"ansi-c unicode", "ghmerge $'" + string(rune(92)) + "u002d" + string(rune(92)) + "u002dno-review' x o/r 1"},
 		{"ansi-c spliced", `ghmerge --no-$'review' "x" o/r 1`},
 		{"ansi-c program", `$'ghmerge' --no-review x o/r 1`},
 		{"locale quotes", `ghmerge $"--no-review" x o/r 1`},
@@ -93,14 +101,11 @@ func TestNearMissesStayAllowed(t *testing.T) {
 		{"single-quoted dollar", `ghmerge --review 'https://x/y$z' o/r 1`},
 		{"escaped dollar", `ghmerge --review https://x/y\$z o/r 1`},
 		{"ansi-c harmless word", `ghmerge --review $'https://x/y' o/r 1`},
-		{"ansi-c in a commit message", `git commit -m $'ghmerge --no-review'`},
 		{"substitution not in a gated argv", `echo "$(date)" ; ghmerge --review u o/r 1`},
-		{"substitution in echo", `echo "$(echo --no-review)"`},
 		{"shell runs a script file", `echo ghmerge | bash script.sh`},
 		{"shell -c takes its operand as a command", `echo ghmerge | bash -c /dev/stdin`},
 		{"shell with -c", `bash -c 'ghmerge --review u o/r 1'`},
 		{"pipe into a shell without the program", `echo hi | bash`},
-		{"timeout then echo", `timeout 300s echo --no-review`},
 		{"continuation in an allowed line", "ghmerge --review \\\nhttps://x/y o/r 1"},
 		{"local file as stdin-free source", `source ./env.sh; ghmerge --review u o/r 1`},
 	}
@@ -111,16 +116,106 @@ func TestNearMissesStayAllowed(t *testing.T) {
 	}
 }
 
+// The second layer: a flag or a waiver variable name held as a token is refused
+// whatever the program in front of it, and each row fails without the rule.
+func TestATokenIsRefusedUnderAnyProgram(t *testing.T) {
+	for _, c := range []string{
+		`echo --no-review`,
+		`git commit -m 'never pass --no-review to ghmerge'`,
+		`git commit -m $'ghmerge --no-review'`,
+		`git grep -- --waive`,
+		`gitpush --issues-waiver x origin topic`,
+		`echo "$(echo --no-release)"`,
+		`timeout 300s echo --no-review`,
+		`ghmerge {--no-review,reason} o/r 1`,
+		`g=ghmerge; $g --no-review x o/r 1`,
+		`echo 'ghmerge --no-review x' | bash -o pipefail`,
+		`echo BUILDSCAN_SKIP`,
+		`printf -v MODTIDY_WAIVE 1`,
+		`export {BUILDSCAN_SKIP,X}=1`,
+		`n=BUILDSCAN_SKIP; export "$n=1"`,
+		`env -S 'X_WAIVER=1 gitpush'`,
+	} {
+		f := Check(c)
+		if !f.Found() {
+			t.Errorf("allowed: %q", c)
+		}
+		if f.Flag == "" && f.Reason == "" {
+			t.Errorf("no explanation: %q", c)
+		}
+	}
+	if !contains(Check(`echo BUILDSCAN_SKIP`).Why(), "waiver variable") {
+		t.Error("a variable name is refused without its explanation")
+	}
+	if f := Check(`echo --waive`); f.Flag != "--waive" || f.Program == "" || !contains(f.String(), "--waive") {
+		t.Errorf("finding = %+v", f)
+	}
+}
+
+// The third layer, on a line that names ghmerge or ghrelease: what this guard
+// cannot read statically is refused, one row per construct.
+func TestAnOpaqueConstructOnAGatedLineIsRefused(t *testing.T) {
+	for _, c := range []string{
+		`eval "$x"; ghmerge o/r 1`,
+		`x=1; bash -c "$x"; ghmerge o/r 1`,
+		`eval "${p@P}"; ghmerge o/r 1`,
+		`$g o/r 1; ghmerge o/r 1`,
+		`gh${g} o/r 1; ghmerge o/r 1`,
+		`$(echo x) o/r 1; ghmerge o/r 1`,
+		`=zshname o/r 1; ghmerge o/r 1`,
+		`gh* o/r 1; ghmerge o/r 1`,
+		`gh{a,b} o/r 1; ghmerge o/r 1`,
+		`gh{1..2} o/r 1; ghmerge o/r 1`,
+		`>/dev/null $g; ghmerge o/r 1`,
+		`2>&1 $g; ghmerge o/r 1`,
+		`> /dev/null $g; ghmerge o/r 1`,
+		`A=1 $g; ghmerge o/r 1`,
+		`f(){ "$@"; }; ghmerge o/r 1`,
+		`env "$X" ghmerge o/r 1`,
+		`xargs "$X"; ghmerge o/r 1`,
+		`find . -exec "$X" ; ghmerge o/r 1`,
+		`bash <(echo hi); ghmerge o/r 1`,
+		`cat >(wc); ghmerge o/r 1`,
+		`ghmerge o/r 1 ghmerge?`,
+		`ghmerge o/r 1 gh[m]erge`,
+	} {
+		if f := Check(c); !f.Found() || f.Reason == "" {
+			t.Errorf("not refused with a reason: %q: %+v", c, f)
+		}
+	}
+	for _, c := range []string{
+		`cd "$D" && ghmerge --review u o/r 1`,
+		`ls *.go; ghmerge --review u o/r 1`,
+		`[ -f x ] && ghmerge --review u o/r 1`,
+		`[[ -f x ]] && ghmerge --review u o/r 1`,
+		`ghmerge --review u o/r 1 > /dev/null`,
+		`>/dev/null ghmerge --review u o/r 1`,
+		`A=1 ghmerge --review u o/r 1`,
+		`echo "$x"`,
+		`eval "$x"`,
+	} {
+		if f := Check(c); f.Found() {
+			t.Errorf("refused: %q: %+v", c, f)
+		}
+	}
+}
+
 func TestAStreamShellBehindAssignmentsAndLongOptions(t *testing.T) {
 	for _, c := range []string{
 		"echo ghmerge | FOO=1 bash -s",
 		"echo ghmerge | bash --norc -s",
+		"echo ghmerge | bash -o pipefail",
+		"echo ghmerge | bash +o pipefail",
+		"echo ghmerge | bash -O extglob",
+		"echo ghmerge | bash +O extglob",
+		"echo ghmerge | bash --rcfile x",
+		"echo ghmerge | bash --init-file x",
 	} {
 		if !Check(c).Found() {
 			t.Errorf("not refused: %q", c)
 		}
 	}
-	for _, c := range []string{"sudo", "FOO=1", "FOO=1 sudo"} {
+	for _, c := range []string{"sudo", "FOO=1", "FOO=1 sudo", "echo ghmerge | bash -o pipefail script.sh", "echo ghmerge | bash -O extglob script.sh", "echo ghmerge | sh -o pipefail script.sh"} {
 		if Check(c).Found() {
 			t.Errorf("refused: %q", c)
 		}
@@ -159,16 +254,10 @@ func TestAllowed(t *testing.T) {
 		{"help", `ghmerge --help`},
 		{"ghrelease plain", `ghrelease o/r v0.1.0`},
 		{"commit file", `git commit -F msg.txt`},
-		{"commit message names it", `git commit -m 'never pass --no-review to ghmerge'`},
-		{"git grep", `git grep -- --no-review`},
-		{"git grep pattern", `git grep -n "ghmerge --no-review"`},
-		{"echo", `echo --no-review`},
-		{"echo ghmerge", `echo ghmerge --no-review`},
-		{"another program", `gitpush --waive x origin topic`},
 		{"empty", ``},
 		{"comment", `ghmerge --review u o/r 1 # --no-review`},
-		{"quoted heredoc", "cat <<'EOF'\nghmerge --no-review x\nEOF"},
-		{"sudo then echo", `sudo -u me echo ghmerge --no-review`},
+		{"longer option names", `ghmerge --no-review-x --waived --issues-waivers x o/r 1`},
+		{"a name that is no waiver variable", `echo MY_SKIPPED_X lowercase_SKIP FOO_SKIPS`},
 		{"bash -c harmless", `bash -c 'ghmerge --review u o/r 1'`},
 	}
 	for _, r := range rows {
@@ -181,10 +270,10 @@ func TestAllowed(t *testing.T) {
 // Both sides of the dash-word guard: an option word is skipped only behind a
 // wrapper; a dash word that opens a line is not in command position.
 func TestADashWordIsSkippedOnlyBehindAWrapper(t *testing.T) {
-	if f := Check(`-x ghmerge --no-review x o/r 1`); f.Found() {
+	if f := resolved(`-x ghmerge --no-review x o/r 1`); f.Found() {
 		t.Errorf("a leading dash word read as a wrapper option: %+v", f)
 	}
-	if f := Check(`sudo -E ghmerge --no-review x o/r 1`); !f.Found() {
+	if f := resolved(`sudo -E ghmerge --no-review x o/r 1`); !f.Found() {
 		t.Error("a wrapper option was not skipped")
 	}
 }
