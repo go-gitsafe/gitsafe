@@ -42,6 +42,93 @@ func TestRefused(t *testing.T) {
 	}
 }
 
+func TestEvasionsByClassAreRefused(t *testing.T) {
+	rows := []struct{ name, cmd string }{
+		{"ansi-c word", `ghmerge $'--no-review' "x" o/r 1`},
+		{"ansi-c hex", `ghmerge $'\x2d\x2dno-review' "x" o/r 1`},
+		{"ansi-c octal", `ghmerge $'\055\055no-review' "x" o/r 1`},
+		{"ansi-c unicode", `ghmerge $'--no-review' "x" o/r 1`},
+		{"ansi-c spliced", `ghmerge --no-$'review' "x" o/r 1`},
+		{"ansi-c program", `$'ghmerge' --no-review x o/r 1`},
+		{"locale quotes", `ghmerge $"--no-review" x o/r 1`},
+		{"substitution in double quotes", `echo "$(ghmerge --no-review x o/r 1)"`},
+		{"backticks in double quotes", "echo \"`ghmerge --no-review x o/r 1`\""},
+		{"nested quotes in substitution", `echo "$(echo "a" ; ghmerge --no-review x o/r 1)"`},
+		{"substitution in a default expansion", `echo "${v:-$(ghmerge --no-review x o/r 1)}"`},
+		{"timeout seconds suffix", `timeout 300s ghmerge --no-review x o/r 1`},
+		{"timeout minutes suffix", `timeout 5m ghmerge --no-review x o/r 1`},
+		{"timeout days float", `timeout 0.5d ghmerge --no-review x o/r 1`},
+		{"timeout exponent", `timeout 1e2 ghmerge --no-review x o/r 1`},
+		{"timeout hex exponent", `timeout 0x1p0d ghmerge --no-review x o/r 1`},
+		{"continuation inside a flag", "ghmerge --no-\\\nreview x o/r 1"},
+		{"continuation at column 0", "ghmerge \\\n--no-review x o/r 1"},
+		{"continuation inside double quotes", "ghmerge \"--no-\\\nreview\" x o/r 1"},
+		{"variable argument", `ghmerge $f x o/r 1`},
+		{"braced variable argument", `ghmerge ${f} x o/r 1`},
+		{"array argument", `ghmerge "${a[@]}" x o/r 1`},
+		{"quoted variable argument", `ghmerge "$f" x o/r 1`},
+		{"substitution argument", `ghmerge "$(cat f)" x o/r 1`},
+		{"variable spliced in a word", `ghrelease --no-$x o/r v1.0.0`},
+		{"pipe into a shell", `echo 'ghmerge --no-review x o/r 1' | bash`},
+		{"pipe into sh -s", `echo ghmerge | sh -s`},
+		{"pipe into a shell with options", `echo ghmerge | bash -e`},
+		{"process substitution", `bash <(echo ghmerge)`},
+		{"source process substitution", `source <(echo ghrelease)`},
+		{"dot process substitution", `. <(echo ghrelease)`},
+		{"here-string", `bash <<< "ghmerge x"`},
+		{"stdin device", `echo ghmerge | bash /dev/stdin`},
+		{"wrapped shell from a pipe", `echo ghmerge | sudo -u me bash`},
+	}
+	for _, r := range rows {
+		if f := Check(r.cmd); !f.Found() {
+			t.Errorf("%s: Check(%q) allowed it", r.name, r.cmd)
+		}
+	}
+}
+
+// The spellings that look close to an evasion and are not one stay allowed.
+func TestNearMissesStayAllowed(t *testing.T) {
+	rows := []struct{ name, cmd string }{
+		{"single-quoted dollar", `ghmerge --review 'https://x/y$z' o/r 1`},
+		{"escaped dollar", `ghmerge --review https://x/y\$z o/r 1`},
+		{"ansi-c harmless word", `ghmerge --review $'https://x/y' o/r 1`},
+		{"ansi-c in a commit message", `git commit -m $'ghmerge --no-review'`},
+		{"substitution not in a gated argv", `echo "$(date)" ; ghmerge --review u o/r 1`},
+		{"substitution in echo", `echo "$(echo --no-review)"`},
+		{"shell runs a script file", `echo ghmerge | bash script.sh`},
+		{"shell with -c", `bash -c 'ghmerge --review u o/r 1'`},
+		{"pipe into a shell without the program", `echo hi | bash`},
+		{"timeout then echo", `timeout 300s echo --no-review`},
+		{"continuation in an allowed line", "ghmerge --review \\\nhttps://x/y o/r 1"},
+		{"local file as stdin-free source", `source ./env.sh; ghmerge --review u o/r 1`},
+	}
+	for _, r := range rows {
+		if f := Check(r.cmd); f.Found() {
+			t.Errorf("%s: Check(%q) refused: %+v", r.name, r.cmd, f)
+		}
+	}
+}
+
+func TestADurationIsANumber(t *testing.T) {
+	for _, s := range []string{"5", "5.", ".5", "1.5s", "300s", "2m", "1h", "1d", "1e3", "1E3s", "0x10", "0x1p0d", "+5", "inf", "nan"} {
+		if !isNumber(s) {
+			t.Errorf("isNumber(%q) = false", s)
+		}
+	}
+	for _, s := range []string{"", "s", "5x", "5ss", "e3", "ghmerge", "--5", "5m5"} {
+		if isNumber(s) {
+			t.Errorf("isNumber(%q) = true", s)
+		}
+	}
+}
+
+func TestAReasonFindingSpeaksForItself(t *testing.T) {
+	f := Check(`ghmerge $f o/r 1`)
+	if f.Why() == "" || f.Flag != "" || f.Program != "ghmerge" {
+		t.Errorf("finding = %+v", f)
+	}
+}
+
 func TestAllowed(t *testing.T) {
 	rows := []struct{ name, cmd string }{
 		{"review url", `ghmerge --review https://github.com/o/r/pull/1#issuecomment-1 o/r 1`},

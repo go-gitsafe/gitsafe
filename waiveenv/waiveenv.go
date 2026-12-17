@@ -59,6 +59,16 @@ type word struct {
 	raw    string // as typed, quotes included
 	text   string // quotes removed
 	single bool   // holds a single-quoted part: no substitution happens in it
+	// expands is set when bash will expand part of the word at run time: an
+	// unquoted or double-quoted $ (a variable, a command substitution) or a
+	// backtick. A word that expands is not what it looks like here.
+	expands bool
+}
+
+// Word is a word of a simple command as another rule reads it.
+type Word struct {
+	Text    string // quotes removed, $'...' decoded
+	Expands bool   // bash expands part of it at run time, so Text is not its value
 }
 
 // wrappers run the words after them as a command; the assignment they take (env)
@@ -191,20 +201,190 @@ func Commands(cmd string) [][]string {
 	return out
 }
 
+// Words is [Commands] with, for each word, whether bash expands part of it at
+// run time.
+func Words(cmd string) [][]Word {
+	var out [][]Word
+	for _, ws := range commands(shellcmd.StripQuotedHeredocs(cmd)) {
+		words := make([]Word, len(ws))
+		for i, w := range ws {
+			words[i] = Word{Text: w.text, Expands: w.expands}
+		}
+		out = append(out, words)
+	}
+	return out
+}
+
+// skipSingle returns the index of the quote closing the single-quoted text
+// whose first character is at i (or len(rs)).
+func skipSingle(rs []rune, i int) int {
+	for i < len(rs) && rs[i] != '\'' {
+		i++
+	}
+	return i
+}
+
+// skipDouble returns the index of the quote closing the double-quoted text whose
+// first character is at i (or len(rs)); a substitution inside is skipped whole.
+func skipDouble(rs []rune, i int) int {
+	for i < len(rs) && rs[i] != '"' {
+		switch {
+		case rs[i] == '\\':
+			i++
+		case rs[i] == '$' && i+1 < len(rs) && rs[i+1] == '(':
+			i = skipSubst(rs, i)
+		case rs[i] == '`':
+			i = skipTick(rs, i)
+		}
+		i++
+	}
+	return i
+}
+
+// skipSubst returns the index of the ) closing the $( at i (or len(rs)-1).
+func skipSubst(rs []rune, i int) int {
+	depth := 1
+	for i += 2; i < len(rs); i++ {
+		switch rs[i] {
+		case '\\':
+			i++
+		case '\'':
+			i = skipSingle(rs, i+1)
+		case '"':
+			i = skipDouble(rs, i+1)
+		case '`':
+			i = skipTick(rs, i)
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(rs) - 1
+}
+
+// skipTick returns the index of the backtick closing the one at i (or len(rs)-1).
+func skipTick(rs []rune, i int) int {
+	for i++; i < len(rs); i++ {
+		if rs[i] == '\\' {
+			i++
+		} else if rs[i] == '`' {
+			return i
+		}
+	}
+	return len(rs) - 1
+}
+
+// ansiC decodes the body of a $'...' word, whose first character is at i, as
+// bash does (Bash manual, "ANSI-C Quoting"). It returns the bytes and the index
+// of the closing quote (or len(rs)). A NUL ends the value, as it does in bash.
+func ansiC(rs []rune, i int) ([]byte, int) {
+	var out []byte
+	nul := false
+	put := func(b ...byte) {
+		for _, c := range b {
+			if c == 0 {
+				nul = true
+			}
+			if !nul {
+				out = append(out, c)
+			}
+		}
+	}
+	digits := func(j, max, base int) (v, n int) {
+		for n < max && j+n < len(rs) {
+			d := strings.IndexRune("0123456789abcdef", toLower(rs[j+n]))
+			if d < 0 || d >= base {
+				break
+			}
+			v = v*base + d
+			n++
+		}
+		return v, n
+	}
+	for ; i < len(rs) && rs[i] != '\''; i++ {
+		c := rs[i]
+		if c != '\\' || i+1 >= len(rs) {
+			put([]byte(string(c))...)
+			continue
+		}
+		i++
+		e := rs[i]
+		switch {
+		case e == 'a':
+			put(7)
+		case e == 'b':
+			put(8)
+		case e == 'e' || e == 'E':
+			put(27)
+		case e == 'f':
+			put(12)
+		case e == 'n':
+			put('\n')
+		case e == 'r':
+			put('\r')
+		case e == 't':
+			put('\t')
+		case e == 'v':
+			put(11)
+		case e == '\\' || e == '\'' || e == '"' || e == '?':
+			put(byte(e))
+		case e >= '0' && e <= '7':
+			v, n := digits(i, 3, 8)
+			put(byte(v))
+			i += n - 1
+		case e == 'x':
+			if v, n := digits(i+1, 2, 16); n > 0 {
+				put(byte(v))
+				i += n
+			} else {
+				put('\\', 'x')
+			}
+		case e == 'u' || e == 'U':
+			max := 4
+			if e == 'U' {
+				max = 8
+			}
+			if v, n := digits(i+1, max, 16); n > 0 {
+				put([]byte(string(rune(v)))...)
+				i += n
+			} else {
+				put('\\', byte(e))
+			}
+		case e == 'c' && i+1 < len(rs):
+			i++
+			put(byte(rs[i]) & 0x1f)
+		default:
+			put('\\')
+			put([]byte(string(e))...)
+		}
+	}
+	return out, i
+}
+
+func toLower(r rune) rune {
+	if r >= 'A' && r <= 'Z' {
+		return r + 'a' - 'A'
+	}
+	return r
+}
+
 // commands splits cmd into simple commands at unquoted ; & | ( ) ` and newlines,
 // dropping comments, and cuts each into words that remember their quoting.
 func commands(cmd string) [][]word {
 	var out [][]word
 	var cur []word
 	var raw, text strings.Builder
-	single, inWord := false, false
+	single, inWord, expands := false, false, false
 	flushWord := func() {
 		if inWord {
-			cur = append(cur, word{raw: raw.String(), text: text.String(), single: single})
+			cur = append(cur, word{raw: raw.String(), text: text.String(), single: single, expands: expands})
 		}
 		raw.Reset()
 		text.Reset()
-		single, inWord = false, false
+		single, inWord, expands = false, false, false
 	}
 	endCommand := func() {
 		flushWord()
@@ -213,10 +393,28 @@ func commands(cmd string) [][]word {
 		}
 		cur = nil
 	}
+	// A command substitution inside double quotes runs a command: it is cut out
+	// and read as commands of its own (Bash manual, "Double Quotes": $ and `
+	// keep their meaning inside them).
+	var hoisted [][]word
 	rs := []rune(cmd)
 	for i := 0; i < len(rs); i++ {
 		c := rs[i]
 		switch {
+		case c == '\\' && i+1 < len(rs) && rs[i+1] == '\n':
+			// A line continuation: the pair is removed (Bash manual, "Escape
+			// Character").
+			i++
+		case c == '$' && i+1 < len(rs) && rs[i+1] == '\'':
+			// ANSI-C quoting: the word is the decoded text, never expanded.
+			inWord, single = true, true
+			body, end := ansiC(rs, i+2)
+			raw.WriteString(string(rs[i:min(end+1, len(rs))]))
+			text.Write(body)
+			i = end
+		case c == '$' && i+1 < len(rs) && rs[i+1] == '"':
+			// Locale translation: the same as the double quotes without the $.
+			raw.WriteRune(c)
 		case c == '\\' && i+1 < len(rs):
 			inWord = true
 			raw.WriteRune(c)
@@ -242,6 +440,19 @@ func commands(cmd string) [][]word {
 				if rs[i] == '\\' && i+1 < len(rs) {
 					raw.WriteRune(rs[i])
 					i++
+					if rs[i] == '\n' {
+						raw.WriteRune(rs[i])
+						continue
+					}
+				} else if rs[i] == '$' || rs[i] == '`' {
+					expands = true
+					if end := skipSubstAt(rs, i); end > i {
+						hoisted = append(hoisted, commands(substBody(rs, i, end))...)
+						raw.WriteString(string(rs[i : end+1]))
+						text.WriteString(string(rs[i : end+1]))
+						i = end
+						continue
+					}
 				}
 				raw.WriteRune(rs[i])
 				text.WriteRune(rs[i])
@@ -260,10 +471,48 @@ func commands(cmd string) [][]word {
 			endCommand()
 		default:
 			inWord = true
+			if c == '$' {
+				expands = true
+			}
 			raw.WriteRune(c)
 			text.WriteRune(c)
 		}
 	}
 	endCommand()
-	return out
+	return append(out, hoisted...)
+}
+
+// skipSubstAt returns the index closing the substitution that opens at i ($( or
+// a backtick), or i when none opens there.
+func skipSubstAt(rs []rune, i int) int {
+	switch {
+	case rs[i] == '`':
+		return skipTick(rs, i)
+	case rs[i] == '$' && i+1 < len(rs) && rs[i+1] == '(':
+		return skipSubst(rs, i)
+	}
+	return i
+}
+
+// substBody is the command text between the delimiters of the substitution at
+// rs[i:end+1]; inside backticks, \` \\ and \$ are unescaped first.
+func substBody(rs []rune, i, end int) string {
+	if rs[i] == '$' {
+		if rs[end] != ')' {
+			return string(rs[i+2 : end+1])
+		}
+		return string(rs[i+2 : end])
+	}
+	body := rs[i+1 : end]
+	if rs[end] != '`' {
+		body = rs[i+1 : end+1]
+	}
+	var b strings.Builder
+	for j := 0; j < len(body); j++ {
+		if body[j] == '\\' && j+1 < len(body) && (body[j+1] == '`' || body[j+1] == '\\' || body[j+1] == '$') {
+			j++
+		}
+		b.WriteRune(body[j])
+	}
+	return b.String()
 }

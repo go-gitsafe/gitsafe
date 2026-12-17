@@ -18,6 +18,7 @@ package waiveflag
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/go-gitsafe/gitsafe/waiveenv"
@@ -40,13 +41,17 @@ type Finding struct {
 	Flag    string // the flag, without any =value
 	Program string // ghmerge or ghrelease
 	Match   string // the word as typed
+	Reason  string // set instead of Flag when the line hides its argv from this parse
 }
 
-// Found reports whether a waiver flag was found.
-func (f Finding) Found() bool { return f.Flag != "" }
+// Found reports whether a waiver flag, or a line that hides its argv, was found.
+func (f Finding) Found() bool { return f.Flag != "" || f.Reason != "" }
 
 // Why is the reason, in a sentence.
 func (f Finding) Why() string {
+	if f.Reason != "" {
+		return f.Reason
+	}
 	return "it passes " + f.Flag + " to " + f.Program + ", a flag that waives a fleet gate and is for the user to run by hand"
 }
 
@@ -64,15 +69,24 @@ var shells = map[string]bool{"bash": true, "sh": true, "zsh": true, "dash": true
 
 // Check parses cmd and returns the first waiver flag, or a zero Finding.
 func Check(cmd string) Finding {
-	for _, ws := range waiveenv.Commands(cmd) {
+	cmds := waiveenv.Words(cmd)
+	for _, ws := range cmds {
 		if f := scan(ws); f.Found() {
 			return f
+		}
+	}
+	// A script that comes from a stream cannot be read here; with a gated
+	// program named on the line, it may be that program's command.
+	if mentionsGated(cmd) {
+		if m, ok := streamShell(cmds); ok {
+			return Finding{Program: "ghmerge or ghrelease", Match: m, Reason: "the line names ghmerge or ghrelease and feeds a shell its script from a stream (a pipe, a here-string, a process substitution), which this guard cannot read"}
 		}
 	}
 	return Finding{}
 }
 
-func scan(ws []string) Finding {
+func scan(words []waiveenv.Word) Finding {
+	ws := texts(words)
 	wrapped, prevOpt := false, false
 	for i := 0; i < len(ws); i++ {
 		w := ws[i]
@@ -82,7 +96,7 @@ func scan(ws []string) Finding {
 		base := filepath.Base(w)
 		switch {
 		case gated[base]:
-			return flags(base, ws[i+1:])
+			return flags(base, words[i+1:])
 		case base == "eval":
 			return Check(strings.Join(ws[i+1:], " "))
 		case shells[base]:
@@ -113,13 +127,20 @@ func scan(ws []string) Finding {
 	return Finding{}
 }
 
-func flags(prog string, args []string) Finding {
-	for _, a := range args {
-		name, _, _ := strings.Cut(a, "=")
+func flags(prog string, args []waiveenv.Word) Finding {
+	for _, w := range args {
+		name, _, _ := strings.Cut(w.Text, "=")
 		for _, f := range Flags {
 			if name == f {
-				return Finding{Flag: f, Program: prog, Match: a}
+				return Finding{Flag: f, Program: prog, Match: w.Text}
 			}
+		}
+	}
+	// An argument bash expands at run time (a variable, a substitution) is not
+	// the text seen here: a waiver flag can hide in it.
+	for _, w := range args {
+		if w.Expands {
+			return Finding{Program: prog, Match: w.Text, Reason: "it passes " + prog + " an argument that bash expands at run time, which this guard cannot read, and a waiver flag can hide in it; write the argument out"}
 		}
 	}
 	return Finding{}
@@ -139,14 +160,9 @@ func isIdent(s string) bool {
 	return true
 }
 
-func isNumber(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if (s[i] < '0' || s[i] > '9') && s[i] != '.' {
-			return false
-		}
-	}
-	return true
-}
+// durationRe is the DURATION of timeout (coreutils manual, "timeout invocation"):
+// a floating-point number, decimal or hexadecimal, as strtod reads it, with an
+// optional one-letter unit s, m, h or d.
+var durationRe = regexp.MustCompile(`(?i)^[+-]?(0x([0-9a-f]+\.?[0-9a-f]*|\.[0-9a-f]+)(p[+-]?[0-9]+)?|([0-9]+\.?[0-9]*|\.[0-9]+)(e[+-]?[0-9]+)?|inf(inity)?|nan)[smhd]?$`)
+
+func isNumber(s string) bool { return durationRe.MatchString(s) }
