@@ -15,6 +15,10 @@ func TestTheCorpusHoldsAgainstTheGuardBuiltFromThisTree(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds guard-bash")
 	}
+	// The corpus describes the guard where the harness runs it, with $SHELL set to
+	// the shell whose grammar the backtick rules were measured on (zsh). A runner
+	// that leaves it unset makes the guard refuse every backtick, by design.
+	t.Setenv("SHELL", "/bin/zsh")
 	bin := filepath.Join(t.TempDir(), "guard-bash")
 	if out, err := exec.Command("go", "build", "-o", bin, "../guard-bash").CombinedOutput(); err != nil {
 		t.Fatalf("go build guard-bash: %v\n%s", err, out)
