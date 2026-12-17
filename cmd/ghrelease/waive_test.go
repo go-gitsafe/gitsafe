@@ -28,6 +28,8 @@ type waiveMain struct {
 	jobs       string // the body of GET /actions/runs/7/jobs
 	jobsAfter  string // the same once the failed jobs were re-run ("" = unchanged)
 	reruns     int
+	rerunCode  int // status of the re-run request; 0 = 201, -1 = connection dropped
+	jobsCode   int // status of the jobs listing; 0 = 200
 	me         string
 	comment    string // body of the main-evidence comment (id 88); "" = 404
 	stampCode  int
@@ -86,6 +88,11 @@ func (g *waiveMain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.polls++
 		fmt.Fprintf(w, `{"total_count":%d,"workflow_runs":[%s]}`, len(runs), strings.Join(runs, ","))
 	case "GET /repos/o/r/actions/runs/7/jobs":
+		if g.jobsCode != 0 {
+			w.WriteHeader(g.jobsCode)
+			fmt.Fprint(w, `{"message":"no"}`)
+			return
+		}
 		if g.reruns > 0 && g.jobsAfter != "" {
 			fmt.Fprint(w, g.jobsAfter)
 			return
@@ -94,6 +101,14 @@ func (g *waiveMain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST /repos/o/r/actions/runs/7/rerun-failed-jobs":
 		g.reruns++
 		g.events = append(g.events, "rerun")
+		if g.rerunCode == -1 {
+			panic(http.ErrAbortHandler) // the connection drops: a transport error
+		}
+		if g.rerunCode != 0 {
+			w.WriteHeader(g.rerunCode)
+			fmt.Fprint(w, `{"message":"no"}`)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprint(w, `{}`)
 	case "GET /user":

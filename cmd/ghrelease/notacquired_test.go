@@ -103,3 +103,40 @@ func TestAWaiverInForceMakesNoRerun(t *testing.T) {
 		t.Errorf("a re-run was requested under a waiver (exit %d):\n%s\n%s", code, out, errs)
 	}
 }
+
+// A re-run GitHub refuses, or that never reaches it, ends the wait: nothing is
+// tagged, the reason is printed, and the request is not repeated.
+func TestARerunThatFailsIsNotTagged(t *testing.T) {
+	for name, code := range map[string]int{"refused": 403, "dropped": -1} {
+		t.Run(name, func(t *testing.T) {
+			g := naMain(naRun("completed", "failure", 1), naRun("completed", "success", 2))
+			g.rerunCode = code
+			c, _, errs := waiveScenario(t, g)
+			if c != 1 || g.tagged() || g.reruns != 1 || !strings.Contains(errs, "re-running the failed jobs of run 7") && code == 403 || !strings.Contains(errs, "NOT tagging") {
+				t.Errorf("exit %d, reruns %d, tagged %v:\n%s", c, g.reruns, g.tagged(), errs)
+			}
+		})
+	}
+}
+
+// Jobs that cannot be read are not known to be not-acquired: refused as a
+// failure, no re-run.
+func TestUnreadableJobsAreAFailureNotAMissingRunner(t *testing.T) {
+	g := naMain(naRun("completed", "failure", 1))
+	g.jobsCode = 500
+	c, _, errs := waiveScenario(t, g)
+	if c != 1 || g.tagged() || g.reruns != 0 || !strings.Contains(errs, "CI on main failed") {
+		t.Errorf("exit %d, reruns %d, tagged %v:\n%s", c, g.reruns, g.tagged(), errs)
+	}
+}
+
+// A failed run none of whose jobs is red (nothing to call not-acquired) is
+// refused, never re-run.
+func TestAFailedRunWithNoRedJobIsNotRerun(t *testing.T) {
+	g := naMain(naRun("completed", "failure", 1))
+	g.jobs = naJobs(greenJob)
+	c, _, errs := waiveScenario(t, g)
+	if c != 1 || g.tagged() || g.reruns != 0 || !strings.Contains(errs, "CI on main failed") {
+		t.Errorf("exit %d, reruns %d, tagged %v:\n%s", c, g.reruns, g.tagged(), errs)
+	}
+}
