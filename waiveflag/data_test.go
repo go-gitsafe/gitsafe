@@ -81,6 +81,16 @@ func TestAnExecutionPathOnAGatedLineIsRefused(t *testing.T) {
 
 // The data exemption never covers a program that can run its words.
 func TestDataCommandBoundaries(t *testing.T) {
+	// A command word that expands is not the program its text spells.
+	if dataCommand([]waiveenv.Word{{Text: "echo", Expands: true}, {Text: "x"}}, 0) {
+		t.Error("an expanding command word is exempt")
+	}
+	if !dataCommand([]waiveenv.Word{{Text: "echo"}, {Text: "x"}}, 0) {
+		t.Error("a plain echo is not exempt")
+	}
+	if dataCommand(nil, 0) {
+		t.Error("no command is exempt")
+	}
 	for _, c := range []struct {
 		cmd  string
 		want bool

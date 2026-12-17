@@ -99,7 +99,10 @@ var fdDupRe = regexp.MustCompile(`^[0-9]*>&[0-9-]+$`)
 // data programs, with no output redirection (a file it writes can be run later)
 // and none of the options that make a search tool run a command.
 func dataCommand(ws []waiveenv.Word, idx int) bool {
-	if idx >= len(ws) || ws[idx].Expands {
+	if idx >= len(ws) {
+		return false
+	}
+	if ws[idx].Expands {
 		return false
 	}
 	rest := ws[idx+1:]
