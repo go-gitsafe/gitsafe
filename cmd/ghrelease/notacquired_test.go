@@ -60,7 +60,7 @@ func TestNotAcquiredIsRerunOnceThenTagged(t *testing.T) {
 func TestNotAcquiredTwiceIsRefusedWithoutAThirdRun(t *testing.T) {
 	g := naMain(naRun("completed", "failure", 1), naRun("completed", "failure", 2))
 	code, _, errs := waiveScenario(t, g)
-	if code != 1 || g.tagged() || g.reruns != 1 || !strings.Contains(errs, "NOT ACQUIRED twice") {
+	if code != 1 || g.tagged() || g.reruns != 1 || !strings.Contains(errs, "NOT ACQUIRED again") {
 		t.Errorf("exit %d, reruns %d, tagged %v:\n%s", code, g.reruns, g.tagged(), errs)
 	}
 }
@@ -76,6 +76,21 @@ func TestACancelledJobThatStartedIsNotNotAcquired(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := naMain(naRun("completed", "failure", 1))
 			g.jobs = naJobs(greenJob, job)
+			code, _, errs := waiveScenario(t, g)
+			if code != 1 || g.tagged() || g.reruns != 0 || !strings.Contains(errs, "CI on main failed") {
+				t.Errorf("exit %d, reruns %d, tagged %v:\n%s", code, g.reruns, g.tagged(), errs)
+			}
+		})
+	}
+}
+
+// Only a CANCELLED job can be not-acquired: a failed or timed-out job with no
+// runner and no step is not re-run.
+func TestOnlyACancelledJobIsNotAcquired(t *testing.T) {
+	for _, conclusion := range []string{"failure", "timed_out"} {
+		t.Run(conclusion, func(t *testing.T) {
+			g := naMain(naRun("completed", "failure", 1))
+			g.jobs = naJobs(greenJob, naJob("test (macos)", conclusion, "null", `[]`))
 			code, _, errs := waiveScenario(t, g)
 			if code != 1 || g.tagged() || g.reruns != 0 || !strings.Contains(errs, "CI on main failed") {
 				t.Errorf("exit %d, reruns %d, tagged %v:\n%s", code, g.reruns, g.tagged(), errs)

@@ -194,8 +194,9 @@ func waitMainCI(token, repo, sha, branch string, wait time.Duration, noMainCI bo
 			case !only:
 				fmt.Fprintf(stderr, "ghrelease: not a missing runner, so no re-run: %s\n", why)
 			case len(rerunAt) > 0:
-				fmt.Fprintf(stderr, "ghrelease: NOT tagging: NOT ACQUIRED twice: after the failed jobs were re-run once, no runner acquired these jobs again "+
-					"(the pull request IS merged; this is GitHub's capacity, not a verdict on the code, but it is not green either):\n%s", bullets(nas))
+				fmt.Fprintf(stderr, "ghrelease: NOT tagging: NOT ACQUIRED again: the one re-run this release makes was already spent, "+
+					"and no runner acquired these jobs either (they may belong to a run that was not re-run; "+
+					"the pull request IS merged; this is GitHub's capacity, not a verdict on the code, but it is not green either):\n%s", bullets(nas))
 				return 1
 			default:
 				fmt.Fprintf(stdout, "NOT ACQUIRED on main at %s (no runner, no step: not a failure of the code); re-running the failed jobs once:\n%s", short(sha), bullets(nas))
