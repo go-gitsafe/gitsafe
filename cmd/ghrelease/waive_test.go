@@ -26,6 +26,10 @@ type waiveMain struct {
 	script     [][]string
 	polls      int
 	jobs       string // the body of GET /actions/runs/7/jobs
+	jobsAfter  string // the same once the failed jobs were re-run ("" = unchanged)
+	reruns     int
+	rerunCode  int // status of the re-run request; 0 = 201, -1 = connection dropped
+	jobsCode   int // status of the jobs listing; 0 = 200
 	me         string
 	comment    string // body of the main-evidence comment (id 88); "" = 404
 	stampCode  int
@@ -84,7 +88,29 @@ func (g *waiveMain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.polls++
 		fmt.Fprintf(w, `{"total_count":%d,"workflow_runs":[%s]}`, len(runs), strings.Join(runs, ","))
 	case "GET /repos/o/r/actions/runs/7/jobs":
+		if g.jobsCode != 0 {
+			w.WriteHeader(g.jobsCode)
+			fmt.Fprint(w, `{"message":"no"}`)
+			return
+		}
+		if g.reruns > 0 && g.jobsAfter != "" {
+			fmt.Fprint(w, g.jobsAfter)
+			return
+		}
 		fmt.Fprint(w, g.jobs)
+	case "POST /repos/o/r/actions/runs/7/rerun-failed-jobs":
+		g.reruns++
+		g.events = append(g.events, "rerun")
+		if g.rerunCode == -1 {
+			panic(http.ErrAbortHandler) // the connection drops: a transport error
+		}
+		if g.rerunCode != 0 {
+			w.WriteHeader(g.rerunCode)
+			fmt.Fprint(w, `{"message":"no"}`)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{}`)
 	case "GET /user":
 		fmt.Fprintf(w, `{"login":%q}`, g.me)
 	case "GET /repos/o/r/issues/comments/88":
@@ -114,6 +140,8 @@ func (g *waiveMain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *waiveMain) tagged() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	for _, e := range g.events {
 		if e == "tag" {
 			return true
@@ -148,6 +176,9 @@ func waiveScenario(t *testing.T, g *waiveMain, args ...string) (code int, out, e
 	full := append(append([]string{"-token-file", withToken(t, "t"), "-no-backfill"}, reviewFlags(args)...), args...)
 	full = append(full, "o/r", "3", "v1.0.0")
 	code = run(full, &o, &e)
+	// A dropped connection can leave a handler still writing the fake's state:
+	// wait for every handler to return before the test reads it.
+	srv.Close()
 	return code, o.String(), e.String()
 }
 
@@ -264,6 +295,9 @@ func TestMainWaiverRefusals(t *testing.T) {
 // A failure on main with NO waiver is refused exactly as before.
 func TestMainFailureWithoutAWaiverStillRefuses(t *testing.T) {
 	g := newWaiveMain()
+	// A real failure: the job ran on a runner. (A never-acquired job is re-run
+	// first; see notacquired_test.go.)
+	g.jobs = `{"total_count":1,"jobs":[` + jobJSON("test (macos)", "failure", "12") + `]}`
 	code, _, errs := waiveScenario(t, g)
 	if code != 1 || g.tagged() || !strings.Contains(errs, "CI on main failed") {
 		t.Errorf("exit %d, tagged %v:\n%s", code, g.tagged(), errs)
