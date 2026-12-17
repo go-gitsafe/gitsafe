@@ -66,9 +66,10 @@ func tokens(cmds [][]waiveenv.Word, heredocs string, mention bool) Finding {
 		}
 	}
 	// The bodies of quoted heredocs are not words of any command, but they are
-	// data a gated program can be fed: with one named, read them whole.
+	// data a gated program can be fed: with one named, read them as words too
+	// (Check reads the same text raw).
 	if mention {
-		if f := holdsText(heredocs); f.Found() {
+		if f := tokens(waiveenv.Words(heredocs), "", false); f.Found() {
 			f.Match = "a quoted heredoc body"
 			return f
 		}
