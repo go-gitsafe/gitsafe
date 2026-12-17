@@ -185,6 +185,7 @@ func RootCmd() *cobra.Command {
 	f.IntVar(&o.backfillMax, "backfill-max", defaultBackfillMax, "at most this many older tags released per run (oldest first)")
 	f.DurationVar(&o.waitMain, "wait-main", defaultWaitMain, "after the merge, wait up to this long for every workflow run on the default branch at the merge commit "+
 		"to complete, and tag only if all succeeded (skipped and neutral are not failures); 0 disables the wait, loudly. "+
+		"A job NO RUNNER ACQUIRED (cancelled, zero steps, no runner) is reported as NOT ACQUIRED, not as a failure: the failed jobs are re-run ONCE and judged again; a second one refuses. "+
 		"Before a FRESH merge the REST budget (GET /rate_limit, free) must cover margin + merge + this wait's polls + tag/release + what the rest of the fleet spends meanwhile, or nothing is merged")
 	f.BoolVar(&o.noMainCI, "no-main-ci", false, "tag even when NO workflow run appears on the default branch within 2 minutes (a repository without CI on push to main)")
 	f.BoolVar(&o.allowLower, "allow-lower", false, "tag even when the tag is not above the repository's highest release (a deliberate backport on a release branch); "+
