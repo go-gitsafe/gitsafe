@@ -97,7 +97,11 @@ func scan(ws []string) Finding {
 		case wrappers[base]:
 			wrapped, prevOpt = true, false
 		case strings.HasPrefix(w, "-") && len(w) > 1:
-			// An option of a wrapper; its value, if any, is the next word.
+			// An option of a wrapper; its value, if any, is the next word. A dash
+			// word BEFORE any wrapper is not in command position: stop.
+			if !wrapped {
+				return Finding{}
+			}
 			prevOpt = true
 		case wrapped && (prevOpt || isNumber(w)):
 			// The value of a wrapper's option (sudo -u me, nice -n 5, timeout 5).

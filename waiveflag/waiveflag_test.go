@@ -67,6 +67,17 @@ func TestAllowed(t *testing.T) {
 	}
 }
 
+// Both sides of the dash-word guard: an option word is skipped only behind a
+// wrapper; a dash word that opens a line is not in command position.
+func TestADashWordIsSkippedOnlyBehindAWrapper(t *testing.T) {
+	if f := Check(`-x ghmerge --no-review x o/r 1`); f.Found() {
+		t.Errorf("a leading dash word read as a wrapper option: %+v", f)
+	}
+	if f := Check(`sudo -E ghmerge --no-review x o/r 1`); !f.Found() {
+		t.Error("a wrapper option was not skipped")
+	}
+}
+
 func TestFindingText(t *testing.T) {
 	f := Check(`ghmerge --no-review x o/r 1`)
 	if f.Why() == "" || f.String() == "" {
