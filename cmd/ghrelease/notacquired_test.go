@@ -125,7 +125,7 @@ func TestUnreadableJobsAreAFailureNotAMissingRunner(t *testing.T) {
 	g := naMain(naRun("completed", "failure", 1))
 	g.jobsCode = 500
 	c, _, errs := waiveScenario(t, g)
-	if c != 1 || g.tagged() || g.reruns != 0 || !strings.Contains(errs, "CI on main failed") {
+	if c != 1 || g.tagged() || g.reruns != 0 || !strings.Contains(errs, "CI on main failed") || !strings.Contains(errs, "could not be read") {
 		t.Errorf("exit %d, reruns %d, tagged %v:\n%s", c, g.reruns, g.tagged(), errs)
 	}
 }

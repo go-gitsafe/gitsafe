@@ -189,9 +189,10 @@ func waitMainCI(token, repo, sha, branch string, wait time.Duration, noMainCI bo
 		failed, pending = stillOldAttempt(failed, pending, rerunAt)
 		if len(failed) > 0 && mw == nil {
 			// A real failure (or jobs we cannot read) is `!only`: refused below as ever, no rerun.
-			nas, only, _ := notAcquiredFailures(token, repo, failed)
+			nas, only, why := notAcquiredFailures(token, repo, failed)
 			switch {
 			case !only:
+				fmt.Fprintf(stderr, "ghrelease: not a missing runner, so no re-run: %s\n", why)
 			case len(rerunAt) > 0:
 				fmt.Fprintf(stderr, "ghrelease: NOT tagging: NOT ACQUIRED twice: after the failed jobs were re-run once, no runner acquired these jobs again "+
 					"(the pull request IS merged; this is GitHub's capacity, not a verdict on the code, but it is not green either):\n%s", bullets(nas))
