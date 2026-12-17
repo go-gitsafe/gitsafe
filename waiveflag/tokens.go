@@ -57,8 +57,11 @@ func tokens(cmds [][]waiveenv.Word, mention bool) Finding {
 			if exempt && i > idx {
 				break
 			}
-			if f := holdsText(w.Text); f.Found() {
-				return f
+			if f := holdsFlag(w.Text); f != "" {
+				return Finding{Flag: f, Program: "any program", Match: w.Text}
+			}
+			if nameTokenRe.MatchString(w.Text) {
+				return Finding{Program: "any program", Match: w.Text, Reason: "the line holds the name of a waiver variable as a token; whatever program it is for, a waiver is for a human to give, not for this line"}
 			}
 		}
 	}
