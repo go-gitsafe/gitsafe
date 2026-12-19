@@ -248,6 +248,20 @@ func TestMissingFileIsNotRead(t *testing.T) {
 	}
 }
 
+// A statement that is only wrappers or assignments has no command left: it
+// allows, and the scan goes on to the next statement, which is judged.
+func TestStatementWithNoCommandLeft(t *testing.T) {
+	dir := t.TempDir()
+	for _, c := range []string{"FOO=1", "env", "sudo -u root", "timeout"} {
+		if f := Check(c, dir, home); f.Found() {
+			t.Errorf("%q refused: %s", c, f)
+		}
+		if f := Check(c+"; git commit -m 'Refusal-Removed: x'", dir, home); !f.Found() {
+			t.Errorf("%q hid the commit after it", c)
+		}
+	}
+}
+
 func TestDepthIsBounded(t *testing.T) {
 	cmd := `git commit -m 'Refusal-Removed: ok'`
 	for i := 0; i < maxDepth; i++ {
