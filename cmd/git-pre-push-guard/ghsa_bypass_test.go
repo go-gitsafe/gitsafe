@@ -203,7 +203,7 @@ func TestTooManyIdsIsRefusedWithoutLookingEachUp(t *testing.T) {
 		msg.WriteString("GHSA-" + "22" + string(alpha[i%len(alpha)]) + string(alpha[i/len(alpha)]) + "-2345-cfgh\n")
 	}
 	sha := commitFile(t, run, "a.txt", "x\n", msg.String())
-	f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: `{"state":"published"}`}
+	f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: pubBody}
 	if code, out := judge(t, f, pubURL, refsFor("refs/heads/main", sha, zero40)); code != 1 || !strings.Contains(out, "more than") {
 		t.Fatalf("code %d: %s", code, out)
 	}

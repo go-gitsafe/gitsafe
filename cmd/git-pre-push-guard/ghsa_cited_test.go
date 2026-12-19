@@ -37,7 +37,10 @@ func (f *citedFake) get(path string) (int, http.Header, []byte, error) {
 		return 404, nil, nil, nil
 	}
 	f.paths = append(f.paths, path)
-	return f.answer(path)
+	st, h, b, err := f.answer(path)
+	// %ID% in a body is the id asked for, as GitHub's answer names it
+	_, id, _ := strings.Cut(path, "/security-advisories/")
+	return st, h, bytes.ReplaceAll(b, []byte("%ID%"), []byte(id)), err
 }
 
 func withCited(t *testing.T, f *citedFake) {
@@ -49,9 +52,62 @@ func withCited(t *testing.T, f *citedFake) {
 
 func advisoryBody(state, publishedAt string) []byte {
 	if publishedAt == "" {
-		return []byte(fmt.Sprintf(`{"state":%q,"published_at":null}`, state))
+		return []byte(fmt.Sprintf(`{"ghsa_id":"%%ID%%","state":%q,"published_at":null}`, state))
 	}
-	return []byte(fmt.Sprintf(`{"state":%q,"published_at":%q}`, state, publishedAt))
+	return []byte(fmt.Sprintf(`{"ghsa_id":"%%ID%%","state":%q,"published_at":%q}`, state, publishedAt))
+}
+
+// A cited repository's answer is evidence only when it names the id asked for.
+func TestCitedAnswerOfAnotherIDIsRefused(t *testing.T) {
+	id := synthID("mpqr")
+	for name, body := range map[string]string{
+		"another id": `{"ghsa_id":"` + synthID("vwxc") + `","state":"published","published_at":"2026-01-02T03:04:05Z"}`,
+		"no id":      `{"state":"published","published_at":"2026-01-02T03:04:05Z"}`,
+		"empty id":   `{"ghsa_id":"","state":"published","published_at":"2026-01-02T03:04:05Z"}`,
+	} {
+		withCited(t, &citedFake{answer: func(string) (int, http.Header, []byte, error) {
+			return 200, nil, []byte(body), nil
+		}})
+		code, out := push(t, urlFor("go-filesystems", "nfs", id))
+		if code != 1 || !strings.Contains(out, "go-filesystems/nfs") || !strings.Contains(out, "; unread") {
+			t.Fatalf("%s: code %d: %s", name, code, out)
+		}
+	}
+}
+
+func TestCitedIDMatchIsCaseInsensitive(t *testing.T) {
+	id := synthID("mpqr")
+	withCited(t, &citedFake{answer: func(string) (int, http.Header, []byte, error) {
+		return 200, nil, []byte(`{"ghsa_id":"` + strings.ToUpper(id) + `","state":"published","published_at":"2026-01-02T03:04:05Z"}`), nil
+	}})
+	if code, out := push(t, urlFor("go-filesystems", "nfs", strings.ToLower(id))); code != 0 {
+		t.Fatalf("refused: %s", out)
+	}
+}
+
+// An owner (or repository) name shaped like an id is an id: it is not printed.
+func TestAnOwnerShapedLikeAnIDIsNotPrinted(t *testing.T) {
+	id := synthID("mpqr")
+	owner := synthID("vwxc")
+	for name, url := range map[string]string{
+		"owner": urlFor(owner, "nfs", id),
+		"repo":  urlFor("go-filesystems", owner, id),
+	} {
+		withCited(t, &citedFake{answer: status(404)})
+		code, out := push(t, url)
+		if code != 1 {
+			t.Fatalf("%s: passed", name)
+		}
+		if strings.Contains(strings.ToLower(out), strings.ToLower(owner)) || strings.Contains(strings.ToLower(out), "vwxc") {
+			t.Fatalf("%s: the id-shaped name was printed: %s", name, out)
+		}
+	}
+	// the invalid-name message too
+	withCited(t, &citedFake{answer: status(404)})
+	code, out := push(t, urlFor(owner+"_", "nfs", id))
+	if code != 1 || strings.Contains(strings.ToLower(out), "vwxc") {
+		t.Fatalf("code %d: %s", code, out)
+	}
 }
 
 func status(code int) func(string) (int, http.Header, []byte, error) {

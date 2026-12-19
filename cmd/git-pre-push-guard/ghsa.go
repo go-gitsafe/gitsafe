@@ -104,7 +104,7 @@ func ghsaRemaining() (time.Duration, bool) {
 // ghsaCall is ghsaAPI under the push's overall deadline.
 func ghsaCall(path string) (int, http.Header, []byte, error) {
 	if _, ok := ghsaRemaining(); !ok {
-		return 0, nil, nil, errors.New("deadline exceeded")
+		return 0, nil, nil, errors.New(errTextDeadline)
 	}
 	return ghsaAPI(path)
 }
@@ -174,7 +174,7 @@ func realGHSAAPI(path string) (int, http.Header, []byte, error) {
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, ghsaMaxBody+1))
 	if err == nil && len(b) > ghsaMaxBody {
-		return 0, nil, nil, errors.New("response too large")
+		return 0, nil, nil, errors.New(errTextTooLarge)
 	}
 	return resp.StatusCode, resp.Header, b, err
 }
@@ -536,7 +536,7 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 		for _, w := range sib.why[h.id] {
 			if !shown[w] {
 				shown[w] = true
-				fmt.Fprintf(stderr, "\n  cited advisory URL: %s", w)
+				fmt.Fprintf(stderr, "\n  cited advisory URL: %s", redactIDs(w))
 			}
 		}
 	}
@@ -690,10 +690,10 @@ func advisoryPublished(owner, repo, id string, sib *siblingCache) bool {
 	sib.repo = repo
 	if st, _, body, err := ghsaCall("/repos/" + owner + "/" + repo + "/security-advisories/" + id); err == nil && st == http.StatusOK {
 		var v struct {
-			State       string  `json:"state"`
+			GHSAID      string  `json:"ghsa_id"`
 			PublishedAt *string `json:"published_at"`
 		}
-		if json.Unmarshal(body, &v) == nil && (v.State == "published" || (v.PublishedAt != nil && *v.PublishedAt != "")) {
+		if json.Unmarshal(body, &v) == nil && namesID(v.GHSAID, id) && publishedAtSet(v.PublishedAt) {
 			return true
 		}
 	}
