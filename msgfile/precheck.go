@@ -43,7 +43,8 @@ func mayInvolve(cmd string) bool {
 	if strings.ContainsAny(t, "'\"") {
 		t = strings.NewReplacer("'", "", "\"", "").Replace(t)
 	}
-	if strings.Contains(t, "F") || strings.Contains(strings.ToLower(t), "fi") {
+	// `--f` is the shortest abbreviation of --file.
+	if strings.Contains(t, "F") || strings.Contains(strings.ToLower(t), "fi") || strings.Contains(t, "--f") {
 		// every subcommand the allowlist reads (readerSubs) and git-commit/git-tag.
 		for _, s := range readerSubWords {
 			if strings.Contains(t, s) {
@@ -51,8 +52,10 @@ func mayInvolve(cmd string) bool {
 			}
 		}
 	}
-	if strings.Contains(t, "body-file") || strings.Contains(t, "notes-file") {
-		return true
+	for _, f := range toolFileFlags {
+		if strings.Contains(t, f) {
+			return true
+		}
 	}
 	// the default macOS volume ignores case, so BASH runs bash.
 	t = strings.ToLower(t)

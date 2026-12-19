@@ -300,14 +300,44 @@ func expansions(cmd string) int {
 // wi is what the syntax of one word says: lit when it is plain text with no
 // quote, escape, expansion, glob, brace or tilde in it; fuzzy when it is
 // unquoted and can become several words or other words than it reads (an
-// expansion, a glob, a brace list).
-type wi struct{ lit, fuzzy bool }
+// expansion, a glob, a brace list); quoted when the whole word is one quoted
+// string of plain characters, which every shell reads as written (see
+// quotedPlain).
+type wi struct{ lit, fuzzy, quoted bool }
 
 // litChars are the characters a literal word does not hold.
 const litChars = "\\*?[]{}~$`'\"!<>|&;() \t\n"
 
+// quotedPlain reports whether a word is ONE quoted string, quotes at both ends,
+// that holds no character a shell could read otherwise: litChars less the
+// blank, which is why a path gets quoted at all ("Application Support"). A word
+// quoted in part, and $'...' or $"...", are not.
+func quotedPlain(a *syntax.Word) bool {
+	if len(a.Parts) != 1 {
+		return false
+	}
+	text := ""
+	switch x := a.Parts[0].(type) {
+	case *syntax.SglQuoted:
+		if x.Dollar {
+			return false
+		}
+		text = x.Value
+	case *syntax.DblQuoted:
+		if x.Dollar || len(x.Parts) != 1 {
+			return false
+		}
+		l, ok := x.Parts[0].(*syntax.Lit)
+		if !ok {
+			return false
+		}
+		text = l.Value
+	}
+	return text != "" && !strings.ContainsAny(strings.ReplaceAll(text, " ", ""), litChars)
+}
+
 func wordInfo(a *syntax.Word) wi {
-	r := wi{lit: len(a.Parts) > 0}
+	r := wi{lit: len(a.Parts) > 0, quoted: quotedPlain(a)}
 	for _, p := range a.Parts {
 		switch x := p.(type) {
 		case *syntax.Lit:
@@ -327,16 +357,18 @@ func wordInfo(a *syntax.Word) wi {
 }
 
 // notTopWhy is the reason given when a reader token is not at the top level.
-const notTopWhy = "a message reader (git commit/tag/notes/merge..., git-commit, ghpr, ghissue, ghrel, ghrelease, ghadvisory) with a file option appears here behind a wrapper, in a shell string, a function, a subshell or an alias: this check reads a reader only as a top-level simple command and does not reconstruct what the rest runs, so it is refused; run the reader directly with a literal absolute path outside the scratchpad root"
+const notTopWhy = "a message reader (git commit/tag/notes/merge..., git-commit, ghpr, ghissue, ghrel, ghrelease, ghadvisory, orgedit, ghrepo) with a file option appears here behind a wrapper, in a shell string, a function, a subshell or an alias: this check reads a reader only as a top-level simple command and does not reconstruct what the rest runs, so it is refused; run the reader directly with a literal absolute path outside the scratchpad root"
 
-// anyFileWord reports whether a word of args can be a file option of a fleet tool.
-func anyFileWord(args []string) bool {
-	for _, a := range args {
-		if strings.Contains(strings.ToLower(a), "file") {
-			return true
-		}
+// canRead reports whether the reader name, given args, can be asked to read a
+// message file.
+func canRead(name string, args []string) bool {
+	switch {
+	case ghTools[name] != nil:
+		return anyWord(args, toolFileOption)
+	case dashedReaders[name]:
+		return anyWord(args, fileOption) // the subcommand is in the name
 	}
-	return false
+	return commitLater(args)
 }
 
 // call checks one simple command.
@@ -389,11 +421,11 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	// attempt to reconstruct a path: a wrapper this check follows may be read
 	// with the wrong arity, and one it does not know is not followed at all.
 	lits := infos[len(orig)-len(words):]
-	isReader := name == "git" || name == "git-commit" || name == "git-tag" || ghTools[name]
+	isReader := name == "git" || dashedReaders[name] || ghTools[name] != nil
 	top := w.depth == 0 && w.nest == 0 && w.nontop == 0 && !wrapped
 	switch {
 	case isReader && !top:
-		if (ghTools[name] && anyFileWord(args)) || (!ghTools[name] && commitLater(args)) {
+		if canRead(name, args) {
 			w.found = refuse(orig[0], notTopWhy, "")
 			return
 		}
@@ -497,8 +529,8 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		return
 	}
 	rinfo := lits[1:]
-	if name == "git-commit" || name == "git-tag" {
-		// the dashed form of git commit / git tag: the same reader.
+	if dashedReaders[name] {
+		// the dashed form of git commit, git tag, ...: the same reader.
 		name, args = "git", append([]string{name[len("git-"):]}, args...)
 		rinfo = append([]wi{{lit: true}}, rinfo...)
 	}
@@ -509,7 +541,7 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 			continue // stdin
 		}
 		if !t.lit || !filepath.IsAbs(abs) || filepath.Clean(abs) != abs {
-			w.found = refuse(t.match, "a message file must be spelled as ONE literal, absolute, clean path (no quote, escape, $VAR, ~, glob, relative path or glued redirection): this check does not reconstruct what a shell would make of anything else", abs)
+			w.found = refuse(t.match, "a message file must be spelled as ONE literal, absolute, clean path (no escape, $VAR, ~, glob, relative path or glued redirection; quotes only around the whole path): this check does not reconstruct what a shell would make of anything else", abs)
 			return
 		}
 		if len(abs) > MaxPath {

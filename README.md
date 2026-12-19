@@ -2085,25 +2085,34 @@ command succeeded and nothing looked wrong, so `guard-bash` refuses the read
 ```
 git commit -F f   -Ff   --file f   --file=f   -aF f      refused when f is directly in
 git tag    -F f   (the same spellings)                   .../claude-*/.../scratchpad/
-ghissue | ghpr  --body-file f   (also --body-file=f, -body-file)   likewise
+git merge | notes | commit-tree  -F f   (the same spellings)         likewise
+ghissue | ghpr | ghadvisory  --body-file f   (also --body-file=f, -body-file)  likewise
 ghrel | ghrelease  --notes-file f   (also --notes-file=f)          likewise
+orgedit  --body-file f  --commit-file f;  ghrepo  --description-file f         likewise
 scratchpad/<subdirectory>/f   <clone>/.git/f   ~/Documents/VCS/GIT/localhost/...   allowed
 ```
 
 THE ALLOWLIST RULE, fail closed (round 19). A reader (`git` with a `commit`,
 `tag`, `notes`, `merge`, `commit-tree`, `rebase`, `submodule`, `bisect` or
-`filter-branch` word, `git-commit`, `git-tag`, `ghpr`, `ghissue`, `ghrel`,
-`ghrelease`, `ghadvisory`) is allowed only as a top-level simple command: not
-behind a wrapper (`env`, `watch`, `xargs`, `su -c`, `tmux`, a script of yours...),
-not in a shell string, function or subshell, not in a pipeline into a shell. Its
-message-file argument must be one literal word: no quote, backslash, `$`, glob,
-`~` or glued redirection; absolute and already clean (`Clean(p) == p`); and not
-directly in a scratchpad root. A relative, `~` or `$VAR` path is refused, not
-resolved: write the absolute path. Because an absolute path does not depend on the
-working directory, `cd` earlier in the line changes nothing. A reader token
-anywhere else on the line is refused with no path reconstruction, and an option
-the guard does not know on a reader (an unknown or abbreviated long option, an
-unknown short one, `git -c alias.x=...`, `--exec-path=`) is refused. Symlinks ARE
+`filter-branch` word, `git-commit` and the other dashed forms, `ghpr`, `ghissue`,
+`ghrel`, `ghrelease`, `ghadvisory`, `orgedit`, `ghrepo`) that is given its
+message-file option is allowed only as a top-level simple command: not behind a
+wrapper (`env`, `watch`, `xargs`, `su -c`, `tmux`, a script of yours...), not in a
+shell string, function or subshell, not in a pipeline into a shell. A reader with
+no message file (`timeout 60 git commit -m x`, `(cd d && git commit -m x)`) is
+allowed anywhere. The file must be one literal word: no backslash, `$`, glob, `~`
+or glued redirection; absolute and already clean (`Clean(p) == p`); and not
+directly in a scratchpad root. Quotes are read only around the WHOLE path, as the
+word after the option (`--body-file "/Users/me/Library/Application Support/t/b.md"`).
+A relative, `~` or `$VAR` path is refused, not resolved: write the absolute path.
+Because an absolute path does not depend on the working directory, `cd` earlier in
+the line changes nothing. A reader token with a file option anywhere else on the
+line is refused with no path reconstruction, and an option the guard does not know
+on a reader (an unknown or abbreviated long option, an unknown short one,
+`git -c alias.x=...`, `--config-env` of an alias, `--exec-path=`) is refused: the
+options of each subcommand are its own table, since `-s` is a flag of `commit` and
+takes a value in `merge`. A function whose body is a reader with no file option
+of its own (`g() { git commit "$@"; }; g -F f`) is not followed: a stated limit. Symlinks ARE
 followed: a link from an allowed place into the root is refused. A file that does
 not exist yet is judged by its directory; anything under
 `~/Documents/VCS/GIT/localhost/` is allowed even below a `claude-*` directory. A
@@ -2244,8 +2253,9 @@ substitution are not followed. Also not tracked: uncertain `cd`/`cd -`/bare
 case-insensitive path spellings, `find -exec`, `script`, process-substitution
 shells, and the zsh glob qualifier that evaluates a string. Any
 other `$VAR` cannot be read from the command text and is let through, like
-everything the guard cannot read. Not covered: `git merge -F`, `git notes add -F`,
-`git commit-tree -F`, and a file read by redirection. Write the message under your
+everything the guard cannot read. Not covered: a file read by redirection, and
+`git commit -t f` (a template opens in an editor, and git aborts a commit that
+leaves it unchanged). Write the message under your
 own clone's `.git/` (`git rev-parse --git-dir`) or a directory only you use.
 
 ### The newest rule was the one `hookcheck` never asked about

@@ -16,9 +16,12 @@
 //	ghissue | ghpr            ... --body-file <file>    --body-file=<file>
 //	ghadvisory                ... --body-file <file>    --body-file=<file>
 //	ghrel   | ghrelease       ... --notes-file <file>   --notes-file=<file>
+//	orgedit                   ... --body-file <file>    --commit-file <file>
+//	ghrepo                    ... --description-file <file>
 //
 // (also with one dash, as the fleet shims accept; and the abbreviations of
-// --file that git accepts), and the same for `git merge|notes|commit-tree`,
+// --file that git accepts), and the same for `git merge|notes|commit-tree` and
+// the dashed programs (`git-commit`, `git-merge`, ...),
 // when the file, after symlinks, is a direct child of a directory named
 // `scratchpad` under a `claude-*` directory. A reader that is not a top-level
 // simple command, an option it does not know, and a path it cannot read as one
@@ -45,12 +48,14 @@
 // terminal (`echo ... | bash`, `sh -s`) is refused: it runs text the check cannot
 // see. `source` / `.` are NOT refused (activating a virtual environment is a
 // normal command): a stated limit, like every shell that reads a script file.
-// Not covered: aliases, shell functions defined elsewhere, the contents of a
-// script file (`sh script.sh`, `source f`), a message given by a stdin
-// redirection, a `cat` pipe, `-m "$(cat ...)"`, a path held in a variable, a
-// script produced by a substitution, `git merge` / `git notes` message files.
-// The parser is built only when the text can involve a message file (commit or
-// tag with -F/--file, --body-file, --notes-file, a nested shell, eval, trap).
+// Not covered: aliases (the shell's and git's) and shell functions defined
+// elsewhere, the contents of a script file (`sh script.sh`, `source f`), a
+// message given by a stdin redirection, a `cat` pipe, `-m "$(cat ...)"`, a script
+// produced by a substitution, and `git commit -t <file>`: a template is opened in
+// an editor, and git aborts a commit whose message is the template unchanged.
+// The parser is built only when the text can involve a message file (a reader
+// subcommand with -F/--file, a fleet tool's file option, a nested shell, eval,
+// trap).
 //
 // # Bounds
 //
@@ -60,7 +65,8 @@
 //
 // ⛔ It is an ALLOWLIST (round 19): a reader is read only as a top-level simple
 // command, and every message-file argument must be one literal word, absolute
-// and clean (no quote, escape, expansion, glob, tilde or glued redirection).
+// and clean (no escape, expansion, glob, tilde or glued redirection; quotes only
+// around the whole word, with nothing but plain characters and blanks inside).
 // A path through `$VAR`, `~` or a relative path is refused, not judged. A
 // reader token anywhere else in the line (a wrapper, a shell string, a
 // function, a subshell) is refused with no path reconstruction.
@@ -257,20 +263,120 @@ var inert = map[string]bool{"echo": true, "printf": true, "cat": true, "ls": tru
 	"stat": true, "file": true, "true": true, "false": true, "test": true, "[": true, "basename": true,
 	"dirname": true, "diff": true, "cmp": true, "sleep": true}
 
-// commitLater reports whether a reader subcommand word (or an expansion the
-// text does not give) is among args, and a word that can be a file option (an
-// F, or "fi" in any case, as the pre-check reads).
+// commitLater reports whether args, the words after git, can run a subcommand
+// that reads a message file and hold a word that can be its file option.
 func commitLater(args []string) bool {
-	commit, file := false, false
+	return readerAfter(args) && anyWord(args, fileOption)
+}
+
+// readerAfter reports whether the words after git can name a reader subcommand:
+// one is there literally (wherever it is: the arity of what precedes may be
+// misread), an alias is defined, or an expansion the text does not give stands
+// where the subcommand is read. An expansion after a literal subcommand is an
+// operand (`git diff "$base"`), unless an option this check does not know came
+// first and may have taken that word as its value.
+func readerAfter(args []string) bool {
 	for _, x := range args {
-		if readerSubs[x] || strings.Contains(x, unknown) {
-			commit = true // an expansion the text does not give may be either
-		}
-		if strings.Contains(x, "F") || strings.Contains(strings.ToLower(x), "fi") {
-			file = true
+		if readerSubs[x] || definesAlias(x) {
+			return true
 		}
 	}
-	return commit && file
+	value, unsure := false, false
+	for _, x := range args {
+		switch {
+		case strings.Contains(x, unknown):
+			return true
+		case value:
+			value = false
+		case x == "-C" || x == "-c":
+			value = true
+		case strings.HasPrefix(x, "-"):
+			skip, known := gitGlobalOption(x)
+			value = skip
+			unsure = unsure || !known
+		case !unsure:
+			return false
+		}
+	}
+	return false
+}
+
+// definesAlias reports whether a git configuration setting can define an alias,
+// which may run any command.
+func definesAlias(v string) bool {
+	return strings.Contains(strings.ToLower(v), "alias.")
+}
+
+// anyWord reports whether is holds for a word of args.
+func anyWord(args []string, is func(string) bool) bool {
+	for _, a := range args {
+		if is(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// optionIsFile reports whether s, which starts with a dash, can be read by git
+// as its file option: a short cluster with an F in it, or --file or any
+// abbreviation of it (git accepts every unique one, so `--f` too).
+func optionIsFile(s string) bool {
+	long := strings.HasPrefix(s, "--")
+	name := strings.TrimPrefix(s[1:], "-")
+	end := 0
+	for end < len(name) && (isLetter(name[end]) || name[end] >= '0' && name[end] <= '9' || long && name[end] == '-') {
+		end++
+	}
+	name = name[:end]
+	if long {
+		return name != "" && strings.HasPrefix("file", name)
+	}
+	return strings.Contains(name, "F")
+}
+
+// optionText is the readings of a word whose quotes are still in it (a nested
+// command line) or that holds an expansion the text does not give: with the
+// expansion empty, and with the expansion ending a word.
+func optionText(x string) []string {
+	x = strings.NewReplacer("'", "", `"`, "").Replace(x)
+	if !strings.Contains(x, unknown) {
+		return []string{x}
+	}
+	return []string{strings.ReplaceAll(x, unknown, ""), strings.ReplaceAll(x, unknown, " ")}
+}
+
+// escaped reports whether a word still holds a shell escape or expansion, so a
+// nested shell may make other characters of it than the ones written.
+func escaped(x string) bool { return strings.ContainsAny(x, "\\$`") }
+
+// fileOption reports whether a word can hold git's file option. A dash counts
+// where a word can start: first, or after a byte that is not part of a name
+// (`{-F,M}`, `x=-F`, the -F of a quoted command line).
+func fileOption(x string) bool {
+	for _, t := range optionText(x) {
+		if escaped(t) && (strings.Contains(t, "F") || strings.Contains(strings.ToLower(t), "fi")) {
+			return true
+		}
+		t = strings.ReplaceAll(t, `\`, "")
+		for i := 0; i < len(t); i++ {
+			if t[i] == '-' && (i == 0 || !isNameByte(t[i-1]) && t[i-1] != '/') && optionIsFile(t[i:]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// toolFileOption reports whether a word can hold the file option of a fleet tool
+// (--body-file, --notes-file, ...).
+func toolFileOption(x string) bool {
+	for _, t := range optionText(x) {
+		t = strings.ToLower(t)
+		if strings.Contains(strings.ReplaceAll(t, `\`, ""), "-fi") || escaped(t) && strings.Contains(t, "fi") {
+			return true
+		}
+	}
+	return false
 }
 
 // readerSubs are the git subcommands that read a message file or run a command
@@ -291,13 +397,13 @@ var readerSubWords = []string{"commit", "tag", "notes", "merge", "rebase", "subm
 // elsewhere reports whether args, the words of a command that is not a reader,
 // hold a reader token: every word is split again on blanks, quoted strings
 // included, because a wrapper may take the whole command line as one word
-// (`watch 'git commit -F M'`, `su u -c '...'`). git counts before a subcommand
-// word (or an expansion the text does not give); git-commit, git-tag and the gh
-// tools count alone. Unless strict, a word that can be a file option (an F, or
-// "fi" in any case, as the pre-check reads) must be there too.
+// (`watch 'git commit -F M'`, `su u -c '...'`). git counts before a reader
+// subcommand (readerAfter); git-commit and the other dashed forms, and the fleet
+// tools, count alone. Unless strict, a word that can be the file option of that
+// reader must be there too.
 func elsewhere(args []string, strict bool) bool {
 	var words []string
-	file := strict
+	file, toolFile := strict, strict
 	for _, a := range args {
 		for _, f := range strings.Fields(a) {
 			if strict {
@@ -305,34 +411,39 @@ func elsewhere(args []string, strict bool) bool {
 				f = f[strings.LastIndex(f, "=")+1:]
 			}
 			words = append(words, strings.Trim(f, `'"`+"`;|&()"))
-			if strings.Contains(f, "F") || strings.Contains(strings.ToLower(f), "fi") {
-				file = true
-			}
+			file = file || fileOption(f)
+			toolFile = toolFile || toolFileOption(f)
 		}
-	}
-	if !file {
-		return false
 	}
 	for i, a := range words {
 		switch b := fold(strings.TrimPrefix(filepath.Base(a), "=")); {
-		case b == "git":
-			if strict {
-				return true
-			}
-			for _, x := range words[i+1:] {
-				if readerSubs[x] || strings.Contains(x, unknown) {
-					return true
-				}
-			}
-		case b == "git-commit" || b == "git-tag" || ghTools[b]:
+		case file && b == "git" && (strict || readerAfter(words[i+1:])):
+			return true
+		case file && dashedReaders[b]:
+			return true
+		case toolFile && ghTools[b] != nil:
 			return true
 		}
 	}
 	return false
 }
 
-// ghTools are the fleet programs that read a message file.
-var ghTools = map[string]bool{"ghissue": true, "ghpr": true, "ghrel": true, "ghrelease": true, "ghadvisory": true}
+// dashedReaders are the dashed forms of the git commands that read a message
+// file: programs of their own in git's exec path.
+var dashedReaders = map[string]bool{"git-commit": true, "git-tag": true, "git-merge": true,
+	"git-notes": true, "git-commit-tree": true}
+
+// ghTools are the fleet programs that read a message file, each with its own
+// flags for one.
+var ghTools = map[string][]string{
+	"ghissue": {"body-file"}, "ghpr": {"body-file"}, "ghadvisory": {"body-file"},
+	"ghrel": {"notes-file"}, "ghrelease": {"notes-file"},
+	"orgedit": {"body-file", "commit-file"}, "ghrepo": {"description-file"},
+}
+
+// toolFileFlags are the flags of ghTools, for the pre-check. A test holds them
+// together.
+var toolFileFlags = []string{"body-file", "notes-file", "commit-file", "description-file"}
 
 // unwrap skips a wrapper's own options and operands; ok is false when name is
 // not a wrapper.
@@ -453,7 +564,7 @@ func InScratchRoot(p string) bool {
 // judged against, and the text that named it.
 type target struct {
 	path  string
-	lit   bool // spelled as one literal word
+	lit   bool // spelled as one literal word, or wholly between one pair of quotes
 	match string
 }
 
@@ -463,27 +574,68 @@ func (w *walker) refuseOpt(match, why string) []target {
 	return nil
 }
 
-// knownLong are the long options of git commit and git tag (git help commit,
-// git help tag; a `no-` prefix is stripped before the lookup). Anything else,
-// abbreviations included, is refused: git accepts any unique prefix, and what
-// this check does not spell exactly it cannot read with certainty.
-var knownLong = map[string]bool{
-	"all": true, "patch": true, "reset-author": true, "short": true, "branch": true, "porcelain": true,
-	"long": true, "null": true, "signoff": true, "verbose": true, "quiet": true, "edit": true, "amend": true,
-	"post-rewrite": true, "include": true, "only": true, "untracked-files": true, "interactive": true,
-	"status": true, "gpg-sign": true, "dry-run": true, "allow-empty": true, "allow-empty-message": true,
-	"verify": true, "pathspec-file-nul": true, "annotate": true, "sign": true, "force": true, "delete": true,
-	"list": true, "ignore-case": true, "color": true, "column": true, "create-reflog": true, "help": true,
-	"omit-empty": true, "abbrev": true, "ahead-behind": true, "renames": true, "find-renames": true,
-	"template": true, "commit": true, "mailmap": true, "stdin": true, "lines": true, "file": true,
+// subOptions are the options of one git subcommand. ⛔ One table each, exact:
+// -s is a flag of commit and takes a value in merge, --squash the reverse, and a
+// table shared between them read a -F as the value of the option before it.
+type subOptions struct {
+	valued   string // short options whose value is the rest of the word, or the next one
+	attached string // short options whose optional value is the rest of the word only
+	flags    string // short options without a value
+	// long options: true when the value is the next word unless attached with `=`.
+	long map[string]bool
 }
 
-// knownShort are the short options of git commit and of git tag.
-func knownShort(sub string) string {
-	if sub == "tag" {
-		return "asufdvlnmFeih0123456789"
+// longTable builds subOptions.long from two lists.
+func longTable(valued, flags string) map[string]bool {
+	m := map[string]bool{}
+	for _, n := range strings.Fields(flags) {
+		m[n] = false
 	}
-	return "apCcFeimnoqsStuUvzh"
+	for _, n := range strings.Fields(valued) {
+		m[n] = true
+	}
+	return m
+}
+
+// readerOptions are the options git 2.54.0 lists for each reader (git <sub> -h;
+// for notes, the union of its subcommands). -F is not in the short lists: it is
+// read by itself. Anything else, abbreviations included, is refused: git accepts
+// any unique prefix, and what this check does not spell exactly it cannot read
+// with certainty.
+var readerOptions = map[string]subOptions{
+	"commit": {"mcCtU", "Su", "apeinoqsvzh", longTable(
+		"file message reedit-message reuse-message fixup squash trailer template cleanup author date "+
+			"pathspec-from-file unified inter-hunk-context",
+		"all patch reset-author short branch porcelain long null signoff verbose quiet edit amend post-rewrite "+
+			"include only untracked-files interactive status gpg-sign dry-run allow-empty allow-empty-message "+
+			"verify pathspec-file-nul ahead-behind help")},
+	"tag": {"mu", "n", "asfdvleih", longTable(
+		"file message trailer cleanup local-user contains no-contains merged no-merged sort points-at format",
+		"list delete verify annotate edit sign force create-reflog column omit-empty color ignore-case help")},
+	"merge": {"msX", "S", "nevqh", longTable(
+		"file message strategy strategy-option into-name cleanup",
+		"stat summary compact-summary log squash commit edit ff ff-only rerere-autoupdate verify-signatures "+
+			"verbose quiet abort quit continue allow-unrelated-histories progress gpg-sign autostash "+
+			"overwrite-ignore signoff verify help")},
+	"notes": {"mcCs", "", "efvqnh", longTable(
+		"file message reedit-message reuse-message strategy ref for-rewrite",
+		"edit allow-empty force separator stripspace verbose quiet commit abort stdin from-stdin "+
+			"ignore-missing dry-run help")},
+	"commit-tree": {"pm", "S", "h", longTable("", "gpg-sign help")},
+}
+
+// longOption reads the name of a long option of sub: known says git lists it,
+// next that its value is the next word when none is attached. A `no-` form
+// takes no value, whatever the option it negates takes.
+func longOption(sub, name string) (known, next bool) {
+	long := readerOptions[sub].long
+	if next, known = long[name]; known {
+		return known, next
+	}
+	if base, no := strings.CutPrefix(name, "no-"); no {
+		_, known = long[base]
+	}
+	return known, false
 }
 
 // targets lists the message files one command reads. ⛔ It is called for a
@@ -500,7 +652,7 @@ func targets(w *walker, name string, args []string, info []wi) []target {
 		}
 		return false
 	}
-	lit := func(i int) bool { return i < len(info) && info[i].lit }
+	lit := func(i int) bool { return i < len(info) && (info[i].lit || info[i].quoted) }
 	switch name {
 	case "git":
 		sub := ""
@@ -511,8 +663,7 @@ func targets(w *walker, name string, args []string, info []wi) []target {
 				i++ // the directory does not matter: the path must be absolute
 			case a == "-c":
 				if i+1 < len(args) {
-					v := strings.ToLower(args[i+1])
-					if strings.Contains(v, "!") || strings.HasPrefix(v, "alias.") || strings.Contains(v, "alias.") {
+					if strings.Contains(args[i+1], "!") || definesAlias(args[i+1]) {
 						return w.refuseOpt("git -c "+args[i+1], "a git alias can run any command, so this check cannot tell what a command with one reads; do not define an alias on the command line")
 					}
 				}
@@ -520,8 +671,11 @@ func targets(w *walker, name string, args []string, info []wi) []target {
 			case strings.HasPrefix(a, "--exec-path="):
 				return w.refuseOpt("git "+a, "--exec-path changes which git-commit runs, so this check cannot tell what it reads")
 			case strings.HasPrefix(a, "-"):
+				if strings.HasPrefix(a, "--config-env") && (definesAlias(a) || i+1 < len(args) && definesAlias(args[i+1])) {
+					return w.refuseOpt("git "+a, "a git alias can run any command, so this check cannot tell what a command with one reads; do not define an alias on the command line")
+				}
 				switch skip, known := gitGlobalOption(a); {
-				case !known && !commitLater(args[i+1:]):
+				case !known && !commitLater(args[i:]):
 					// no reader word follows: nothing to read, whatever the
 					// option's arity.
 					return nil
@@ -564,7 +718,6 @@ func targets(w *walker, name string, args []string, info []wi) []target {
 			}
 			return nil
 		}
-		strict := sub == "commit" || sub == "tag"
 		for i := 0; i < len(args); i++ {
 			a := args[i]
 			if a == "--" {
@@ -582,18 +735,18 @@ func targets(w *walker, name string, args []string, info []wi) []target {
 					}
 					continue
 				}
-				base := strings.TrimPrefix(name, "no-")
-				if strict && !knownLong[base] && !longValued[base] {
-					return w.refuseOpt("git "+sub+" "+a, "an option of git "+sub+" that this check does not know exactly (git also accepts any unique abbreviation of a long option, and it may be --file) is refused; spell the option in full (git help "+sub+")")
-				}
-				if !strict && len(name) >= 3 && strings.HasPrefix("file", name) {
+				if optionIsFile(a) {
 					return w.refuseOpt("git "+sub+" "+a, "an abbreviation of --file is not read here; spell --file in full")
 				}
-				if !has && longValued[base] {
+				known, next := longOption(sub, name)
+				if !known {
+					return w.refuseOpt("git "+sub+" "+a, "an option of git "+sub+" that this check does not know exactly (git also accepts any unique abbreviation of a long option, and it may be --file) is refused; spell the option in full (git help "+sub+")")
+				}
+				if !has && next {
 					i++ // its value is a word, not an option.
 				}
 			case strings.HasPrefix(a, "-") && len(a) > 1:
-				if strict && unknownShort(sub, a) {
+				if unknownShort(sub, a) {
 					return w.refuseOpt("git "+sub+" "+a, "a short option of git "+sub+" that this check does not know is refused; see git help "+sub)
 				}
 				v, sep, isF, skip := shortCluster(sub, a)
@@ -608,14 +761,12 @@ func targets(w *walker, name string, args []string, info []wi) []target {
 				}
 			}
 		}
-	case "ghissue", "ghpr", "ghrel", "ghrelease", "ghadvisory":
-		// ⛔ Each tool's own flag: ghrel and ghrelease take --notes-file and have
-		// no --body-file (their --help). The fleet shims also accept one dash.
-		flag := "body-file"
-		if name == "ghrel" || name == "ghrelease" {
-			flag = "notes-file"
-		}
-		if fuzzy() {
+	default:
+		// ⛔ Each fleet tool's own flags (ghTools): ghrel and ghrelease take
+		// --notes-file and have no --body-file (their --help). The fleet shims also
+		// accept one dash. A name that is not a reader has no flag and reads nothing.
+		flags := ghTools[name]
+		if flags == nil || fuzzy() {
 			return nil
 		}
 		for i := 0; i < len(args); i++ {
@@ -625,10 +776,14 @@ func targets(w *walker, name string, args []string, info []wi) []target {
 				continue
 			}
 			f, val, has := strings.Cut(n, "=")
-			if f != flag {
-				if len(f) >= 3 && f != "body" && f != "notes" && strings.HasPrefix(flag, f) {
+			read := false
+			for _, flag := range flags {
+				read = read || f == flag
+				if f != flag && len(f) >= 3 && f != strings.TrimSuffix(flag, "-file") && strings.HasPrefix(flag, f) {
 					return w.refuseOpt(name+" "+a, "an abbreviation of --"+flag+" is not read here; spell it in full")
 				}
+			}
+			if !read {
 				continue
 			}
 			if has {
@@ -642,17 +797,17 @@ func targets(w *walker, name string, args []string, info []wi) []target {
 	return out
 }
 
-// unknownShort reports whether a short-option cluster of git commit or tag holds
-// a letter outside knownShort before an option that takes the rest as its value.
+// unknownShort reports whether a short-option cluster of sub holds a letter git
+// does not list for it, before an option that takes the rest as its value.
 func unknownShort(sub, a string) bool {
-	valued, optional := shortValued(sub)
+	o := readerOptions[sub]
 	for j := 1; j < len(a); j++ {
 		c := a[j]
-		if strings.IndexByte(knownShort(sub), c) < 0 {
-			return true
-		}
-		if c == 'F' || strings.IndexByte(valued+optional, c) >= 0 {
+		if c == 'F' || strings.IndexByte(o.valued+o.attached, c) >= 0 {
 			return false
+		}
+		if strings.IndexByte(o.flags, c) < 0 {
+			return true
 		}
 	}
 	return false
@@ -698,17 +853,7 @@ func gitGlobalOption(a string) (skip, known bool) {
 	return false, false
 }
 
-// longValued are long options of git commit and git tag whose value is the next
-// word when it is not attached with `=`.
-var longValued = map[string]bool{
-	"message": true, "reedit-message": true, "reuse-message": true, "fixup": true,
-	"squash": true, "trailer": true, "template": true, "cleanup": true, "author": true,
-	"date": true, "pathspec-from-file": true, "unified": true, "inter-hunk-context": true,
-	"local-user": true, "contains": true, "no-contains": true, "merged": true,
-	"no-merged": true, "points-at": true, "sort": true, "format": true,
-}
-
-// shortCluster reads a cluster of short options of git commit or git tag. isF
+// shortCluster reads a cluster of short options of a reader subcommand. isF
 // says -F is in it: v is the attached value, or sep says the value is the next
 // word. skip says the cluster ends in an option whose value is the next word,
 // which is not an option. An option with an optional value (commit -S and -u,
@@ -718,13 +863,11 @@ func shortCluster(sub, a string) (v string, sep, isF, skip bool) {
 	return v, sep, isF, !isF && valuedShort(sub, a)
 }
 
-// shortValued are the short options of git commit (and git tag) that take a
-// value, and shortOptional those whose value, when given, is attached.
+// shortValued are the short options of a reader subcommand that take a value, and
+// those whose value, when given, is attached.
 func shortValued(sub string) (valued, optional string) {
-	if sub == "tag" {
-		return "mu", "n"
-	}
-	return "mcCtU", "Su"
+	o := readerOptions[sub]
+	return o.valued, o.attached
 }
 
 // shortF finds an F in a cluster of short options. It reports the value when
@@ -812,7 +955,8 @@ where only you use it:
     a subdirectory of your own, or ~/Documents/VCS/GIT/localhost/
 
 and pass that path to -F / --file / --body-file as ONE literal, absolute, clean
-word (no quotes, $VAR, ~, glob or relative path), run the reader directly (not
+word (no $VAR, ~, escape, glob or relative path; a path with a blank goes wholly
+between quotes, as the word after the option), run the reader directly (not
 through a wrapper, a shell string, a function or a subshell), and spell its
 options in full. A command this check cannot parse as shell is refused too:
 write it plainly.`
