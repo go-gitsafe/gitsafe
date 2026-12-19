@@ -68,6 +68,20 @@ type workflowRun struct {
 	Conclusion string `json:"conclusion"`
 	HeadSHA    string `json:"head_sha"`
 	HTMLURL    string `json:"html_url"`
+	RunAttempt int    `json:"run_attempt"`
+}
+
+// stillOldAttempt moves the runs that are listed at the attempt we re-run (or
+// an older one) from failed to pending: their verdict is the one being replaced.
+func stillOldAttempt(failed, pending []workflowRun, rerunAt map[int64]int) (f, p []workflowRun) {
+	for _, r := range failed {
+		if at, ok := rerunAt[r.ID]; ok && r.RunAttempt <= at {
+			pending = append(pending, r)
+			continue
+		}
+		f = append(f, r)
+	}
+	return f, pending
 }
 
 // listRuns returns the workflow runs of repo whose head_sha is sha, on branch
@@ -152,6 +166,7 @@ func waitMainCI(token, repo, sha, branch string, wait time.Duration, noMainCI bo
 	deadline := start.Add(wait)
 	grace := min(mainGrace, wait)
 	interval := pollFirst
+	rerunAt := map[int64]int{} // run id -> the attempt that was re-run (the one-rerun budget is its size)
 	fmt.Fprintf(stdout, "waiting up to %s for CI on the default branch at %s\n", wait, short(sha))
 	for {
 		if why := b.low(); why != "" {
@@ -169,6 +184,34 @@ func waitMainCI(token, repo, sha, branch string, wait time.Duration, noMainCI bo
 			return 1
 		}
 		pending, failed, soft := mainVerdict(runs)
+		// A run we asked GitHub to re-run may still be listed at its old attempt
+		// for a moment: that answer is the verdict we are replacing, not a new one.
+		failed, pending = stillOldAttempt(failed, pending, rerunAt)
+		if len(failed) > 0 && mw == nil {
+			// A real failure (or jobs we cannot read) is `!only`: refused below as ever, no rerun.
+			nas, only, why := notAcquiredFailures(token, repo, failed)
+			switch {
+			case !only:
+				fmt.Fprintf(stderr, "ghrelease: not a missing runner, so no re-run: %s\n", why)
+			case len(rerunAt) > 0:
+				fmt.Fprintf(stderr, "ghrelease: NOT tagging: NOT ACQUIRED again: the one re-run this release makes was already spent, "+
+					"and no runner acquired these jobs either (they may belong to a run that was not re-run; "+
+					"the pull request IS merged; this is GitHub's capacity, not a verdict on the code, but it is not green either):\n%s", bullets(nas))
+				return 1
+			default:
+				fmt.Fprintf(stdout, "NOT ACQUIRED on main at %s (no runner, no step: not a failure of the code); re-running the failed jobs once:\n%s", short(sha), bullets(nas))
+				if err := rerunFailed(token, repo, failed, b); err != nil {
+					fmt.Fprintf(stderr, "ghrelease: NOT tagging: %v; the pull request IS merged\n", err)
+					return 1
+				}
+				for _, r := range failed {
+					rerunAt[r.ID] = r.RunAttempt
+				}
+				interval = pollFirst
+				sleep(min(interval, max(deadline.Sub(now()), 0)))
+				continue
+			}
+		}
 		var waivedRuns []workflowRun
 		var waivedNames string
 		if len(failed) > 0 && mw != nil {

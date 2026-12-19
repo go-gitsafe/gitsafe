@@ -34,19 +34,19 @@ type fakeAPI struct {
 	paths                  []string
 }
 
-func (f *fakeAPI) get(path string) (int, []byte, error) {
+func (f *fakeAPI) get(path string) (int, http.Header, []byte, error) {
 	f.calls++
 	f.paths = append(f.paths, path)
 	if f.err != nil {
-		return 0, nil, f.err
+		return 0, nil, nil, f.err
 	}
 	switch {
 	case strings.Contains(path, "/security-advisories/"):
-		return f.advisory, []byte(f.advBody), nil
+		return f.advisory, nil, []byte(f.advBody), nil
 	case strings.HasPrefix(path, "/advisories/"):
-		return f.global, nil, nil
+		return f.global, nil, nil, nil
 	default:
-		return f.repo, []byte(f.repoBody), nil
+		return f.repo, nil, []byte(f.repoBody), nil
 	}
 }
 
@@ -232,25 +232,25 @@ func TestTheRealAPIReadsTheTokenFileAndSendsItAsABearer(t *testing.T) {
 	t.Cleanup(func() { ghsaBase, ghsaTokenPath = oldBase, oldTok })
 	ghsaBase, ghsaTokenPath = srv.URL, func() string { return tok }
 
-	st, _, err := realGHSAAPI("/x")
+	st, _, _, err := realGHSAAPI("/x")
 	if err != nil || st != http.StatusTeapot || got != "Bearer sekret /x" {
 		t.Fatalf("st %d err %v got %q", st, err, got)
 	}
 
 	ghsaTokenPath = func() string { return tok + ".missing" }
-	if _, _, err := realGHSAAPI("/x"); err == nil || strings.Contains(err.Error(), "sekret") {
+	if _, _, _, err := realGHSAAPI("/x"); err == nil || strings.Contains(err.Error(), "sekret") {
 		t.Fatalf("a missing token must be an error: %v", err)
 	}
 
 	ghsaTokenPath = func() string { return tok }
 	ghsaBase = "://bad"
-	if _, _, err := realGHSAAPI("/x"); err == nil {
+	if _, _, _, err := realGHSAAPI("/x"); err == nil {
 		t.Fatal("a malformed URL must be an error")
 	}
 
 	ghsaBase = srv.URL
 	srv.Close()
-	if _, _, err := realGHSAAPI("/x"); err == nil {
+	if _, _, _, err := realGHSAAPI("/x"); err == nil {
 		t.Fatal("a dead server must be an error")
 	}
 }
