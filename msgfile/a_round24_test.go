@@ -161,14 +161,15 @@ func TestRound24ManyWordsAreReadInTime(t *testing.T) {
 
 func TestRound24WordsAreChargedBeforeTheyAreSplit(t *testing.T) {
 	for _, c := range []struct {
-		args []string
-		want int
+		args         []string
+		words, bytes int
 	}{
-		{nil, 0}, {[]string{"a"}, 1}, {[]string{"a b", "c"}, 3}, {[]string{"{a,b}"}, 8}, {[]string{"a b", "{a,b}"}, 12}, {[]string{"{a b}"}, 4}, {[]string{"a\u00a0b"}, 2},
+		{nil, 0, 0}, {[]string{"a"}, 1, 1}, {[]string{"a b", "c"}, 3, 4}, {[]string{"{a,b}"}, 8, 10},
+		{[]string{"a b", "{a,b}"}, 12, 16}, {[]string{"{a b}"}, 4, 5}, {[]string{"a\u00a0b"}, 2, 4},
 	} {
 		w := &walker{b: &budget{}}
-		if !w.chargeWords(c.args) || w.b.mem != c.want*WordCost {
-			t.Errorf("chargeWords(%q) charged %d bytes, want %d words", c.args, w.b.mem, c.want)
+		if !w.chargeWords(c.args) || w.b.mem != c.words*WordCost+c.bytes*WordByteCost {
+			t.Errorf("chargeWords(%q) charged %d bytes, want %d words of %d bytes in all", c.args, w.b.mem, c.words, c.bytes)
 		}
 	}
 	w := &walker{b: &budget{mem: MaxMemory}}

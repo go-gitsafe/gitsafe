@@ -936,7 +936,7 @@ func (w *walker) word(wd *syntax.Word, raw bool) string {
 // through here before it is built: a site that grows memory without charging it
 // is the defect, not the budget.
 func (w *walker) charge(n int) bool {
-	w.b.mem += n
+	w.b.mem = min(w.b.mem+n, MaxMemory+1) // spent is spent: more cannot wrap an int
 	if w.b.mem > MaxMemory {
 		if !w.found.Found() {
 			w.found = refuse("", "the command makes this check build more than "+strconv.Itoa(MaxMemory)+" bytes of text ($PWD copies, long words, nested scripts); split it", "")
@@ -946,27 +946,39 @@ func (w *walker) charge(n int) bool {
 	return true
 }
 
-// WordCost is what judging one word costs of the memory budget: its place in two
-// slices and the folded copies of its name.
-const WordCost = 128
+const (
+	// WordCost is what judging one word costs of the memory budget, whatever its
+	// length: its place in two slices and the headers of its copies.
+	WordCost = 128
+	// WordByteCost is what judging one byte of a word costs: the word is copied to
+	// fold its name, to drop its quotes and escapes and to empty its expansions,
+	// for each kind of file option.
+	WordByteCost = 16
+)
 
 // chargeWords charges the words that elsewhere splits args into (on blanks, and
-// on the marks of a brace list), before it does. One $PWD can be a thousand
-// words, so the bytes of the text alone do not bound them. One brace list makes
-// elsewhere read every word a second time, so all of them are charged twice.
+// on the marks of a brace list), and their bytes, before it does. One $PWD can be
+// a thousand words, so the bytes alone do not bound them; and one word can be a
+// whole path given to a hundred commands, so neither does their number. One brace
+// list makes elsewhere read every word a second time, so all are charged twice.
 func (w *walker) chargeWords(args []string) bool {
-	n := len(args)
-	for _, a := range args {
-		for _, r := range a {
-			if unicode.IsSpace(r) || r == '{' || r == ',' || r == '}' {
-				n++
+	readings := 1
+	if anyWord(args, braceList) {
+		readings = 2
+	}
+	ok := w.charge(0)
+	for range readings {
+		for _, a := range args {
+			n := 1
+			for _, r := range a {
+				if unicode.IsSpace(r) || r == '{' || r == ',' || r == '}' {
+					n++
+				}
 			}
+			ok = w.charge(WordCost*n + WordByteCost*len(a))
 		}
 	}
-	if anyWord(args, braceList) {
-		n *= 2
-	}
-	return w.charge(WordCost * n)
+	return ok
 }
 
 // dirOf expands a directory operand of cd, pushd or env -C within d and checks

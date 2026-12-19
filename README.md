@@ -2110,17 +2110,20 @@ of yours) only a file option in the text is seen, so
 `F='-F f'; flock /tmp/l git commit $F` passes: a stated limit. A glob
 is refused in the same places, but only in a command the parser reads: one with a
 `$`, a `{`, a backslash, a backtick, a character outside ASCII, a shell's name,
-`eval`, `trap`, or letters that may be a file option (`F`, `fi`, `--f`). So
+`eval`, `trap`, or both a git subcommand that may read a message and letters that
+may be a file option (`F`, `fi`, `--f`). So
 `git commit -m x *.go` passes, while `git commit -m x *.go && echo $?` and
 `git commit -m fix *.go` are refused: name the files, or `git add` them first. The
 text `git` is given by `-m` or `--message` is
-not searched for an option when it holds a blank and starts with an ASCII letter
-(`timeout 60 git commit -m "refuse --file"`); one that starts with anything else is
-(`-m "--file is refused"`, `-m "2 readers: -F"`), and is refused behind a wrapper.
+not searched for an option when it holds a space and starts with an ASCII letter
+(`timeout 60 git commit -m "refuse --file"`); one that starts with anything else, or
+whose only blanks are newlines or tabs, is (`-m "--file is refused"`,
+`-m "2 readers: -F"`), and is refused behind a wrapper, in a subshell or in a
+function.
 Every word is searched in a shell string (`bash -c "git commit -m 'refuse -F'"`),
 behind a wrapper the guard does not unwrap (`flock /tmp/l git commit -m 'refuse
---file'`) and in the `--body` of a fleet tool behind any wrapper: these are refused
-too. The file must be one literal word: no backslash, `$`, glob, `~`
+--file'`) and in the `--body` of a fleet tool behind any wrapper, in a subshell or in
+a function: these are refused too. The file must be one literal word: no backslash, `$`, glob, `~`
 or glued redirection; absolute and already clean (`Clean(p) == p`); and not
 directly in a scratchpad root, whatever the case of its name (`SCRATCHPAD`,
 `CLAUDE-501`: the default macOS volume ignores case). Quotes are read only around the WHOLE path, as the
@@ -2165,7 +2168,8 @@ volume ignores case (also for a name outside ASCII, such as the long s of `ſh`)
 read like the other shells. One memory budget (64 MiB, `MaxMemory`) is charged by
 every word, `$PWD` copy, `cd`/`pushd`/`env -C` directory and nested script; by
 128 bytes (`WordCost`) for each word that splitting an argument may give, before
-it is split, twice when a brace list makes the words be read again; by 48 more
+it is split, and 16 (`WordByteCost`) for each byte of it, since judging a word
+copies it, both twice when a brace list makes the words be read again; by 48 more
 (`FedCost`) for each blank of a here-string or a here-document that `xargs` or the
 commands of a compound may read, and for each word of it that a command run by
 `xargs` copies; by the text `env -S` runs, before it is joined; and the parser's tree is charged at 420 bytes per script byte (the measured worst is
@@ -2206,7 +2210,7 @@ command around it that prints such a text is refused with it
 Those from a pipe, a file or a process substitution are not
 (`echo "-F f" | xargs git commit`), nor those given to a call of a function that
 holds the `xargs`, nor to a shell string that does (`bash -c 'xargs git commit'
-<<< '-F f'`, `eval` too), nor those an expansion hides (`<<< "$X"`), nor those
+<<< '-F f'`, `eval` and `env -S` too), nor those an expansion hides (`<<< "$X"`), nor those
 another program than `xargs` reads (`parallel git commit <<< '-F f'`): a stated limit. Not followed either, each a deliberate
 spelling: a name and a subcommand that are both globs (`/usr/bin/gi* commi* -F f`),
 a command and its subcommand in one variable (`C='git commit'; $C -F f`), a
