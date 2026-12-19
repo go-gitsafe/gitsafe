@@ -502,11 +502,8 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		name, args = "git", append([]string{name[len("git-"):]}, args...)
 		rinfo = append([]wi{{lit: true}}, rinfo...)
 	}
-	ts := targets(w, name, args, rinfo)
-	if w.found.Found() {
-		return
-	}
-	for _, t := range ts {
+	// targets gives no path when it refuses, so a refusal of its own stands.
+	for _, t := range targets(w, name, args, rinfo) {
 		abs := t.path
 		if abs == "-" {
 			continue // stdin
