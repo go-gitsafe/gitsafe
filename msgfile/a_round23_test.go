@@ -129,7 +129,7 @@ func TestRound23TablesAgreeWithGit(t *testing.T) {
 	if out, err := exec.Command(git, "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, out)
 	}
-	for _, sub := range []string{"commit", "tag", "merge", "notes add", "notes append", "notes copy", "notes merge", "notes remove"} {
+	for _, sub := range []string{"commit", "tag", "merge", "commit-tree", "notes add", "notes append", "notes copy", "notes merge", "notes remove"} {
 		words := strings.Fields(sub)
 		o := readerOptions[words[0]]
 		cmd := exec.Command(git, append(words, "-h")...)
@@ -153,6 +153,8 @@ func TestRound23TablesAgreeWithGit(t *testing.T) {
 						if next != valued {
 							t.Errorf("git %s --%s: the table says a separate value is %v, git prints %q", sub, long, next, line)
 						}
+					} else {
+						t.Logf("git %s --%s is not in the table, so it is refused: %q", sub, long, line)
 					}
 					continue
 				}
@@ -166,6 +168,8 @@ func TestRound23TablesAgreeWithGit(t *testing.T) {
 					if got != want {
 						t.Errorf("git %s %s: the table says valued/attached/flag %v, git prints %q", sub, n, got, line)
 					}
+				} else {
+					t.Logf("git %s %s is not in the table, so it is refused: %q", sub, n, line)
 				}
 			}
 		}

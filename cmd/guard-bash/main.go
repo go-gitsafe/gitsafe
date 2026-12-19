@@ -155,9 +155,16 @@ func run(stdin io.Reader, stdout io.Writer) int {
 	// `git commit -F` on it, and the text reached a public pull request. NO
 	// ESCAPE: the correct form is a different path. See [msgfile].
 	if f := msgfile.Check(p.ToolInput.Command, p.Cwd, os.Getenv("HOME")); f.Found() {
-		return deny(stdout, fmt.Sprintf(
-			"Refused: %s — %s.\n\nIt matched %s\n\n%s",
-			f.Path, f.Why, f.Match, msgfile.Advice))
+		// a refusal about the command as a whole names no path, and may quote no text.
+		what := f.Why
+		if f.Path != "" {
+			what = f.Path + " — " + f.Why
+		}
+		what += "."
+		if f.Match != "" {
+			what += "\n\nIt matched " + f.Match
+		}
+		return deny(stdout, "Refused: "+what+"\n\n"+msgfile.Advice)
 	}
 	// ⛔ A pipeline's status is its LAST stage's. On 2026-10-11 this shape was
 	// written three times in one afternoon — after `go build | head`, after

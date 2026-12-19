@@ -23,6 +23,16 @@ func TestMessageFileInTheScratchpadRoot(t *testing.T) {
 	if out, _ := drive(t, in("ghpr go-gitsafe/gitsafe create --body-file "+root+"/b.md")); !strings.Contains(out, `"deny"`) {
 		t.Errorf("a pull request body from the root was not refused:\n%s", out)
 	}
+	// a refusal of the whole command names no path and quotes no text: the
+	// sentence does not show the holes.
+	out, _ = drive(t, in("echo "+strings.Repeat("$(echo ", 20)+"git commit -F f"+strings.Repeat(")", 20)))
+	if !strings.Contains(out, "Refused: commands nested more than") || !strings.Contains(out, `flatten it.\n\nParallel`) || strings.Contains(out, "It matched") {
+		t.Errorf("a refusal without a path reads badly:\n%s", out)
+	}
+	out, _ = drive(t, in("timeout 5 git commit -F /srv/m.txt"))
+	if !strings.Contains(out, "Refused: a message reader") || !strings.Contains(out, `It matched timeout\n`) {
+		t.Errorf("a refusal without a path reads badly:\n%s", out)
+	}
 	for name, cmd := range map[string]string{
 		"subdirectory": "git commit -F " + root + "/mine/msg.txt",
 		"clone .git":   "git commit -F " + cwd + "/.git/msg.txt",

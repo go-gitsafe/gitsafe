@@ -186,7 +186,7 @@ func TestEverySiteChargesTheBudget(t *testing.T) {
 			w.found = f
 		}
 	}
-	if want := 1 + len(variants) + TreeFactor + ParseCost*len(variants); w.b.mem != want { // the text, its tree, two readings, and the word "a" each reading spells
+	if want := 1 + len(variants) + TreeFactor + (ParseCost+WordCost)*len(variants); w.b.mem != want { // the text, its tree, two readings, and the word "a" each reading spells and splits
 		t.Errorf("script: charged %d bytes, want %d", w.b.mem, want)
 	}
 	if w = fresh(); true {

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -120,6 +121,9 @@ type walker struct {
 	// nontop counts the subshells and function bodies open at this point: a
 	// reader there is not at the top level of the line.
 	nontop int
+	// outer is the words the here-strings and here-documents of the compound
+	// commands open at this point give to an xargs inside them.
+	outer  []string
 	dir    string
 	pushed []string // the directories pushd left, for popd
 	stack  []scope
@@ -147,6 +151,8 @@ type scope struct {
 	reset bool
 	sub   bool
 	nt    bool
+	fed   bool     // a compound command with a here-string or a here-document:
+	outer []string // the words the commands around it are given
 }
 
 // onStmt is called at each statement walked; a test counts them.
@@ -169,6 +175,9 @@ func (w *walker) run(f *syntax.File) Finding {
 			if s.nt {
 				w.nontop--
 			}
+			if s.fed {
+				w.outer = s.outer
+			}
 			return true
 		}
 		s := scope{}
@@ -187,6 +196,12 @@ func (w *walker) run(f *syntax.File) Finding {
 				}
 			case *syntax.DeclClause: // export GIT_CONFIG_KEY_0=alias.c
 				w.settings(c.Args)
+			default:
+				// { xargs git commit; } <<< "-F M": every command inside may read it.
+				if fed := w.fed(x.Redirs); len(fed) > 0 && w.charge(16*(len(w.outer)+len(fed))) {
+					s = scope{outer: w.outer, fed: true}
+					w.outer = append(w.outer[:len(w.outer):len(w.outer)], fed...)
+				}
 			}
 		case *syntax.Subshell:
 			s = scope{dir: w.dir, reset: true, nt: true}
@@ -383,6 +398,10 @@ const aliasWhy = "a git alias can run any command, so this check cannot tell wha
 // configAlias reports whether setting, a NAME=value word, gives git a
 // configuration through its environment that can define an alias.
 func configAlias(setting string) bool {
+	switch name, _, _ := strings.Cut(setting, "="); name {
+	case "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM":
+		return false // the path of a file: "alias." in it defines nothing
+	}
 	return strings.HasPrefix(setting, "GIT_CONFIG") && definesAlias(setting)
 }
 
@@ -443,7 +462,11 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 				// env -S 'words': the string is split into the command to run.
 				// the string may start with env's own options, so it is read as
 				// env's arguments again, not as a command named after one.
-				w.script(strings.Join(append([]string{"env", text}, rest...), " "), d)
+				full := append([]string{"env", text}, rest...)
+				if xargs {
+					full = append(append(full, w.fed(redirs)...), w.outer...)
+				}
+				w.script(strings.Join(full, " "), d)
 				return
 			}
 			if p := envChdir(words[1:]); p != "" {
@@ -459,7 +482,24 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		xargs = xargs || name == "xargs"
 		words = rest
 	}
-	if len(words) == 0 || w.found.Found() {
+	// more is the words xargs reads, where shown, and line is orig with them.
+	var more []string
+	if xargs {
+		more = append(w.fed(redirs), w.outer...)
+	}
+	line := append(orig[:len(orig):len(orig)], more...)
+	if w.found.Found() || !w.chargeWords(line) {
+		return
+	}
+	if len(words) == 0 {
+		// `xargs env <<< 'git commit -F M'`: the command itself is among them.
+		switch {
+		case !xargs:
+		case elsewhere(line, false):
+			w.found = refuse(orig[0], notTopWhy, "")
+		case anyWord(line, configAlias):
+			w.found = refuse(orig[0], aliasWhy, "")
+		}
 		return
 	}
 	args := words[1:]
@@ -468,19 +508,13 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	// among those of a command that may be a wrapper this check does not know.
 	before := orig[:len(orig)-len(words)]
 	if name != "git" && !inert[name] {
-		before = orig
+		before = line
 	}
 	if anyWord(before, configAlias) {
 		w.found = refuse(orig[0], aliasWhy, "")
 		return
 	}
-	// given and line are args and orig with the words xargs reads, where shown.
-	given, line := args, orig
-	if xargs {
-		more := w.fed(redirs)
-		given = append(given[:len(given):len(given)], more...)
-		line = append(line[:len(line):len(line)], more...)
-	}
+	given := append(args[:len(args):len(args)], more...)
 	// ⛔ The allowlist. A reader is judged only as a top-level simple command:
 	// not behind a wrapper, not in a shell string, function or subshell. A
 	// reader token anywhere else on the line is refused (elsewhere), with no
@@ -865,6 +899,25 @@ func (w *walker) charge(n int) bool {
 		return false
 	}
 	return true
+}
+
+// WordCost is what judging one word costs of the memory budget: its place in two
+// slices and the folded copies of its name.
+const WordCost = 128
+
+// chargeWords charges the words that elsewhere splits args into (on blanks, and
+// on the marks of a brace list), before it does. One $PWD can be a thousand
+// words, so the bytes of the text alone do not bound them.
+func (w *walker) chargeWords(args []string) bool {
+	n := len(args)
+	for _, a := range args {
+		for _, r := range a {
+			if unicode.IsSpace(r) || r == '{' || r == ',' || r == '}' {
+				n++
+			}
+		}
+	}
+	return w.charge(WordCost * n)
 }
 
 // dirOf expands a directory operand of cd, pushd or env -C within d and checks

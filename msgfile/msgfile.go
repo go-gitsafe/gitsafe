@@ -264,8 +264,10 @@ var inert = map[string]bool{"echo": true, "printf": true, "cat": true, "ls": tru
 	"mv": true, "mkdir": true, "touch": true, "head": true, "tail": true, "wc": true, "grep": true, "rg": true,
 	"stat": true, "file": true, "true": true, "false": true, "test": true, "[": true, "basename": true,
 	"dirname": true, "diff": true, "cmp": true, "sleep": true,
-	// the fleet's ledger of lessons: --gate and --no-gate take prose that quotes commands.
-	"recur": true}
+	// the fleet's ledger of lessons, its tracker search and its leases take prose
+	// that quotes commands; the only programs they start are `go list` (priorart)
+	// and `git -C dir` with words of their own (agentsync).
+	"recur": true, "priorart": true, "agentsync": true}
 
 // commitLater reports whether args, the words after git, can run a subcommand
 // that reads a message file and hold a word that can be its file option.
@@ -274,23 +276,47 @@ func commitLater(args []string) bool {
 }
 
 // withoutMessages is args less the text given to -m (alone or ending a cluster)
-// or --message, when that text starts with a letter and holds a blank: a word
-// like that is prose, never an option, and it may well name one ("refuse
-// --file"). Nothing is dropped when a subcommand that runs a command is there,
-// or an alias: the same word may then be a command line.
+// or --message, as the next word or in the same one (`-m"text"`,
+// `--message="text"`), when that text is prose: such a word is never an option,
+// and it may well name one ("refuse --file"). Nothing is dropped when a
+// subcommand that runs a command is there, or an alias: the same word may then
+// be a command line.
 func withoutMessages(args []string) []string {
 	if anyWord(args, runsCommands) {
 		return args
 	}
 	out := make([]string, 0, len(args))
 	for i, a := range args {
-		prose := a != "" && isLetter(a[0]) && strings.Contains(a, " ")
-		if prose && i > 0 && takesMessage(args[i-1]) {
+		if i > 0 && takesMessage(args[i-1]) && prose(a) || prose(attachedMessage(a)) {
 			continue
 		}
 		out = append(out, a)
 	}
 	return out
+}
+
+// prose reports whether a starts with a letter and holds a blank.
+func prose(a string) bool {
+	return a != "" && isLetter(a[0]) && strings.Contains(a, " ")
+}
+
+// attachedMessage is the text an option word gives to --message or -m in the
+// same word, "" when there is none. The letters before the m are flags, or an
+// option whose value then is the rest of the word: a text either way, unless one
+// of them is F.
+func attachedMessage(a string) string {
+	if text, ok := strings.CutPrefix(a, "--message="); ok {
+		return text
+	}
+	if len(a) < 2 || a[0] != '-' {
+		return ""
+	}
+	for i := 1; i < len(a) && isLetter(a[i]) && a[i] != 'F'; i++ {
+		if a[i] == 'm' {
+			return a[i+1:]
+		}
+	}
+	return ""
 }
 
 // takesMessage reports whether the option a gives the next word to -m.
@@ -315,32 +341,54 @@ func runsCommands(a string) bool {
 // words). An expansion after a literal subcommand is an
 // operand (`git diff "$base"`), unless an option this check does not know came
 // first and may have taken that word as its value.
-func readerAfter(args []string) bool {
-	for _, x := range args {
-		if readerSubs[x] || definesAlias(x) {
-			return true
+func readerAfter(args []string) bool { return readersAfter(args)[0] }
+
+// readersAfter is readerAfter for every tail of args: the element i is about
+// args[i:]. It reads each word once, from the last to the first, because a line
+// may hold a git word at every place (a `$PWD` that repeats one, 80 times over)
+// and reading each tail again took a minute on a command of 4 KB.
+func readersAfter(args []string) []bool {
+	out := make([]bool, len(args)+1)
+	// next is the answer for the words after this one, given what came before
+	// them: whether an option takes the next word as its value ([1][...]), and
+	// whether an option this check does not know was met ([...][1]).
+	var next [2][2]bool
+	named := false
+	for i := len(args) - 1; i >= 0; i-- {
+		x := args[i]
+		named = named || readerSubs[x] || definesAlias(x)
+		given := !strings.Contains(x, unknown)
+		option, glob := strings.HasPrefix(x, "-"), strings.ContainsAny(x, "{*?[")
+		skip, known := x == "-C" || x == "-c", true
+		if option && !skip {
+			skip, known = gitGlobalOption(x)
 		}
-	}
-	value, unsure := false, false
-	for _, x := range args {
-		switch {
-		case strings.Contains(x, unknown):
-			return true
-		case value:
-			value = false
-		case x == "-C" || x == "-c":
-			value = true
-		case strings.HasPrefix(x, "-"):
-			skip, known := gitGlobalOption(x)
-			value = skip
-			unsure = unsure || !known
-		case strings.ContainsAny(x, "{*?["):
-			return true
-		case !unsure:
-			return false
+		var at [2][2]bool
+		for unsure := range 2 {
+			at[1][unsure] = !given || next[0][unsure]
+			switch {
+			case !given:
+				at[0][unsure] = true
+			case option:
+				at[0][unsure] = next[bit(skip)][unsure|bit(!known)]
+			case glob:
+				at[0][unsure] = true
+			default:
+				at[0][unsure] = unsure == 1 && next[0][1]
+			}
 		}
+		next = at
+		out[i] = named || at[0][0]
 	}
-	return false
+	return out
+}
+
+// bit is 1 for true.
+func bit(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // definesAlias reports whether a git configuration setting can define an alias,
@@ -365,8 +413,12 @@ func anyWord(args []string, is func(string) bool) bool {
 func optionIsFile(s string) bool {
 	long := strings.HasPrefix(s, "--")
 	name := strings.TrimPrefix(s[1:], "-")
+	most := len(name)
+	if long {
+		most = min(most, len("file")+1) // enough to tell; a run of dashes is read once per dash
+	}
 	end := 0
-	for end < len(name) && (isLetter(name[end]) || name[end] >= '0' && name[end] <= '9' || long && name[end] == '-') {
+	for end < most && (isLetter(name[end]) || name[end] >= '0' && name[end] <= '9' || long && name[end] == '-') {
 		end++
 	}
 	name = name[:end]
@@ -376,11 +428,18 @@ func optionIsFile(s string) bool {
 	return strings.Contains(name, "F")
 }
 
+// unquoted drops the quotes of a word, and spreadList spells a brace list as the
+// words it may become. Each is built once: they run on every word.
+var (
+	unquoted   = strings.NewReplacer("'", "", `"`, "")
+	spreadList = strings.NewReplacer("{", " ", ",", " ", "}", " ")
+)
+
 // optionText is the readings of a word whose quotes are still in it (a nested
 // command line) or that holds an expansion the text does not give: with the
 // expansion empty, and with the expansion ending a word.
 func optionText(x string) []string {
-	x = strings.NewReplacer("'", "", `"`, "").Replace(x)
+	x = unquoted.Replace(x)
 	if !strings.Contains(x, unknown) {
 		return []string{x}
 	}
@@ -451,7 +510,7 @@ func elsewhere(args []string, strict bool) bool {
 	spread, lists := make([]string, len(args)), false
 	for i, a := range args {
 		if strings.Contains(a, "{") && strings.Contains(a, ",") {
-			a, lists = strings.NewReplacer("{", " ", ",", " ", "}", " ").Replace(a), true
+			a, lists = spreadList.Replace(a), true
 		}
 		spread[i] = a
 	}
@@ -469,13 +528,14 @@ func readerAmong(args []string, strict bool) bool {
 			toolFile = toolFile || toolFileOption(f)
 		}
 	}
+	after := readersAfter(words)
 	for i, a := range words {
 		b := commandIn(a)
 		is := func(name string) bool {
 			// -x'git commit': a short option and its value are one word.
 			return b == name || strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.HasSuffix(b, name)
 		}
-		if file && is("git") && (strict || readerAfter(words[i+1:])) {
+		if file && is("git") && (strict || after[i+1]) {
 			return true
 		}
 		for name := range dashedReaders {
@@ -622,14 +682,15 @@ func longSeparate(wrapper, opt string) bool {
 	return false
 }
 
-// InScratchRoot reports whether p is a file directly in a scratchpad root.
+// InScratchRoot reports whether p is a file directly in a scratchpad root. Case
+// is ignored, as the default macOS volume does: SCRATCHPAD is the same directory.
 func InScratchRoot(p string) bool {
 	d := filepath.Dir(p)
-	if filepath.Base(d) != "scratchpad" {
+	if fold(filepath.Base(d)) != "scratchpad" {
 		return false
 	}
 	for _, c := range strings.Split(d, string(filepath.Separator)) {
-		if strings.HasPrefix(c, "claude-") {
+		if strings.HasPrefix(fold(c), "claude-") {
 			return true
 		}
 	}
@@ -792,7 +853,7 @@ func targets(w *walker, name string, args []string, info []wi) []target {
 		}
 		switch sub {
 		case "rebase", "submodule", "bisect", "filter-branch":
-			if elsewhere(args, false) {
+			if w.chargeWords(args) && elsewhere(args, false) {
 				return w.refuseOpt("git "+sub, "git "+sub+" runs a command given as an operand (-x, foreach, run, --*-filter) and this check does not read it; run the reader directly")
 			}
 			return nil
