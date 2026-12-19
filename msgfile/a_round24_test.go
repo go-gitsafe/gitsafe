@@ -164,7 +164,7 @@ func TestRound24WordsAreChargedBeforeTheyAreSplit(t *testing.T) {
 		args []string
 		want int
 	}{
-		{nil, 0}, {[]string{"a"}, 1}, {[]string{"a b", "c"}, 3}, {[]string{"{a,b}"}, 4}, {[]string{"a\u00a0b"}, 2},
+		{nil, 0}, {[]string{"a"}, 1}, {[]string{"a b", "c"}, 3}, {[]string{"{a,b}"}, 8}, {[]string{"a b", "{a,b}"}, 12}, {[]string{"{a b}"}, 4}, {[]string{"a\u00a0b"}, 2},
 	} {
 		w := &walker{b: &budget{}}
 		if !w.chargeWords(c.args) || w.b.mem != c.want*WordCost {

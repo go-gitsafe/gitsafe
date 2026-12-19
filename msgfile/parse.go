@@ -423,18 +423,39 @@ func (w *walker) settings(as []*syntax.Assign) {
 }
 
 // fed is the words a here-string or a here-document gives a command: xargs adds
-// them to the command it runs.
+// them to the command it runs. The words are charged before the text is split.
 func (w *walker) fed(redirs []*syntax.Redirect) []string {
 	var out []string
 	for _, r := range redirs {
+		var text string
 		switch {
 		case r.Hdoc != nil:
-			out = append(out, strings.Fields(w.word(r.Hdoc, true))...)
+			text = w.word(r.Hdoc, true)
 		case r.Word != nil && r.Op == syntax.WordHdoc:
-			out = append(out, strings.Fields(w.word(r.Word, false))...)
+			text = w.word(r.Word, false)
 		}
+		if !w.charge(FedCost * blanks(text)) {
+			return nil
+		}
+		out = append(out, strings.Fields(text)...)
 	}
 	return out
+}
+
+// FedCost is what one word of a here-string or a here-document costs of the
+// memory budget: its place in the slice it is split into, in the list of its
+// command and in the list of the commands around it.
+const FedCost = 48
+
+// blanks counts the blanks of s: one less than its words, at least.
+func blanks(s string) int {
+	n := 0
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			n++
+		}
+	}
+	return n
 }
 
 // call checks one simple command.
@@ -907,7 +928,8 @@ const WordCost = 128
 
 // chargeWords charges the words that elsewhere splits args into (on blanks, and
 // on the marks of a brace list), before it does. One $PWD can be a thousand
-// words, so the bytes of the text alone do not bound them.
+// words, so the bytes of the text alone do not bound them. One brace list makes
+// elsewhere read every word a second time, so all of them are charged twice.
 func (w *walker) chargeWords(args []string) bool {
 	n := len(args)
 	for _, a := range args {
@@ -916,6 +938,9 @@ func (w *walker) chargeWords(args []string) bool {
 				n++
 			}
 		}
+	}
+	if anyWord(args, braceList) {
+		n *= 2
 	}
 	return w.charge(WordCost * n)
 }

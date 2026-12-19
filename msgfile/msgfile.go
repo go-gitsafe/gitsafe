@@ -264,10 +264,11 @@ var inert = map[string]bool{"echo": true, "printf": true, "cat": true, "ls": tru
 	"mv": true, "mkdir": true, "touch": true, "head": true, "tail": true, "wc": true, "grep": true, "rg": true,
 	"stat": true, "file": true, "true": true, "false": true, "test": true, "[": true, "basename": true,
 	"dirname": true, "diff": true, "cmp": true, "sleep": true,
-	// the fleet's ledger of lessons, its tracker search and its leases take prose
-	// that quotes commands; the only programs they start are `go list` (priorart)
-	// and `git -C dir` with words of their own (agentsync).
-	"recur": true, "priorart": true, "agentsync": true}
+	// the fleet's ledger of lessons, its tracker search, its leases and its search
+	// of the fleet's commands take prose that quotes commands; the only programs
+	// they start are `go list` (priorart) and `git -C dir` with words of their own
+	// (agentsync, fleetverbs).
+	"recur": true, "priorart": true, "agentsync": true, "fleetverbs": true}
 
 // commitLater reports whether args, the words after git, can run a subcommand
 // that reads a message file and hold a word that can be its file option.
@@ -509,13 +510,16 @@ func elsewhere(args []string, strict bool) bool {
 	}
 	spread, lists := make([]string, len(args)), false
 	for i, a := range args {
-		if strings.Contains(a, "{") && strings.Contains(a, ",") {
+		if braceList(a) {
 			a, lists = spreadList.Replace(a), true
 		}
 		spread[i] = a
 	}
 	return lists && readerAmong(spread, strict)
 }
+
+// braceList reports whether a may hold a brace list, which makes several words.
+func braceList(a string) bool { return strings.Contains(a, "{") && strings.Contains(a, ",") }
 
 // readerAmong is elsewhere for one reading of the words.
 func readerAmong(args []string, strict bool) bool {

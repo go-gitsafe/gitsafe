@@ -2100,13 +2100,19 @@ message-file option is allowed only as a top-level simple command: not behind a
 wrapper (`env`, `watch`, `xargs`, `su -c`, `tmux`, a script of yours...), not in a
 shell string, function or subshell, not in a pipeline into a shell. Elsewhere, a
 reader with no file option among its words is allowed (`timeout 60 git commit -m x`,
-`(cd d && git commit -m x)`). Everywhere, an unquoted expansion, glob or brace
-list among a reader's words is refused even with no file option (`git tag $V`,
+`(cd d && git commit -m x)`). An unquoted expansion or brace list among a
+reader's words is refused even with no file option (`git tag $V`,
 `timeout 60 git tag $V`, `(git merge $B)`), because it may become other words:
-quote it (`git tag "$V"`). The text of a message is not searched for an option
-when it starts with a letter (`timeout 60 git commit -m "refuse --file"`, also
-`--message="..."`); one that starts with a dash is (`-m "--file is refused"`),
-and stays refused behind a wrapper. The file must be one literal word: no backslash, `$`, glob, `~`
+quote it (`git tag "$V"`). That holds at top level, in a subshell, a function or
+`sh -c`, and behind the wrappers the guard unwraps (`env`, `timeout`, `nice`,
+`sudo`, `xargs`...); behind any other (`flock`, `watch`, `su -c`, `tmux`, a script
+of yours) only a file option in the text is seen, so
+`F='-F f'; flock /tmp/l git commit $F` passes: a stated limit. A glob
+(`git commit -m x *.go`) is refused only beside a file option. The text of a
+message is not searched for an option when it starts with an ASCII letter
+(`timeout 60 git commit -m "refuse --file"`, also `--message="..."`); one that
+starts with anything else is (`-m "--file is refused"`, `-m "2 readers: -F"`), and
+stays refused behind a wrapper. The file must be one literal word: no backslash, `$`, glob, `~`
 or glued redirection; absolute and already clean (`Clean(p) == p`); and not
 directly in a scratchpad root, whatever the case of its name (`SCRATCHPAD`,
 `CLAUDE-501`: the default macOS volume ignores case). Quotes are read only around the WHOLE path, as the
@@ -2151,7 +2157,8 @@ volume ignores case (also for a name outside ASCII, such as the long s of `ſh`)
 read like the other shells. One memory budget (64 MiB, `MaxMemory`) is charged by
 every word, `$PWD` copy, `cd`/`pushd`/`env -C` directory and nested script; by
 128 bytes (`WordCost`) for each word that splitting an argument may give, before
-it is split; and the parser's tree is charged at 420 bytes per script byte (the measured worst is
+it is split, twice when a brace list makes the words be read again; by 48 more
+(`FedCost`) for each word of a here-string or a here-document; and the parser's tree is charged at 420 bytes per script byte (the measured worst is
 405, for `a;` repeated), plus 3 KiB per `$` outside single quotes and 12 KiB per
 reading of a script; a command that exceeds it is refused ("build more than ...
 bytes"). The threshold is about 155 KiB of text, less 3 KiB per `$`, once the
@@ -2183,10 +2190,14 @@ an alias given through git's environment (`GIT_CONFIG_KEY_0=alias.c`, alone, aft
 `GIT_CONFIG_SYSTEM` name a file, whose content is not read. The words `xargs`
 reads from a here-string or a here-document are read with its command, also when
 the command is among them (`xargs env <<< 'git commit -F f'`) or when they are
-given to the compound command around it (`{ xargs git commit; } <<< '-F f'`).
+given to the compound command around it (`{ xargs git commit; } <<< '-F f'`); a
+command around it that prints such a text is refused with it
+(`{ cat; xargs git log; } <<< 'git commit -F f'`).
 Those from a pipe, a file or a process substitution are not
 (`echo "-F f" | xargs git commit`), nor those given to a call of a function that
-holds the `xargs`: a stated limit. Not followed either, each a deliberate
+holds the `xargs`, nor to a shell string that does (`bash -c 'xargs git commit'
+<<< '-F f'`, `eval` too), nor those an expansion hides (`<<< "$X"`), nor those
+another program than `xargs` reads (`parallel git commit <<< '-F f'`): a stated limit. Not followed either, each a deliberate
 spelling: a name and a subcommand that are both globs (`/usr/bin/gi* commi* -F f`),
 a command and its subcommand in one variable (`C='git commit'; $C -F f`), a
 reader's name glued to other characters inside a wrapper's argument

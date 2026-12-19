@@ -60,6 +60,10 @@ func FuzzCheck(f *testing.F) {
 	for _, s := range adversarial() {
 		f.Add(s)
 	}
+	// so are those whose words are read twice or copied (round 25).
+	for _, s := range manyWordShapes() {
+		f.Add(s)
+	}
 	f.Fuzz(func(t *testing.T, s string) {
 		// a trailing backslash joins the wrapper's newline into the command: the
 		// wrapped text is a different command, not the same one.
