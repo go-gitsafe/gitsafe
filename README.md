@@ -2108,11 +2108,19 @@ quote it (`git tag "$V"`). That holds at top level, in a subshell, a function or
 `sudo`, `xargs`...); behind any other (`flock`, `watch`, `su -c`, `tmux`, a script
 of yours) only a file option in the text is seen, so
 `F='-F f'; flock /tmp/l git commit $F` passes: a stated limit. A glob
-(`git commit -m x *.go`) is refused only beside a file option. The text of a
-message is not searched for an option when it starts with an ASCII letter
-(`timeout 60 git commit -m "refuse --file"`, also `--message="..."`); one that
-starts with anything else is (`-m "--file is refused"`, `-m "2 readers: -F"`), and
-stays refused behind a wrapper. The file must be one literal word: no backslash, `$`, glob, `~`
+is refused in the same places, but only in a command the parser reads: one with a
+`$`, a `{`, a backslash, a backtick, a character outside ASCII, a shell's name,
+`eval`, `trap`, or letters that may be a file option (`F`, `fi`, `--f`). So
+`git commit -m x *.go` passes, while `git commit -m x *.go && echo $?` and
+`git commit -m fix *.go` are refused: name the files, or `git add` them first. The
+text `git` is given by `-m` or `--message` is
+not searched for an option when it holds a blank and starts with an ASCII letter
+(`timeout 60 git commit -m "refuse --file"`); one that starts with anything else is
+(`-m "--file is refused"`, `-m "2 readers: -F"`), and is refused behind a wrapper.
+Every word is searched in a shell string (`bash -c "git commit -m 'refuse -F'"`),
+behind a wrapper the guard does not unwrap (`flock /tmp/l git commit -m 'refuse
+--file'`) and in the `--body` of a fleet tool behind any wrapper: these are refused
+too. The file must be one literal word: no backslash, `$`, glob, `~`
 or glued redirection; absolute and already clean (`Clean(p) == p`); and not
 directly in a scratchpad root, whatever the case of its name (`SCRATCHPAD`,
 `CLAUDE-501`: the default macOS volume ignores case). Quotes are read only around the WHOLE path, as the
@@ -2158,7 +2166,9 @@ read like the other shells. One memory budget (64 MiB, `MaxMemory`) is charged b
 every word, `$PWD` copy, `cd`/`pushd`/`env -C` directory and nested script; by
 128 bytes (`WordCost`) for each word that splitting an argument may give, before
 it is split, twice when a brace list makes the words be read again; by 48 more
-(`FedCost`) for each word of a here-string or a here-document; and the parser's tree is charged at 420 bytes per script byte (the measured worst is
+(`FedCost`) for each blank of a here-string or a here-document that `xargs` or the
+commands of a compound may read, and for each word of it that a command run by
+`xargs` copies; by the text `env -S` runs, before it is joined; and the parser's tree is charged at 420 bytes per script byte (the measured worst is
 405, for `a;` repeated), plus 3 KiB per `$` outside single quotes and 12 KiB per
 reading of a script; a command that exceeds it is refused ("build more than ...
 bytes"). The threshold is about 155 KiB of text, less 3 KiB per `$`, once the

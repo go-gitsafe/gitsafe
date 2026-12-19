@@ -64,6 +64,9 @@ func FuzzCheck(f *testing.F) {
 	for _, s := range manyWordShapes() {
 		f.Add(s)
 	}
+	for _, s := range copiedWordShapes() { // round 26
+		f.Add(s)
+	}
 	f.Fuzz(func(t *testing.T, s string) {
 		// a trailing backslash joins the wrapper's newline into the command: the
 		// wrapped text is a different command, not the same one.

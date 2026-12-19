@@ -447,6 +447,30 @@ func (w *walker) fed(redirs []*syntax.Redirect) []string {
 // command and in the list of the commands around it.
 const FedCost = 48
 
+// given is the words xargs reads for a command with redirs: its own, then those
+// of the commands around it, which are charged again for every command that
+// copies them.
+func (w *walker) given(redirs []*syntax.Redirect) []string {
+	own := w.fed(redirs)
+	if !w.charge(FedCost * len(w.outer)) {
+		return nil
+	}
+	return append(own, w.outer...)
+}
+
+// joined is words as one text, charged before it is built; it is empty, and the
+// command refused, when the budget does not hold it.
+func (w *walker) joined(words []string) string {
+	n := 0
+	for _, x := range words {
+		n += len(x) + 1
+	}
+	if !w.charge(n) {
+		return ""
+	}
+	return strings.Join(words, " ")
+}
+
 // blanks counts the blanks of s: one less than its words, at least.
 func blanks(s string) int {
 	n := 0
@@ -485,9 +509,9 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 				// env's arguments again, not as a command named after one.
 				full := append([]string{"env", text}, rest...)
 				if xargs {
-					full = append(append(full, w.fed(redirs)...), w.outer...)
+					full = append(full, w.given(redirs)...)
 				}
-				w.script(strings.Join(full, " "), d)
+				w.script(w.joined(full), d)
 				return
 			}
 			if p := envChdir(words[1:]); p != "" {
@@ -506,7 +530,7 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	// more is the words xargs reads, where shown, and line is orig with them.
 	var more []string
 	if xargs {
-		more = append(w.fed(redirs), w.outer...)
+		more = w.given(redirs)
 	}
 	line := append(orig[:len(orig):len(orig)], more...)
 	if w.found.Found() || !w.chargeWords(line) {
