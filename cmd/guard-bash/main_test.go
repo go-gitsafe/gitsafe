@@ -299,6 +299,26 @@ func TestAWaiverAfterCdIsDenied(t *testing.T) {
 	}
 }
 
+// ⛔ The measured incident (2026-12-17): both waiver flags on one ghmerge. The
+// refusal names the flag and points to --review <url>.
+func TestAGhmergeWaiverFlagIsDenied(t *testing.T) {
+	cmd := `ghmerge --no-release "no Go change" --no-review "by hand" go-avkit/vpx 32`
+	out, _ := drive(t, `{"tool_input":{"command":`+jsonString(cmd)+`}}`)
+	var d decision
+	if err := json.Unmarshal([]byte(out), &d); err != nil {
+		t.Fatalf("not the JSON the harness expects: %v\n%s", err, out)
+	}
+	if d.HookSpecificOutput.PermissionDecision != "deny" {
+		t.Fatalf("decision = %q, want deny", d.HookSpecificOutput.PermissionDecision)
+	}
+	reason := d.HookSpecificOutput.PermissionDecisionReason
+	for _, want := range []string{"--no-release", "by hand", "--review <url>", "Reviewed-by:", "ghrelease"} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("the reason does not mention %q:\n%s", want, reason)
+		}
+	}
+}
+
 // ⛔ The measured ssh (2026-11-22): host checks off, known_hosts to /dev/null. The
 // refusal says to STOP and report, and offers no escape.
 func TestAnSSHWithItsChecksOffIsDenied(t *testing.T) {

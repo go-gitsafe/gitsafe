@@ -50,6 +50,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/testrun"
 	"github.com/go-gitsafe/gitsafe/volatile"
 	"github.com/go-gitsafe/gitsafe/waiveenv"
+	"github.com/go-gitsafe/gitsafe/waiveflag"
 )
 
 // payload is the part of the PreToolUse event this reads.
@@ -277,6 +278,15 @@ func run(stdin io.Reader, stdout io.Writer) int {
 		return deny(stdout, fmt.Sprintf(
 			"Refused: %s.\n\n%s\n\n%s",
 			f.Why(), f.String(), waiveenv.Advice))
+	}
+	// ⛔⛔ A HUMAN-ONLY WAIVER FLAG ON ghmerge / ghrelease (--no-review,
+	// --no-release, --waive, --issues-waiver). See [waiveflag]. 2026-12-17: an
+	// agent ran `ghmerge --no-release … --no-review … go-avkit/vpx 32` and only
+	// the auto-mode classifier stopped it. NO ESCAPE, for the reason above.
+	if f := waiveflag.Check(p.ToolInput.Command); f.Found() {
+		return deny(stdout, fmt.Sprintf(
+			"Refused: %s.\n\n%s\n\n%s",
+			f.Why(), f.String(), waiveflag.Advice))
 	}
 	// ⛔⛔ AN ssh THAT TURNS OFF WHAT ssh CHECKS. See [sshweak]. A -o on the
 	// command line overrides ~/.ssh/config, so only this parse can refuse it

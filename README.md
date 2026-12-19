@@ -2319,6 +2319,55 @@ Code strips leading assignments, and did not fire on `cd X && VAR=1 gitpush ...`
 words after the command word (`echo VAR=1`) are not assignments. When a gate is
 wrong, fix it or file it with `ghissue`.
 
+### `waiveflag`: a human-only waiver flag on `ghmerge` or `ghrelease`
+
+`ghmerge` and `ghrelease` are refused by `guard-bash`, with no escape, when their
+argv carries `--no-review`, `--no-release`, `--waive` or `--issues-waiver` (as
+`--flag value` or `--flag=value`, in any position). The line is read with the same
+parse as `waiveenv`, so it is seen after `&&`, `||` or `;`, behind an env prefix,
+`env`, `sudo` or `timeout`, in a subshell, `$(...)`, `bash -c`, `eval`, and through an
+absolute path to the binary. That is the first layer, and it resolves the program.
+
+Because resolving the program is a list that spellings walk around (a variable, a
+wrapper nobody listed, a redirection before the name, an alias, a function), two
+more layers refuse by what the line HOLDS, whatever the program in front of it:
+
+1. **Token layer.** A waiver flag, or the name of a waiver variable (`*_SKIP`,
+   `*_WAIVE`, `*_WAIVER`), held as a token anywhere in the line, after the quote and
+   escape decoding, is refused under any program, with no escape. A word with spaces
+   (a script handed to a shell) is searched whole and a brace list holds its members.
+   One exemption: text given to a **data command** is allowed, because that program
+   does not run it. The data commands are `echo`, `grep`/`egrep`/`fgrep`/`rg`, `recur`,
+   `ghissue`, `ghpr`, `agentsync`, and `git` with a reading or recording subcommand
+   (`log`, `commit`, `grep`, `show`, `diff`, `tag`, `blame`, ...), so `grep -rn --
+   --no-review docs`, `git log --grep=...` and `recur --accept ... --gate '<text>'` pass.
+   The exemption does not apply to a command with an expanding word, with an output
+   redirection, to `rg --pre`, or to `git` with `-c`, `--ext-diff` or a pager option,
+   and it is not given AT ALL on a line that names `ghmerge` or `ghrelease`
+   (`git commit -m 'ghmerge --waive'` is refused: use `git commit -F file`).
+2. **Opaque-construct layer**, on a line that names `ghmerge` or `ghrelease`: refused are
+   what the gate cannot read statically, namely a process substitution, a program name
+   built at run time (a variable, a substitution, a glob, a brace list, zsh `=name`,
+   also after assignments and redirections), and an expansion in the words of a
+   program that runs another (`eval`, `bash -c`, `env`, `xargs`, `find`, `coproc`,
+   `noglob`, an interpreter), and a script fed to a shell from a stream. On such a line
+   the body of a quoted heredoc is read too (it is data to the parse, but a shell, an
+   `xargs` or a file written then run can execute it), an interpreter (`python`, `perl`,
+   `awk`, `node`, ...) is refused because it can assemble the flag inside its own program
+   text, and so is `xargs` or `parallel` feeding a gated program, a shell or an
+   interpreter (this covers an encoded `printf` piped to `xargs`).
+
+**What a text gate cannot close.** A line that builds BOTH the program name and the
+flag at run time, with no literal of either (a name and a flag assembled by `printf`
+and piped to a shell, say) holds nothing for a parse to match. No text gate closes
+it, and this one does not claim to (go-fleettools/fleettools#612). The real gate belongs inside `ghmerge` and
+`ghrelease` themselves (for example refusing the waiver flags when standard input is
+not a terminal); it is proposed separately on go-fleettools/fleettools.
+These hatches are for the user to run by hand (measured 2026-12-17: an agent ran
+`ghmerge --no-release ... --no-review ... o/r 32`). The resolution is an adversarial
+review comment (full head SHA, a `Verdict:` line, a `Reviewed-by:` line) passed as
+`--review <url>`, and `ghrelease` to tag a Go change.
+
 ### `sshweak`: ssh with its checks turned off on the command line
 
 ssh, scp, sftp and `rsync -e "ssh ..."` are refused by `guard-bash`, with no escape,
