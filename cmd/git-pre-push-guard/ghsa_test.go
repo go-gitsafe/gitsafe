@@ -42,7 +42,10 @@ func (f *fakeAPI) get(path string) (int, http.Header, []byte, error) {
 	}
 	switch {
 	case strings.Contains(path, "/security-advisories/"):
-		return f.advisory, nil, []byte(f.advBody), nil
+		// %ID% in a fixture is the id asked for, as GitHub's answer names it
+		_, id, _ := strings.Cut(path, "/security-advisories/")
+		b := strings.ReplaceAll(f.advBody, "%ID%", id)
+		return f.advisory, nil, []byte(strings.ReplaceAll(b, "%UPID%", strings.ToUpper(id))), nil
 	case strings.HasPrefix(path, "/advisories/"):
 		return f.global, nil, nil, nil
 	default:
@@ -125,12 +128,37 @@ func TestAnIdInAnAddedDiffLineIsFound(t *testing.T) {
 func TestAPublishedAdvisoryPasses(t *testing.T) {
 	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
 	for name, f := range map[string]*fakeAPI{
-		"repo advisory state": {repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: `{"state":"published"}`},
-		"published_at set":    {repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: `{"state":"closed","published_at":"2026-01-01T00:00:00Z"}`},
+		"repo advisory state": {repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: pubBody},
+		"published_at set":    {repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: `{"ghsa_id":"%ID%","state":"closed","published_at":"2026-01-01T00:00:00Z"}`},
+		"id in other case":    {repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: `{"ghsa_id":"%UPID%","state":"published","published_at":"2026-01-01T00:00:00Z"}`},
 		"global database":     {repo: 200, repoBody: `{"private":false}`, advisory: 404, global: 200},
 	} {
 		if code, out := judge(t, f, pubURL, refs); code != 0 {
 			t.Errorf("%s: code %d: %s", name, code, out)
+		}
+	}
+}
+
+// pubBody is the answer for a published advisory: it names the id asked for
+// (%ID%, filled in by fakeAPI) and has a published_at.
+const pubBody = `{"ghsa_id":"%ID%","state":"published","published_at":"2026-01-01T00:00:00Z"}`
+
+// The pushed repository's own answer is evidence only when it names the id
+// asked for and carries a published_at; the global database then answers 404.
+func TestAnAnswerWithoutPublishedAtOrOfAnotherIdIsRefused(t *testing.T) {
+	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
+	other := synthID("vwxc")
+	for name, body := range map[string]string{
+		"state published, no published_at":   `{"ghsa_id":"%ID%","state":"published"}`,
+		"state published, null published_at": `{"ghsa_id":"%ID%","state":"published","published_at":null}`,
+		"state published, empty":             `{"ghsa_id":"%ID%","state":"published","published_at":""}`,
+		"another id":                         `{"ghsa_id":"` + other + `","state":"published","published_at":"2026-01-01T00:00:00Z"}`,
+		"no id":                              `{"state":"published","published_at":"2026-01-01T00:00:00Z"}`,
+		"empty id":                           `{"ghsa_id":"","state":"published","published_at":"2026-01-01T00:00:00Z"}`,
+	} {
+		f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: body, global: 404}
+		if code, out := judge(t, f, pubURL, refs); code != 1 {
+			t.Errorf("%s: passed (code %d): %s", name, code, out)
 		}
 	}
 }
@@ -162,7 +190,7 @@ func TestAPrivateRepositoryIsAllowed(t *testing.T) {
 func TestAnUnreadableVisibilityIsRefusedFailClosed(t *testing.T) {
 	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
 	for name, f := range map[string]*fakeAPI{
-		"403":      {repo: 403, advisory: 200, advBody: `{"state":"published"}`},
+		"403":      {repo: 403, advisory: 200, advBody: pubBody},
 		"404":      {repo: 404, global: 200},
 		"error":    {err: errors.New("down")},
 		"no field": {repo: 200, repoBody: `{}`, global: 200},

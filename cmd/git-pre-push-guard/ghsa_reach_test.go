@@ -138,7 +138,7 @@ func TestAGitFailureRefusesEvenWithAPublishedIdAndNamesNoRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 	refs := append(refsFor("refs/heads/side", side, zero40), refsFor("refs/heads/main", bad, zero40)...)
-	f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: `{"state":"published"}`}
+	f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: pubBody}
 	old := ghsaAPI
 	ghsaAPI = f.get
 	t.Cleanup(func() { ghsaAPI = old })
@@ -165,7 +165,7 @@ func TestAnUppercaseIdIsLookedUpInLowercase(t *testing.T) {
 func TestARepositoryAdvisoryThatIsNot200IsNotPublished(t *testing.T) {
 	run := repoT(t)
 	sha := commitFile(t, run, "a.txt", "x\n", "fix "+synthID("mpqr"))
-	f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 403, advBody: `{"state":"published"}`, global: 404}
+	f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 403, advBody: pubBody, global: 404}
 	if code, out := judge(t, f, pubURL, refsFor("refs/heads/main", sha, zero40)); code != 1 {
 		t.Fatalf("code %d: %s", code, out)
 	}
