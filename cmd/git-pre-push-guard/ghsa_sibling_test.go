@@ -73,8 +73,28 @@ func withOrg(t *testing.T, o *orgFake) {
 	t.Cleanup(func() { ghsaAPI = old })
 }
 
+// entry is a listing item; a published one carries its published_at, as GitHub's
+// answers do.
 func entry(id, state string) string {
+	if state == "published" {
+		return fmt.Sprintf(`{"ghsa_id":%q,"state":%q,"published_at":"2026-01-02T03:04:05Z"}`, id, state)
+	}
 	return fmt.Sprintf(`{"ghsa_id":%q,"state":%q}`, id, state)
+}
+
+// A listing item that says "published" but has no published_at is not evidence.
+func TestSiblingPublishedWithoutPublishedAtIsRefused(t *testing.T) {
+	id := synthID("mpqr")
+	for _, e := range []string{
+		fmt.Sprintf(`{"ghsa_id":%q,"state":"published"}`, id),
+		fmt.Sprintf(`{"ghsa_id":%q,"state":"published","published_at":null}`, id),
+		fmt.Sprintf(`{"ghsa_id":%q,"state":"published","published_at":""}`, id),
+	} {
+		withOrg(t, &orgFake{pages: []string{list(e)}})
+		if published(nil, id) {
+			t.Fatalf("passed without a published_at: %s", e)
+		}
+	}
 }
 
 func list(es ...string) string { return "[" + strings.Join(es, ",") + "]" }

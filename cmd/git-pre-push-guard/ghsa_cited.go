@@ -34,6 +34,21 @@ var (
 	ghsaStateName = regexp.MustCompile(`^[a-z]{1,16}$`)
 )
 
+// publishedAtSet is the one test of publication, for the repository's own
+// answer, a cited repository's and the organisation listing alike: published_at
+// is set. A withdrawn advisory keeps it (once public, always public); the state
+// alone is no evidence, for any state.
+func publishedAtSet(p *string) bool { return p != nil && *p != "" }
+
+// namesID is true when a single-advisory answer names the id asked for (GitHub
+// ids are case-insensitive). An answer for another id, or for none, is no
+// evidence about this one.
+func namesID(got, want string) bool { return got != "" && strings.EqualFold(got, want) }
+
+// redactIDs hides what reads as an advisory id, as the refusal hides the cited
+// ones: an owner or repository name may be shaped like one.
+func redactIDs(s string) string { return ghsaPattern.ReplaceAllString(s, "<id-shaped name>") }
+
 func validOwnerRepo(owner, repo string) bool {
 	return ghsaOwnerName.MatchString(owner) && ghsaRepoName.MatchString(repo) && repo != "." && repo != ".."
 }
@@ -112,15 +127,17 @@ func (c *siblingCache) lookupRepo(owner, repo, id string) (bool, string) {
 		return false, fmt.Sprintf("%s: HTTP %d; unread", name, st)
 	}
 	var v struct {
+		GHSAID      string  `json:"ghsa_id"`
 		State       string  `json:"state"`
 		PublishedAt *string `json:"published_at"`
 	}
 	if json.Unmarshal(body, &v) != nil {
 		return false, name + ": the answer is not readable JSON; unread"
 	}
-	// a withdrawn advisory keeps published_at: once public, always public; the
-	// state alone is not enough for the other states, and published_at must be set
-	if v.PublishedAt != nil && *v.PublishedAt != "" {
+	if !namesID(v.GHSAID, id) {
+		return false, name + ": the answer does not name the advisory asked for; unread"
+	}
+	if publishedAtSet(v.PublishedAt) {
 		return true, ""
 	}
 	state := "unknown"

@@ -97,7 +97,7 @@ func (c *siblingCache) fetch() bool {
 	}
 	for _, a := range list {
 		// withdrawn advisories keep published_at: once public, always public.
-		if a.State == "published" || (a.PublishedAt != nil && *a.PublishedAt != "") {
+		if publishedAtSet(a.PublishedAt) {
 			c.seen[strings.ToLower(a.GHSAID)] = true
 		}
 	}
