@@ -53,9 +53,11 @@
 // message given by a stdin redirection, a `cat` pipe, `-m "$(cat ...)"`, a script
 // produced by a substitution, and `git commit -t <file>`: a template is opened in
 // an editor, and git aborts a commit whose message is the template unchanged.
-// The parser is built only when the text can involve a message file (a reader
-// subcommand with -F/--file, a fleet tool's file option, a nested shell, eval,
-// trap).
+// The parser is built only when the text can involve a message file (a git
+// subcommand that reads one or runs a command, or an alias, with -F/--file; a
+// fleet tool's --body-file, --notes-file, --commit-file or --description-file; a
+// nested shell, eval, trap) or holds an expansion, an escape, a brace or a
+// character outside ASCII.
 //
 // # Bounds
 //
@@ -261,18 +263,56 @@ func gnuName(name string) string {
 var inert = map[string]bool{"echo": true, "printf": true, "cat": true, "ls": true, "rm": true, "cp": true,
 	"mv": true, "mkdir": true, "touch": true, "head": true, "tail": true, "wc": true, "grep": true, "rg": true,
 	"stat": true, "file": true, "true": true, "false": true, "test": true, "[": true, "basename": true,
-	"dirname": true, "diff": true, "cmp": true, "sleep": true}
+	"dirname": true, "diff": true, "cmp": true, "sleep": true,
+	// the fleet's ledger of lessons: --gate and --no-gate take prose that quotes commands.
+	"recur": true}
 
 // commitLater reports whether args, the words after git, can run a subcommand
 // that reads a message file and hold a word that can be its file option.
 func commitLater(args []string) bool {
-	return readerAfter(args) && anyWord(args, fileOption)
+	return readerAfter(args) && anyWord(withoutMessages(args), fileOption)
+}
+
+// withoutMessages is args less the text given to -m (alone or ending a cluster)
+// or --message, when that text starts with a letter and holds a blank: a word
+// like that is prose, never an option, and it may well name one ("refuse
+// --file"). Nothing is dropped when a subcommand that runs a command is there,
+// or an alias: the same word may then be a command line.
+func withoutMessages(args []string) []string {
+	if anyWord(args, runsCommands) {
+		return args
+	}
+	out := make([]string, 0, len(args))
+	for i, a := range args {
+		prose := a != "" && isLetter(a[0]) && strings.Contains(a, " ")
+		if prose && i > 0 && takesMessage(args[i-1]) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// takesMessage reports whether the option a gives the next word to -m.
+func takesMessage(a string) bool {
+	return a == "--message" || strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.HasSuffix(a, "m")
+}
+
+// runsCommands reports whether a word after git is a subcommand that runs a
+// command given as an operand, or defines an alias, which may run any.
+func runsCommands(a string) bool {
+	switch a {
+	case "rebase", "submodule", "bisect", "filter-branch":
+		return true
+	}
+	return definesAlias(a)
 }
 
 // readerAfter reports whether the words after git can name a reader subcommand:
 // one is there literally (wherever it is: the arity of what precedes may be
-// misread), an alias is defined, or an expansion the text does not give stands
-// where the subcommand is read. An expansion after a literal subcommand is an
+// misread), an alias is defined, or an expansion the text does not give, a brace
+// list or a glob stands where the subcommand is read (`{commit,-F,M}` is three
+// words). An expansion after a literal subcommand is an
 // operand (`git diff "$base"`), unless an option this check does not know came
 // first and may have taken that word as its value.
 func readerAfter(args []string) bool {
@@ -294,6 +334,8 @@ func readerAfter(args []string) bool {
 			skip, known := gitGlobalOption(x)
 			value = skip
 			unsure = unsure || !known
+		case strings.ContainsAny(x, "{*?["):
+			return true
 		case !unsure:
 			return false
 		}
@@ -400,32 +442,66 @@ var readerSubWords = []string{"commit", "tag", "notes", "merge", "rebase", "subm
 // (`watch 'git commit -F M'`, `su u -c '...'`). git counts before a reader
 // subcommand (readerAfter); git-commit and the other dashed forms, and the fleet
 // tools, count alone. Unless strict, a word that can be the file option of that
-// reader must be there too.
+// reader must be there too. A brace list is read as written and as the words it
+// may become.
 func elsewhere(args []string, strict bool) bool {
+	if readerAmong(args, strict) {
+		return true
+	}
+	spread, lists := make([]string, len(args)), false
+	for i, a := range args {
+		if strings.Contains(a, "{") && strings.Contains(a, ",") {
+			a, lists = strings.NewReplacer("{", " ", ",", " ", "}", " ").Replace(a), true
+		}
+		spread[i] = a
+	}
+	return lists && readerAmong(spread, strict)
+}
+
+// readerAmong is elsewhere for one reading of the words.
+func readerAmong(args []string, strict bool) bool {
 	var words []string
 	file, toolFile := strict, strict
 	for _, a := range args {
 		for _, f := range strings.Fields(a) {
-			if strict {
-				// alias gc='git commit': the definition glues the name to the text.
-				f = f[strings.LastIndex(f, "=")+1:]
-			}
-			words = append(words, strings.Trim(f, `'"`+"`;|&()"))
+			words = append(words, strings.Trim(f, glue))
 			file = file || fileOption(f)
 			toolFile = toolFile || toolFileOption(f)
 		}
 	}
 	for i, a := range words {
-		switch b := fold(strings.TrimPrefix(filepath.Base(a), "=")); {
-		case file && b == "git" && (strict || readerAfter(words[i+1:])):
+		b := commandIn(a)
+		is := func(name string) bool {
+			// -x'git commit': a short option and its value are one word.
+			return b == name || strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.HasSuffix(b, name)
+		}
+		if file && is("git") && (strict || readerAfter(words[i+1:])) {
 			return true
-		case file && dashedReaders[b]:
-			return true
-		case toolFile && ghTools[b] != nil:
-			return true
+		}
+		for name := range dashedReaders {
+			if file && is(name) {
+				return true
+			}
+		}
+		for name := range ghTools {
+			if toolFile && is(name) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// glue are the characters that can stand between a command name and what is
+// written against it: quotes and the shell's separators.
+const glue = `'"` + "`;|&()"
+
+// commandIn is the command name a word can end with: what follows the last
+// quote, separator or `=` (`--exec='git`, `true;git`, `gc=git`), as a folded base
+// name.
+func commandIn(a string) string {
+	a = a[strings.LastIndexAny(a, glue+"=")+1:]
+	return fold(filepath.Base(a))
 }
 
 // dashedReaders are the dashed forms of the git commands that read a message
@@ -505,7 +581,7 @@ func unwrap(name string, a []string) (rest []string, ok bool) {
 			if l, g := valuedIn(x, valued); l != 0 && g == "" {
 				i++
 			}
-		case name == "env" && (isAssign(x) || x == "-"):
+		case (name == "env" || name == "sudo") && isAssign(x) || name == "env" && x == "-":
 			i++
 		default:
 			goto done
@@ -690,18 +766,21 @@ func targets(w *walker, name string, args []string, info []wi) []target {
 				}
 			default:
 				sub = a
-				if strings.Contains(a, unknown) {
-					// an expansion the text does not give may be empty (the
-					// next word is then the subcommand) or be the subcommand:
-					// read the operands as a commit's, which refuses at worst a
-					// path that would have been refused anyway.
-					sub = "commit"
+				given := !strings.Contains(a, unknown)
+				if (!given || i < len(info) && info[i].fuzzy) && anyWord(args[i:], fileOption) {
+					// it may be any subcommand, or several words
+					// (`{commit,-F,M}`), so no option table applies.
+					return w.refuseOpt("git "+a, "the git subcommand is an expansion, a glob or a brace list and a file option is there, so this check cannot tell what reads the file; write the subcommand out")
 				}
 				args = args[i+1:]
 				if i+1 <= len(info) {
 					info = info[i+1:]
 				} else {
 					info = nil
+				}
+				if !given {
+					fuzzy() // a later expansion may hold the file option
+					return nil
 				}
 			}
 			if sub != "" {
@@ -909,7 +988,7 @@ func valuedShort(sub, a string) bool {
 
 // expand spells out a leading ~, $HOME or ${HOME}. Any other variable, command
 // substitution or backtick cannot be read from the text, so ok is false and the
-// caller allows.
+// caller refuses the path.
 func expand(p, home string) (string, bool) {
 	switch {
 	case p == "~" || p == "$HOME" || p == "${HOME}":

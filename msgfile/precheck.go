@@ -51,6 +51,14 @@ func mayInvolve(cmd string) bool {
 				return true
 			}
 		}
+		// `git --config-env=alias.c=V c -F M`: an alias names no subcommand.
+		if definesAlias(t) {
+			return true
+		}
+		// `git commi? -F M`: a glob may be the subcommand.
+		if strings.ContainsAny(t, "*?[") && strings.Contains(strings.ToLower(t), "git") {
+			return true
+		}
 	}
 	for _, f := range toolFileFlags {
 		if strings.Contains(t, f) {

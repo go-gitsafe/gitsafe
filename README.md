@@ -2098,9 +2098,12 @@ THE ALLOWLIST RULE, fail closed (round 19). A reader (`git` with a `commit`,
 `ghrel`, `ghrelease`, `ghadvisory`, `orgedit`, `ghrepo`) that is given its
 message-file option is allowed only as a top-level simple command: not behind a
 wrapper (`env`, `watch`, `xargs`, `su -c`, `tmux`, a script of yours...), not in a
-shell string, function or subshell, not in a pipeline into a shell. A reader with
-no message file (`timeout 60 git commit -m x`, `(cd d && git commit -m x)`) is
-allowed anywhere. The file must be one literal word: no backslash, `$`, glob, `~`
+shell string, function or subshell, not in a pipeline into a shell. Elsewhere, a
+reader with no file option among its words is allowed (`timeout 60 git commit -m x`,
+`(cd d && git commit -m x)`). At the top level, an unquoted expansion, glob or
+brace list among a reader's words is refused even with no file option
+(`git tag $V`, `git merge $B`), because it may become other words: quote it
+(`git tag "$V"`). The file must be one literal word: no backslash, `$`, glob, `~`
 or glued redirection; absolute and already clean (`Clean(p) == p`); and not
 directly in a scratchpad root. Quotes are read only around the WHOLE path, as the
 word after the option (`--body-file "/Users/me/Library/Application Support/t/b.md"`).
@@ -2164,13 +2167,16 @@ parsed (bounded CPU and memory). A `git commit -m` or a quoted here-document
 under 8 KiB, or an `echo` of single-quoted `$`, are read and pass. Each fail-open
 below is a stated limit with its reason: #214 is an accident model (parallel
 agents sharing a scratchpad root), not an adversary, and each case needs a
-deliberate spelling. The command NAME in the tool position is read as written: a
-variable that is the name (`$GIT commit -F f`), a name with a literal default, a
-command substitution that locates the tool and a prefix variable before it are
-not followed, because the value is only known at run time and reading every
-unknown name as every tool would refuse unrelated commands such as `$EDITOR f`
-(the subcommand position, where the cost is only a refusal of a scratchpad path,
-IS read pessimistically). A shell outside the list (versioned names such as
+deliberate spelling. A command NAME that is a quote, an expansion or a glob may be
+git, so it is refused when a git reader subcommand and a file option follow
+(`$GIT commit -F f`); one that may be a fleet tool (`$TOOL create --body-file f`)
+is not followed, because its value is only known at run time. A subcommand the
+text does not give (`git "$S" -F f`), or written as a glob or a brace list
+(`git {commit,-F,f}`), is refused when a file option is there: write it out. So is
+an alias given through git's environment (`GIT_CONFIG_KEY_0=alias.c`, alone, after
+`export` or after `env`). The words `xargs` reads from a here-string or a
+here-document are read with its command; those from a pipe or a file are not
+(`echo "-F f" | xargs git commit`): a stated limit. A shell outside the list (versioned names such as
 `bash-5.2`, `ksh93`) is not read: no such name exists on the machines this runs
 on, and the path of a shell is read correctly. fish options spelled as a short
 option in a cluster, an abbreviated long option or a second command option
@@ -2242,18 +2248,15 @@ has one.
 no file.
 `source` / `.` are NOT refused (activating a virtual environment is a normal
 command): a stated limit. The parser is built when the command can involve a
-message file (commit or tag with `-F`/`--file`, `--body-file`, `--notes-file`, a
-nested shell, `eval`, `trap`) or holds any `$`, `{`, `\` or backquote (so that a
+message file (a reader subcommand with `-F`/`--file`, `--body-file`,
+`--notes-file`, `--commit-file`, `--description-file`, a git alias given on the
+command line, a nested shell, `eval`, `trap`) or holds any `$`, `{`, `\` or backquote (so that a
 name spelled by an expansion is not missed); other commands are not parsed. Aliases, shell
 functions defined elsewhere, the contents of a script file (`sh script.sh`,
 `source f`), a message given by a stdin redirection or a `cat` pipe,
-`-m "$(cat ...)"`, a path held in a variable and a script produced by a
-substitution are not followed. Also not tracked: uncertain `cd`/`cd -`/bare
-`pushd`, zsh paired default values, brace expansion, `=name`, glob-bracket or
-case-insensitive path spellings, `find -exec`, `script`, process-substitution
-shells, and the zsh glob qualifier that evaluates a string. Any
-other `$VAR` cannot be read from the command text and is let through, like
-everything the guard cannot read. Not covered: a file read by redirection, and
+`-m "$(cat ...)"` and a script produced by a substitution are not followed, nor
+is an option held in a variable (`O=-F; git commit "$O" f`) or the zsh glob
+qualifier that evaluates a string. Not covered: a file read by redirection, and
 `git commit -t f` (a template opens in an editor, and git aborts a commit that
 leaves it unchanged). Write the message under your
 own clone's `.git/` (`git rev-parse --git-dir`) or a directory only you use.

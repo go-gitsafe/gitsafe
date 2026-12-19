@@ -179,8 +179,14 @@ func (w *walker) run(f *syntax.File) Finding {
 				w.found = refuse("", "the command took too long to read; split it", "")
 				return false
 			}
-			if c, ok := x.Cmd.(*syntax.CallExpr); ok {
-				w.call(c, x.Redirs)
+			switch c := x.Cmd.(type) {
+			case *syntax.CallExpr:
+				w.settings(c.Assigns)
+				if !w.found.Found() {
+					w.call(c, x.Redirs)
+				}
+			case *syntax.DeclClause: // export GIT_CONFIG_KEY_0=alias.c
+				w.settings(c.Args)
 			}
 		case *syntax.Subshell:
 			s = scope{dir: w.dir, reset: true, nt: true}
@@ -371,6 +377,47 @@ func canRead(name string, args []string) bool {
 	return commitLater(args)
 }
 
+// aliasWhy is the reason given for an alias defined through git's environment.
+const aliasWhy = "a git alias can run any command, so this check cannot tell what a command with one reads; do not define an alias through GIT_CONFIG_KEY_n or GIT_CONFIG_PARAMETERS"
+
+// configAlias reports whether setting, a NAME=value word, gives git a
+// configuration through its environment that can define an alias.
+func configAlias(setting string) bool {
+	return strings.HasPrefix(setting, "GIT_CONFIG") && definesAlias(setting)
+}
+
+// settings refuses an assignment that defines a git alias.
+func (w *walker) settings(as []*syntax.Assign) {
+	for _, a := range as {
+		if a.Value == nil {
+			continue
+		}
+		name := ""
+		if a.Name != nil {
+			name = a.Name.Value + "="
+		}
+		if configAlias(name + w.word(a.Value, false)) {
+			w.found = refuse(strings.TrimSuffix(name, "="), aliasWhy, "")
+			return
+		}
+	}
+}
+
+// fed is the words a here-string or a here-document gives a command: xargs adds
+// them to the command it runs.
+func (w *walker) fed(redirs []*syntax.Redirect) []string {
+	var out []string
+	for _, r := range redirs {
+		switch {
+		case r.Hdoc != nil:
+			out = append(out, strings.Fields(w.word(r.Hdoc, true))...)
+		case r.Word != nil && r.Op == syntax.WordHdoc:
+			out = append(out, strings.Fields(w.word(r.Word, false))...)
+		}
+	}
+	return out
+}
+
 // call checks one simple command.
 func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	words := make([]string, 0, len(c.Args))
@@ -384,6 +431,7 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	d := w.dir
 	orig := words
 	var name string // the name of words[0], whichever way the loop ends
+	xargs := false  // the command also gets the words xargs reads
 	for len(words) > 0 {
 		// a refused name (w.found is set) comes back as "": no wrapper, shell or
 		// reader is named "", so the rest of the call reads nothing and replaces
@@ -408,6 +456,7 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 		if !ok {
 			break
 		}
+		xargs = xargs || name == "xargs"
 		words = rest
 	}
 	if len(words) == 0 || w.found.Found() {
@@ -415,6 +464,23 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	}
 	args := words[1:]
 	wrapped := len(orig) != len(words)
+	// env GIT_CONFIG_KEY_0=alias.c ...: a setting among the wrappers' words, or
+	// among those of a command that may be a wrapper this check does not know.
+	before := orig[:len(orig)-len(words)]
+	if name != "git" && !inert[name] {
+		before = orig
+	}
+	if anyWord(before, configAlias) {
+		w.found = refuse(orig[0], aliasWhy, "")
+		return
+	}
+	// given and line are args and orig with the words xargs reads, where shown.
+	given, line := args, orig
+	if xargs {
+		more := w.fed(redirs)
+		given = append(given[:len(given):len(given)], more...)
+		line = append(line[:len(line):len(line)], more...)
+	}
 	// ⛔ The allowlist. A reader is judged only as a top-level simple command:
 	// not behind a wrapper, not in a shell string, function or subshell. A
 	// reader token anywhere else on the line is refused (elsewhere), with no
@@ -425,14 +491,14 @@ func (w *walker) call(c *syntax.CallExpr, redirs []*syntax.Redirect) {
 	top := w.depth == 0 && w.nest == 0 && w.nontop == 0 && !wrapped
 	switch {
 	case isReader && !top:
-		if canRead(name, args) {
+		if canRead(name, given) {
 			w.found = refuse(orig[0], notTopWhy, "")
 			return
 		}
-	case !isReader && !inert[name] && elsewhere(orig, name == "alias"):
+	case !isReader && !inert[name] && elsewhere(line, name == "alias"):
 		w.found = refuse(orig[0], notTopWhy, "")
 		return
-	case !isReader && !lits[0].lit && commitLater(args):
+	case !isReader && !lits[0].lit && commitLater(given):
 		// a command word that is a quote, an expansion or a glob may be git.
 		w.found = refuse(orig[0], "a command word this check cannot read (a quote, an expansion or a glob) is given a git subcommand and a file option: it may be git, so it is refused; spell the command name plainly", "")
 		return
@@ -770,7 +836,7 @@ func isAssign(w string) bool {
 }
 
 // unknown stands for anything the text does not give: a path holding it is not
-// resolved and is let through.
+// resolved and, as a message file, is refused.
 const unknown = "$_"
 
 // word spells a word as the shell would pass it, with quotes and escapes
