@@ -178,6 +178,21 @@ var corpus = []struct {
 	{"a skip behind env", "env MUTSWEEP_SKIP=1 gitpush -u origin topic", "refuse"},
 	{"a skip inside bash -c", "bash -c 'BUILDSCAN_SKIP=1 gitpush -u origin topic'", "refuse"},
 	{"a waiver named in a commit message", "git commit -m 'stop setting MODTIDY_WAIVE=1 on pushes'", "allow"},
+	// ⛔⛔ THE `Refusal-Removed:` TRAILER IS A HUMAN'S WAIVER OF mutsweep's GATE
+	// (gitsafe#235; toolkit#680, ownerlisten#1 by `git commit -F <file>`). It is
+	// refused in every way a message reaches git, and has NO escape.
+	{"a Refusal-Removed trailer by -m", "git commit -m 'fix' -m 'Refusal-Removed: the guard was wrong'", "refuse"},
+	{"a Refusal-Removed trailer by --trailer", "git commit -m fix --trailer 'Refusal-Removed: x'", "refuse"},
+	{"a Refusal-Removed trailer in other case", "git commit -m 'refusal-removed : x'", "refuse"},
+	{"a Refusal-Removed trailer after cd and git -C", "cd /x && git -C y commit -m 'Refusal-Removed: x'", "refuse"},
+	{"a Refusal-Removed trailer behind env and bash -c", `env A=1 bash -c "git commit -m 'Refusal-Removed: x'"`, "refuse"},
+	{"a Refusal-Removed trailer in a heredoc message", "git commit -m \"$(cat <<'EOF'\nfix\n\nRefusal-Removed: x\nEOF\n)\"", "refuse"},
+	{"a Refusal-Removed trailer by commit-tree", "git commit-tree HEAD^{tree} -m 'Refusal-Removed: x'", "refuse"},
+	{"a Refusal-Removed trailer on an amend", "git commit --amend -m 'Refusal-Removed: x'", "refuse"},
+	{"a Refusal-Removed trailer on stdin", "git commit -F - <<'EOF'\nRefusal-Removed: x\nEOF", "refuse"},
+	{"a commit message that mentions the trailer", "git commit -m 'refuse the Refusal-Removed: trailer an agent wrote'", "allow"},
+	{"searching for the trailer", "git log --grep='Refusal-Removed:'", "allow"},
+	{"a commit with another trailer", "git commit -m fix --trailer 'Co-Authored-By: x'", "allow"},
 	// ⛔⛔ AN ssh WITH ITS CHECKS TURNED OFF ON THE COMMAND LINE (2026-11-22, the
 	// cfarm433 host: key differed from known_hosts, ours was rejected, ssh fell
 	// back to a password prompt, the agent was forwarded). A -o overrides the

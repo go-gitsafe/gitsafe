@@ -42,6 +42,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/literaltick"
 	"github.com/go-gitsafe/gitsafe/pipestatus"
 	"github.com/go-gitsafe/gitsafe/readback"
+	"github.com/go-gitsafe/gitsafe/refusalremoved"
 	"github.com/go-gitsafe/gitsafe/secretarg"
 	"github.com/go-gitsafe/gitsafe/shellwork"
 	"github.com/go-gitsafe/gitsafe/sigpipe"
@@ -277,6 +278,19 @@ func run(stdin io.Reader, stdout io.Writer) int {
 		return deny(stdout, fmt.Sprintf(
 			"Refused: %s.\n\n%s\n\n%s",
 			f.Why(), f.String(), waiveenv.Advice))
+	}
+	// ⛔⛔ A COMMIT THAT WAIVES mutsweep's REFUSAL GATE. See [refusalremoved]. The
+	// `Refusal-Removed:` trailer is a human's statement that deleting a refusal is
+	// meant; agents wrote it themselves (toolkit#680, ownerlisten#1 by `git commit
+	// -F <file>`).
+	//
+	// ⛔ NO ESCAPE and no os.Getenv wrapper, by the user's decision (gitsafe#235):
+	// an escape for "waive the gate" would be the waiver. A human commits by hand,
+	// outside this hook.
+	if f := refusalremoved.Check(p.ToolInput.Command, p.Cwd, os.Getenv("HOME")); f.Found() {
+		return deny(stdout, fmt.Sprintf(
+			"Refused: %s.\n\n%s\n\n%s",
+			f.Why(), f.String(), refusalremoved.Advice))
 	}
 	// ⛔⛔ AN ssh THAT TURNS OFF WHAT ssh CHECKS. See [sshweak]. A -o on the
 	// command line overrides ~/.ssh/config, so only this parse can refuse it

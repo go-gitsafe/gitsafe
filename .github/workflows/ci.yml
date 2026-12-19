@@ -71,7 +71,7 @@ jobs:
         shell: bash
         run: |
           m=github.com/go-gitsafe/gitsafe
-          pkgs=$m/cmd/guard-bash,$m/shellcmd,$m/amendmerged,$m/bypass,$m/chainedgate,$m/discard,$m/ghbyhand,$m/plain,$m/literaltick,$m/pipestatus,$m/bgstatus,$m/readback,$m/credurl,$m/secretarg,$m/shellwork,$m/sigpipe,$m/waiveenv,$m/sshweak,$m/stalebase,$m/testrun,$m/volatile
+          pkgs=$m/cmd/guard-bash,$m/shellcmd,$m/amendmerged,$m/bypass,$m/chainedgate,$m/discard,$m/ghbyhand,$m/plain,$m/literaltick,$m/pipestatus,$m/bgstatus,$m/readback,$m/credurl,$m/secretarg,$m/shellwork,$m/sigpipe,$m/waiveenv,$m/refusalremoved,$m/sshweak,$m/stalebase,$m/testrun,$m/volatile
           GOBIN="$RUNNER_TEMP/bin" go install github.com/go-fleettools/fleettools/cmd/covblocks@v0.225.0
           go test -count=1 -coverpkg="$pkgs" -coverprofile="$RUNNER_TEMP/cover.out" ./...
           "$RUNNER_TEMP/bin/covblocks" "$RUNNER_TEMP/cover.out"
@@ -134,6 +134,7 @@ jobs:
           - { target: FuzzS, pkg: ./plain }
           # The amend rule's word splitter reads arbitrary command text (#149).
           - { target: FuzzCheck, pkg: ./amendmerged }
+          - { target: FuzzCheck, pkg: ./refusalremoved }
           # The differential oracle: bash, dash and zsh against the rule.
           - { target: FuzzOracle, pkg: ./literaltick }
           # guard-read scans untrusted file content and reads shell text.

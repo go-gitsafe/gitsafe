@@ -37,6 +37,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/pipestatus"
 	"github.com/go-gitsafe/gitsafe/readback"
 	"github.com/go-gitsafe/gitsafe/redact"
+	"github.com/go-gitsafe/gitsafe/refusalremoved"
 	"github.com/go-gitsafe/gitsafe/secretarg"
 	"github.com/go-gitsafe/gitsafe/shellwork"
 	"github.com/go-gitsafe/gitsafe/sigpipe"
@@ -93,7 +94,7 @@ are printed through the redactor, the same way the guards print.`,
 	home, _ := os.UserHomeDir()
 	c.PersistentFlags().StringVar(&dir, "transcripts", filepath.Join(home, ".claude", "projects"),
 		"directory of Claude Code transcripts to read")
-	c.Flags().StringVar(&rule, "rule", "", "only this rule (bypass, secretarg, discard, pipestatus, bgstatus, readback, sigpipe, literaltick, literaltick-legacy, ghbyhand, waiveenv, sshweak, testrun, chainedgate, shellwork, stalebase, amendmerged, volatile, and the counting-only eqword and eqword-intended)")
+	c.Flags().StringVar(&rule, "rule", "", "only this rule (bypass, secretarg, discard, pipestatus, bgstatus, readback, sigpipe, literaltick, literaltick-legacy, ghbyhand, waiveenv, sshweak, testrun, chainedgate, shellwork, stalebase, amendmerged, refusalremoved, volatile, and the counting-only eqword and eqword-intended)")
 	c.Flags().BoolVar(&escaped, "escaped", false,
 		"only the commands somebody ran with a GITSAFE_ALLOW_* prefix")
 	c.Flags().IntVar(&examples, "examples", 3, "distinct commands to show per refusal kind")
@@ -316,6 +317,10 @@ func rules(cwd, home, tmpdir string) map[string]func(string) refusal {
 		"amendmerged": func(c string) refusal {
 			f := amendmerged.Check(c, cwd, home)
 			return kind(f, f.Found(), "an amend of a commit already on the default branch")
+		},
+		"refusalremoved": func(c string) refusal {
+			f := refusalremoved.Check(c, cwd, home)
+			return kind(f, f.Found(), "a Refusal-Removed trailer in a commit message: "+f.Via)
 		},
 		// Like the redirect half below: the transcripts do not record
 		// run_in_background, so this counts the commands that WOULD be refused

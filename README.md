@@ -2319,6 +2319,26 @@ Code strips leading assignments, and did not fire on `cd X && VAR=1 gitpush ...`
 words after the command word (`echo VAR=1`) are not assignments. When a gate is
 wrong, fix it or file it with `ghissue`.
 
+### `refusalremoved`: a `Refusal-Removed:` trailer written by an agent
+
+A `git commit` or `git commit-tree` whose message carries a `Refusal-Removed:` trailer
+is refused by `guard-bash`, with no escape. mutsweep (go-fleettools/mutate) lets a change
+delete a refusal from a guard only when the commit says so with that trailer, a human's
+statement; agents wrote it themselves (toolkit#680, ownerlisten#1 by `git commit -F`).
+It reads every way the message reaches git: `-m` (repeated), `-F <file>` (read, bounded
+to its last 256 KiB, from the directory the command really runs in), `--trailer`,
+`--amend` with any of them, `-F -` and `commit-tree` (from the command text, heredoc
+included), through `cd`, `git -C`, env prefixes, wrappers and `bash -c`. Any line whose
+text before the first `:` is the key, in any case, any paragraph, counts; prose that only
+mentions the words does not.
+
+Not covered (every doubt allows): the editor flow, a message built from a variable,
+`-C`/`-c` reuse, `--amend --no-edit` of a commit that already has the trailer, merge/tag/
+notes/rebase/cherry-pick, `trailer.*` aliases, `-F -` with no text evidence, a file another
+process writes, a missing or unreadable file. There is no waiver: keep the original
+refusal, add the new one beside it, or report a gate misreading in go-fleettools/mutate
+(example mutate#90). A human can commit by hand, outside the hook.
+
 ### `sshweak`: ssh with its checks turned off on the command line
 
 ssh, scp, sftp and `rsync -e "ssh ..."` are refused by `guard-bash`, with no escape,
