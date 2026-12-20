@@ -397,20 +397,23 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	// title, the body AND every commit message, and a squash commit carries the
 	// commits' text to the default branch: a close of ANOTHER repository's item
 	// happens there, whatever this tool's issues gate decided about the body.
-	texts, err := prTexts(token, repo, number, pr)
+	squashMsg := o.squashMessage(pr, number)
+	texts, err := prTexts(token, repo, number, pr, squashMsg)
 	if err != nil {
 		// An unreadable listing is not "no commit says anything": exit 5, like
 		// every other thing this tool could not read.
 		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — UNREAD: %v\n", repo, number, err)
 		return reviewgate.ExitUnread
 	}
-	if why := crossCloseRefusal(repo, texts); why != "" {
+	// ⛔ ONE LIST for both gates below: the texts GitHub will read for what is
+	// actually sent, the squash message included (judgedTexts).
+	judged := judgedTexts(texts, squashMsg)
+	if why := crossCloseRefusal(repo, judged); why != "" {
 		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %s\n", repo, number, why)
 		return 1
 	}
 	// ⛔ THE CLOSING-KEYWORD CONSISTENCY GATE. See closecheck.go.
-	squashMsg := o.squashMessage(pr, number)
-	closes, why := closeCheck(repo, texts, squashMsg, *squash)
+	closes, why := closeCheck(repo, judged, squashMsg, *squash)
 	if why != "" {
 		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %s\n", repo, number, why)
 		return 1

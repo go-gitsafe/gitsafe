@@ -66,7 +66,7 @@ func newStackFake(t *testing.T, stacked ...int) *stackFake {
 			f.events = append(f.events, "delete")
 			w.WriteHeader(http.StatusNoContent)
 		case strings.HasSuffix(p, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.Contains(p, "/pulls/"):
 			n, _ := strconv.Atoi(p[strings.LastIndex(p, "/")+1:])
 			if n == 1 {

@@ -152,6 +152,70 @@ func TestBodyClosesAndAnEarlierCommitSaysRefsIsMerged(t *testing.T) {
 	mustContain(t, out, "go-gitsafe/gitsafe#122")
 }
 
+// Every gate reads the message that is sent: a cross-repository close in the
+// squash message is refused, as it is in a commit.
+func TestCommitMessageClosingAnotherRepositoryIsRefused(t *testing.T) {
+	h := newHub("Refs #7")
+	h.commits = []string{"plan"}
+	errb := refused(t, h, "--commit-message", "plan\n\nFixes other/repo#3")
+	mustContain(t, errb, "other/repo#3")
+}
+
+// The message replaces the commits, so what they said is not judged any more.
+func TestCommitMessageDoesNotJudgeTheCommitsItReplaces(t *testing.T) {
+	h := newHub("Refs #7")
+	h.commits = []string{"plan\n\nFixes other/repo#3"}
+	h.issues["go-gitsafe/gitsafe#7"] = "open"
+	h.serve(t)
+	if code, _, errb := try(t, repoName, "1", "--commit-message", "plan\n\nRefs #7"); code != 0 || !h.merged {
+		t.Fatalf("exit %d: %s", code, errb)
+	}
+}
+
+// A pull request that does not say how many commits it has cannot be told
+// complete: unread, exit 5, nothing written.
+func TestAMissingCommitCountIsUnreadExitFive(t *testing.T) {
+	h := newHub("Refs #7")
+	h.prCommits = -1
+	h.serve(t)
+	code, _, errb := try(t, repoName, "1")
+	if code != 5 || h.merged || len(h.writes) != 0 {
+		t.Fatalf("exit %d, merged %v, writes %v", code, h.merged, h.writes)
+	}
+	mustContain(t, errb, "UNREAD", "did not say how many")
+}
+
+// Above what GitHub lists the commits cannot be read: exit 5, naming 250 and not
+// the 300 that three pages could hold, and without listing anything.
+func TestMoreThanTwoHundredFiftyCommitsIsUnreadAndNamesTheRealLimit(t *testing.T) {
+	h := newHub("Refs #7")
+	h.prCommits = 251
+	h.serve(t)
+	code, _, errb := try(t, repoName, "1")
+	if code != 5 || h.merged || len(h.writes) != 0 || h.listed != 0 {
+		t.Fatalf("exit %d, merged %v, writes %v, listed %d", code, h.merged, h.writes, h.listed)
+	}
+	mustContain(t, errb, "UNREAD", "251", "at most 250", "--commit-message")
+	if strings.Contains(errb, "300") {
+		t.Errorf("names the page capacity, not GitHub's limit:\n%s", errb)
+	}
+}
+
+// With a message of our own the commits are neither needed nor read, whatever
+// their number or whether the count is there.
+func TestCommitMessageNeedsNeitherTheCommitsNorTheirCount(t *testing.T) {
+	for _, n := range []int{-1, 251, 1000} {
+		h := newHub("Refs #7")
+		h.prCommits = n
+		h.issues["go-gitsafe/gitsafe#7"] = "open"
+		h.serve(t)
+		code, _, errb := try(t, repoName, "1", "--commit-message", "plan\n\nRefs #7")
+		if code != 0 || !h.merged || h.listed != 0 {
+			t.Fatalf("count %d: exit %d, merged %v, listed %d: %s", n, code, h.merged, h.listed, errb)
+		}
+	}
+}
+
 func TestCommitMessageNeedsSquash(t *testing.T) {
 	h := newHub("x")
 	h.serve(t)

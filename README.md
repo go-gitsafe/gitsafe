@@ -234,15 +234,36 @@ the count must match the pull request's) before any write and refuses, for the
 same issue, when
 
 - a closing keyword is negated by its own sentence (`not`, `n't`, `cannot`,
-  `never`, `no longer` within three words before the keyword; "not only/just
-  fixes" is not a negation); or
+  `never`, `no longer`, `nothing`, `none`, `neither`, within three words before
+  the keyword, and "does not, however, fix"; "not only/just fixes" is not a
+  negation). The negation is read across the lines of one paragraph or list
+  item (a wrapped line), not across a blank line, a heading or the next list
+  item; or
 - one text closes the issue and another text, or another line, says `Refs` or
   that it stays open (`is still open`, `stays/remains open`, `not closed`,
   `keeps/leaves #N open`) -- EXCEPT that an earlier commit saying `Refs #N`
   while the title or body closes it passes: that is the normal life of a
-  branch, the close is meant, and it is listed in "the merge will close". The
-  opposite stays refused: a commit closes and the title or body says `Refs`
-  or does not close (the incident), and so does a commit against a commit.
+  branch, the close is meant, and it is listed in "the merge will close" (and,
+  the title or body closing it, two commits that disagree pass too). The
+  opposite stays refused: a commit closes and the title or body SAYS it stays
+  open (`Refs #N`, "#N stays open": the incident), and so does a commit against
+  a commit when the title and body do not close it.
+
+NOT refused, said plainly: a commit closing an issue that the title and the body
+do not mention, or only mention bare (`#N`). It is as often an intended close
+as an accident; the success report lists it. Measured on 180 merged pull
+requests, the stricter rule (refuse it) added two refusals beyond the three
+real contradictions, both a commit QUOTING a keyword, so it was not adopted.
+`go-gitsafe/gitsafe#119` asks for more than this check does (`--closes
+<set|none>`, and the union of body, commits and squash message), and is only
+partly covered.
+
+Still missed by the negation reader: four or more words between the negation
+and the keyword, "no commit closes", a denial that follows the reference
+("fix #3 is not intended"), a question or a conditional, another language.
+Where it is in doubt whether GitHub reads a keyword, the keyword is read: a
+code fence or HTML comment that is never closed hides nothing (GitHub's docs
+are silent on code, so that code is ignored is an assumption).
 
 The refusal names the issue, the source (the body, or `commit <sha7>`), the
 sentence and the way out: make the texts agree. For a commit message the way
@@ -259,7 +280,12 @@ documented behaviour, not verified here. The check has no waiver: it is not
 `--issues-waiver`'s to override.
 
 An unreadable or incomplete body or commit list is UNREAD: exit **5**
-(`reviewgate.ExitUnread`), never a pass. On success `ghmerge` prints the issues
+(`reviewgate.ExitUnread`), never a pass. So is a pull request that does not say
+how many commits it has, and one with more than 250 (GitHub lists at most 250);
+with `--commit-message` the commits are replaced, not read, and neither
+matters. Every gate (this one and the cross-repository one) reads the same
+list: the title, the body and, with `--commit-message`, that message instead of
+the commits. On success `ghmerge` prints the issues
 the merge will close, by keyword and source. A plain `Closes #N` passes without
 any flag.
 

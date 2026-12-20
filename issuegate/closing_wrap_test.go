@@ -1,0 +1,84 @@
+package issuegate
+
+import "testing"
+
+// A negation is read across the lines of one paragraph or list item, because a
+// paragraph reflowed to 80 columns moves it to the end of the line above, and
+// not across a blank line or into the next list item.
+func TestClosingsNegationReadAcrossWrappedLines(t *testing.T) {
+	cases := []struct {
+		name, text string
+		negated    bool
+	}{
+		{"wrapped", "This change does not\nfix #17", true},
+		{"wrapped quote", "> This change does not\n> fix #17", true},
+		{"wrapped in an item", "- This change does not\n  fix #17", true},
+		{"wrapped across three lines", "It does\nnot really\nfix #17", true},
+		{"blank line ends it", "This change does not\n\nfix #17", false},
+		{"next item", "- we do not\n- fix #17", false},
+		{"heading", "## does not\nfix #17", false},
+		{"sentence ends it", "This does not work.\nfix #17", false},
+		{"nothing", "Nothing here closes #17", true},
+		{"none of", "None of these commits fix #17", true},
+		{"neither", "Neither fixes #17", true},
+		{"however", "This does not, however, fix #17", true},
+		{"not a denial of the keyword", "This is not a bug, and fixes #17", false},
+		// The window is three words: at the bound it denies, past it it does not.
+		{"3 words between", "It does not really want to fix #17", true},
+		{"4 words between", "It does not really want to ever fix #17", false},
+		{"0 words between", "It does not fix #17", true},
+	}
+	for _, c := range cases {
+		cl, fs := Closings(body(c.text), repo)
+		got := len(fs) == 1 && fs[0].Negated
+		if got != c.negated {
+			t.Errorf("%s: negated = %v, want %v (findings %+v)", c.name, got, c.negated, fs)
+		}
+		if !c.negated && (len(fs) != 0 || len(cl) != 1) {
+			t.Errorf("%s: want one plain close, got closes %+v findings %+v", c.name, cl, fs)
+		}
+	}
+}
+
+// Where it is in doubt whether GitHub reads a keyword, the keyword is read: a
+// fence or a comment that never closes hides nothing, one that closes does.
+func TestClosingsUnclosedFenceAndCommentHideNothing(t *testing.T) {
+	cases := []struct {
+		name, text string
+		closes     int
+	}{
+		{"unclosed fence", "an example:\n```\nCloses #1", 1},
+		{"unclosed tilde fence", "~~~\nCloses #1", 1},
+		{"closed fence", "```\nCloses #1\n```", 0},
+		{"unclosed comment", "<!-- Closes #1", 1},
+		{"closed comment", "<!-- Closes #1 -->", 0},
+		{"code span", "`Closes #1`", 0},
+	}
+	for _, c := range cases {
+		cl, _ := Closings(body(c.text), repo)
+		if len(cl) != c.closes {
+			t.Errorf("%s: closes = %+v, want %d", c.name, cl, c.closes)
+		}
+	}
+}
+
+// The title or body says Closes; one commit says Refs, another says Closes.
+func TestClosingsBodyClosesWhileCommitsDisagreePasses(t *testing.T) {
+	srcs := []Source{
+		{Where: "body", Text: "Closes #1"},
+		{Where: "commit aaaaaaa", Text: "Refs #1"},
+		{Where: "commit bbbbbbb", Text: "Closes #1"},
+	}
+	if cl, fs := Closings(srcs, repo); len(fs) != 0 || len(cl) != 1 {
+		t.Fatalf("closes %+v findings %+v", cl, fs)
+	}
+	// With nothing but the commits, the disagreement stays refused.
+	if _, fs := Closings(srcs[1:], repo); len(fs) != 1 {
+		t.Fatalf("findings %+v", fs)
+	}
+	// And a body that itself says it stays open stays a refusal.
+	srcs[0].Text = "Closes #1\n\n#1 stays open"
+	if _, fs := Closings(srcs, repo); len(fs) != 1 {
+		t.Fatalf("findings %+v", fs)
+	}
+}

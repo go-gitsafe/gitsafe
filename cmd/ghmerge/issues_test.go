@@ -22,8 +22,17 @@ type hub struct {
 	writes      []string
 	gets        []string
 	merged      bool
-	prCommits   int    // the pull request's own "commits" count; 0 leaves it out
+	prCommits   int    // the pull request's own "commits" count; 0 = the listing's length, -1 leaves it out
 	mergeBody   string // the body of the merge request
+	listed      int    // how many times the commits were listed
+}
+
+// commitList is what the listing answers: a pull request always has a commit.
+func (h *hub) commitList() []string {
+	if len(h.commits) == 0 {
+		return []string{"a commit"}
+	}
+	return h.commits
 }
 
 func newHub(body string) *hub {
@@ -62,12 +71,13 @@ func (h *hub) serve(t *testing.T) {
 		case strings.Contains(p, "/git/refs/heads/"):
 			w.WriteHeader(http.StatusNoContent)
 		case len(parts) == 5 && parts[2] == "pulls" && parts[4] == "commits":
+			h.listed++
 			if h.commitsFail {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
 			var list []map[string]any
-			for i, m := range h.commits {
+			for i, m := range h.commitList() {
 				list = append(list, map[string]any{"sha": fmt.Sprintf("%040d", i+1), "commit": map[string]string{"message": m}})
 			}
 			if r.URL.Query().Get("page") != "1" {
@@ -77,8 +87,13 @@ func (h *hub) serve(t *testing.T) {
 		case len(parts) == 4 && parts[2] == "pulls":
 			pr := green()
 			pr["body"] = h.body
-			if h.prCommits != 0 {
+			switch {
+			case h.prCommits > 0:
 				pr["commits"] = h.prCommits
+			case h.prCommits == 0:
+				pr["commits"] = len(h.commitList())
+			default:
+				delete(pr, "commits")
 			}
 			_ = json.NewEncoder(w).Encode(pr)
 		case len(parts) == 5 && parts[2] == "issues" && parts[4] == "comments":

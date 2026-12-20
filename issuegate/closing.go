@@ -24,11 +24,30 @@ package issuegate
 // issue (go-numerics/integrate#19, 2026-11-12). The gate catches a keyword that
 // its own sentence denies, and an issue that two texts disagree about.
 //
-// GitHub links from blockquotes and from full issue URLs and does NOT link
-// from fenced code, inline code or HTML comments, so [Strip] is the right
-// reader here (it keeps quotes, and turns an issue URL into owner/repo#N).
-// References are `#N`, `GH-N`, `owner/repo#N` and the URL; the right boundary
-// is open (`#418's` is #418).
+// ASSUMPTION, not a fact the docs state: that GitHub does not link from fenced
+// code, inline code or HTML comments. The page is silent on it (see
+// [CrossRepoCloses], which therefore reads everything). Here the assumption is
+// used in one direction only, to NOT refuse a quotation, and where it is in
+// doubt the keyword is read: a fence or a comment that is never closed hides
+// nothing ([stripClosed]). Quotes are kept and an issue URL becomes
+// owner/repo#N. References are `#N`, `GH-N`, `owner/repo#N` and the URL; the
+// right boundary is open (`#418's` is #418).
+//
+// WHAT IS REFUSED, exactly (README, "Closing keywords that say the opposite"):
+//
+//  1. a closing keyword denied by its own sentence, anywhere;
+//  2. one text closing an issue while another text, or another line, says it
+//     stays open (`Refs #N`, "#N stays open") -- except that an earlier commit
+//     saying `Refs #N` under a title or body that closes it passes;
+//  3. a commit closing an issue against a title or body that SAYS it stays open,
+//     or against another commit that says so.
+//
+// What is NOT refused: a commit closing an issue that the title and the body do
+// not mention at all, or mention bare (`#N`). That is the shape of an intended
+// close as often as of an accident (measured on 180 merged pull requests, two
+// such commits were quotations and none was a contradiction beyond the three
+// refused), so it is reported by the closes report and not refused: go-gitsafe/
+// gitsafe#119 asks for more than this gate does.
 
 import (
 	"regexp"
@@ -82,8 +101,19 @@ type mention struct {
 
 var (
 	ghForm = regexp.MustCompile(`(?i)(^|[^\w/#&.-])GH-(\d{1,9})\b`)
-	// A negation within three words of the keyword, in its own sentence.
-	negation = regexp.MustCompile(`(?i)(?:\bnot\b|n['’]t\b|\bcannot\b|\bnever\b|\bno\s+longer\b)(?:\s+[A-Za-z'’]+){0,3}\s*$`)
+	// A negation within three words of the keyword, in its own sentence (and
+	// "however," between commas counts as no word: "does not, however, fix").
+	// ⛔ Still missed: four or more words between the negation and the keyword,
+	// "no commit closes", a negation that follows ("fix #3 is not intended"),
+	// and any other language.
+	negation = regexp.MustCompile(`(?i)(?:\bnot\b|n['’]t\b|\bcannot\b|\bnever\b|\bno\s+longer\b|\bnothing\b|\bnone\b|\bneither\b)(?:(?:\s+[A-Za-z'’]+|,\s*however,?)){0,3}\s*$`)
+	// A line that opens a block of its own: a negation does not carry over it.
+	blockStart = regexp.MustCompile(`^\s*(?:[-*+]\s|\d{1,9}[.)]\s|#{1,6}\s|>?\s*$)`)
+	heading    = regexp.MustCompile(`^\s*#{1,6}\s`)
+	// The fence and the comment, but only when they CLOSE: one that never does
+	// hides nothing from this reader.
+	closedFence   = regexp.MustCompile("(?s)(```|~~~).*?(```|~~~)")
+	closedComment = regexp.MustCompile(`(?s)<!--.*?-->`)
 	// "not only fixes #5 but" is an emphasis, not a denial.
 	notOnly = regexp.MustCompile(`(?i)\bnot\s+(?:only|just|merely|simply)\b`)
 	// What says an issue stays open, after and before its reference.
@@ -104,12 +134,43 @@ func clip(s string) string {
 	return s
 }
 
+// wrappedLead is the text of the lines above lines[li] that the same paragraph
+// or list item carries, each reduced to its words, ending in a space. It stops
+// at a blank line, at the line that opens a list item or a heading, and so never
+// carries a negation into the next item.
+func wrappedLead(lines []string, li int) string {
+	lead := ""
+	for j := li; j > 0; j-- {
+		if blockStart.MatchString(lines[j]) || heading.MatchString(lines[j-1]) || strings.TrimSpace(strings.TrimLeft(lines[j-1], "> ")) == "" {
+			break
+		}
+		lead = strings.TrimLeft(lines[j-1], "> \t") + " " + lead
+	}
+	return lead
+}
+
+// stripClosed is [Strip] except that a fence or an HTML comment that is never
+// closed hides nothing: where it is in doubt whether GitHub reads a keyword,
+// this reader reads it.
+func stripClosed(body string) string {
+	body = closedFence.ReplaceAllString(body, "\n")
+	body = closedComment.ReplaceAllString(body, " ")
+	body = stripCodeSpans(body)
+	body = issueURL.ReplaceAllString(body, "$1#$2")
+	return anyURL.ReplaceAllString(body, " ")
+}
+
 // readMentions returns, in order, what one text says about each reference.
 func readMentions(where, text, repo string) []mention {
 	var out []mention
-	stripped := Strip(text)
+	stripped := stripClosed(text)
 	stripped = ghForm.ReplaceAllString(stripped, "${1}#$2")
-	for _, line := range strings.Split(stripped, "\n") {
+	lines := strings.Split(stripped, "\n")
+	for li, line := range lines {
+		// The words before the line, in its paragraph or list item: a negation
+		// that a wrapped line left at the end of the one above still denies this
+		// keyword. A blank line, a list item and a heading end it.
+		lead := wrappedLead(lines, li)
 		prev, prevStays := -1, false
 		for _, m := range ref.FindAllStringSubmatchIndex(line, -1) {
 			start, end := m[2], m[1]
@@ -135,6 +196,9 @@ func readMentions(where, text, repo string) []mention {
 					found = true
 					mn.ref.Kind = Closes
 					pre := line[:km[2]]
+					if lead != "" {
+						pre = lead + strings.TrimLeft(pre, "> \t")
+					}
 					if i := strings.LastIndexAny(pre, ".;!?"); i >= 0 {
 						pre = pre[i+1:]
 					}
@@ -206,13 +270,26 @@ func Closings(srcs []Source, repo string) ([]Closing, []Finding) {
 		// life of a branch, and the close is the author's last word. The opposite
 		// -- a commit closes, the title or body does not -- is the incident, and
 		// so is a commit against a commit.
+		//
+		// And when the title or body closes it, the author has said what they
+		// want: commits that disagree among themselves (`Refs #N` here, `Closes
+		// #N` there) are the same normal life of a branch, and pass.
+		authorCloses := false
+		for i := range ms {
+			if ms[i].kind == mClose && !strings.HasPrefix(ms[i].where, "commit ") {
+				authorCloses = true
+			}
+		}
 		var clash, stays *mention
 		for i := range ms {
 			if ms[i].kind != mClose {
 				continue
 			}
 			for j := range ms {
-				if ms[j].kind != mStays || (!strings.HasPrefix(ms[i].where, "commit ") && strings.HasPrefix(ms[j].where, "commit ")) {
+				if ms[j].kind != mStays {
+					continue
+				}
+				if strings.HasPrefix(ms[j].where, "commit ") && authorCloses {
 					continue
 				}
 				if clash == nil {

@@ -39,7 +39,7 @@ func stampServer(h http.Handler) *httptest.Server {
 func green() map[string]any {
 	yes := true
 	return map[string]any{
-		"state": "open", "merged": false, "mergeable": yes,
+		"state": "open", "merged": false, "mergeable": yes, "commits": 1,
 		// GitHub always sets this, so the fixture does too: a fixture that
 		// leaves a field empty tests the code's handling of a shape the server
 		// never sends.
@@ -67,7 +67,7 @@ func server(t *testing.T, prBody map[string]any, runs []map[string]any, sts ...m
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
 		case strings.HasSuffix(r.URL.Path, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			m = true
 			w.WriteHeader(http.StatusOK)
@@ -86,7 +86,7 @@ func server(t *testing.T, prBody map[string]any, runs []map[string]any, sts ...m
 			d = true
 			w.WriteHeader(http.StatusNoContent)
 		case strings.HasSuffix(r.URL.Path, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.Contains(r.URL.Path, "/pulls/"):
 			_ = json.NewEncoder(w).Encode(prBody)
 		default:
@@ -322,7 +322,7 @@ func refusingWith(t *testing.T, code int, only, body string) {
 		if only != "" && !strings.Contains(r.URL.Path, only) {
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/commits"):
-				_, _ = w.Write([]byte("[]"))
+				_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 			case strings.Contains(r.URL.Path, "/check-runs"):
 				_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []map[string]any{
 					{"name": "test", "status": "completed", "conclusion": "success"},
@@ -372,7 +372,7 @@ func TestABranchLeftBehindIsNotAFailure(t *testing.T) {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
 		case strings.HasSuffix(r.URL.Path, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			fmt.Fprint(w, `{"merged":true}`)
 		case strings.Contains(r.URL.Path, "/check-runs"):
@@ -543,7 +543,7 @@ func TestASuccessfulCommitStatusStillMerges(t *testing.T) {
 // computes mergeability lazily, and reports null until it has.
 func pending() map[string]any {
 	return map[string]any{
-		"state": "open", "merged": false, "mergeable": nil,
+		"state": "open", "merged": false, "mergeable": nil, "commits": 1,
 		"mergeable_state": "unknown",
 		"head":            map[string]any{"sha": "abc", "ref": "a-branch"},
 	}
@@ -570,7 +570,7 @@ func TestNullMergeableIsWaitedOutNotMergedThrough(t *testing.T) {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
 		case strings.HasSuffix(r.URL.Path, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			merged = true
 			fmt.Fprint(w, `{"merged":true}`)
@@ -581,7 +581,7 @@ func TestNullMergeableIsWaitedOutNotMergedThrough(t *testing.T) {
 		case strings.Contains(r.URL.Path, "/git/refs/heads/"):
 			w.WriteHeader(http.StatusNoContent)
 		case strings.HasSuffix(r.URL.Path, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.Contains(r.URL.Path, "/pulls/"):
 			asked++
 			if asked == 1 {
@@ -824,7 +824,7 @@ func TestASecondPageIsRead(t *testing.T) {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
 		case strings.HasSuffix(r.URL.Path, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			merged = true
 			fmt.Fprint(w, `{"merged":true}`)
@@ -854,7 +854,7 @@ func TestASecondPageIsRead(t *testing.T) {
 		case strings.Contains(r.URL.Path, "/git/refs/heads/"):
 			w.WriteHeader(http.StatusNoContent)
 		case strings.HasSuffix(r.URL.Path, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.Contains(r.URL.Path, "/pulls/"):
 			_ = json.NewEncoder(w).Encode(green())
 		default:
@@ -1006,7 +1006,7 @@ func TestWaitingOutARefusalGitHubSaidToWaitOut(t *testing.T) {
 				case isStackedList(r):
 					fmt.Fprint(w, "[]")
 				case strings.HasSuffix(r.URL.Path, "/commits"):
-					_, _ = w.Write([]byte("[]"))
+					_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 				case strings.HasSuffix(r.URL.Path, "/merge"):
 					if refusals == 0 {
 						refusals++
@@ -1087,7 +1087,7 @@ func TestAResetAlreadyPassedStillWaitsAMinute(t *testing.T) {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
 		case strings.HasSuffix(r.URL.Path, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			if refusals == 0 {
 				refusals++
@@ -1151,7 +1151,7 @@ func TestAHostClockAnHourOffDoesNotChangeTheWait(t *testing.T) {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
 		case strings.HasSuffix(r.URL.Path, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			if refusals == 0 {
 				refusals++
@@ -1253,7 +1253,7 @@ func TestAnAbsentBranchIsNotReportedAsDeleted(t *testing.T) {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
 		case strings.HasSuffix(r.URL.Path, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			fmt.Fprint(w, `{"merged":true}`)
 		case strings.Contains(r.URL.Path, "/check-runs"):
@@ -1369,7 +1369,7 @@ func TestTheGreenPathAsksForNoWorkflowRuns(t *testing.T) {
 		case isStackedList(r):
 			fmt.Fprint(w, "[]")
 		case strings.HasSuffix(r.URL.Path, "/commits"):
-			_, _ = w.Write([]byte("[]"))
+			_, _ = w.Write([]byte(`[{"commit":{"message":"a commit"}}]`))
 		case strings.HasSuffix(r.URL.Path, "/merge"):
 			fmt.Fprint(w, `{"merged":true}`)
 		case strings.Contains(r.URL.Path, "/check-runs"):

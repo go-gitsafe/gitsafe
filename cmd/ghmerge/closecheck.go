@@ -43,15 +43,52 @@ func (o options) squashMessage(p *pr, number int) *squashMessage {
 	return &squashMessage{Title: fmt.Sprintf("%s (#%d)", p.Title, number), Body: o.commitMessage}
 }
 
-// maxCommitPages bounds the commit listing: GitHub lists at most 250 commits of
-// a pull request, 100 per page.
+// maxCommitPages bounds the commit listing: 100 per page. GitHub's listing
+// stops at maxListedCommits, so the third page is the last one that can hold
+// anything.
 const maxCommitPages = 3
+
+// maxListedCommits is what GitHub lists of a pull request's commits.
+const maxListedCommits = 250
+
+// judgedTexts is THE list every closing-keyword gate reads: the title, the body
+// and, unless a squash message replaces them (a squash does not carry the
+// commits), the commits, plus the squash message itself. One list, so that no
+// gate reads the commits a squash drops, and none misses the message that is
+// sent.
+func judgedTexts(texts []issuegate.Source, msg *squashMessage) []issuegate.Source {
+	srcs := make([]issuegate.Source, 0, len(texts)+1)
+	for _, s := range texts {
+		if msg != nil && strings.HasPrefix(s.Where, "commit ") {
+			continue
+		}
+		srcs = append(srcs, s)
+	}
+	if msg != nil {
+		srcs = append(srcs, issuegate.Source{Where: "squash message", Text: msg.Title + "\n\n" + msg.Body})
+	}
+	return srcs
+}
 
 // prTexts reads every text GitHub reads for closing keywords: the title, the
 // body and each commit message. An incomplete listing is an ERROR, never a
 // shorter list: a commit that was not read is a commit that may close an issue.
-func prTexts(token, repo string, number int, p *pr) ([]issuegate.Source, error) {
+// With a squash message the commits are not read, and need not be countable.
+func prTexts(token, repo string, number int, p *pr, msg *squashMessage) ([]issuegate.Source, error) {
 	srcs := []issuegate.Source{{Where: "title", Text: p.Title}, {Where: "body", Text: p.Body}}
+	if msg != nil {
+		return srcs, nil
+	}
+	// A pull request that does not say how many commits it has cannot be told
+	// complete: that is an unread answer, not an empty one.
+	if p.Commits <= 0 {
+		return nil, fmt.Errorf("reading the commits: the pull request did not say how many it has (commits=%d)", p.Commits)
+	}
+	if p.Commits > maxListedCommits {
+		return nil, fmt.Errorf("reading the commits: the pull request has %d, GitHub lists at most %d; "+
+			"pass --commit-message <text> to merge with a message of your own, the commits then not being judged",
+			p.Commits, maxListedCommits)
+	}
 	n := 0
 	for page := 1; page <= maxCommitPages; page++ {
 		var commits []struct {
@@ -78,27 +115,15 @@ func prTexts(token, repo string, number int, p *pr) ([]issuegate.Source, error) 
 	}
 	// The pull request says how many commits it has; GitHub's listing stops at
 	// 250. Fewer read than there are is a list that cannot be trusted.
-	if p.Commits > 0 && n != p.Commits {
-		return nil, fmt.Errorf("reading the commits: read %d of the pull request's %d (GitHub lists at most %d)",
-			n, p.Commits, 100*maxCommitPages)
+	if n != p.Commits {
+		return nil, fmt.Errorf("reading the commits: read %d of the pull request's %d", n, p.Commits)
 	}
 	return srcs, nil
 }
 
-// closeCheck judges texts. With a squash message given, that message stands in
-// for the commits, which a squash does not carry. It returns the issues the
+// closeCheck judges srcs, the list judgedTexts built. It returns the issues the
 // merge will close and, when the texts disagree, the refusal.
-func closeCheck(repo string, texts []issuegate.Source, msg *squashMessage, squash bool) ([]issuegate.Closing, string) {
-	srcs := make([]issuegate.Source, 0, len(texts)+1)
-	for _, s := range texts {
-		if msg != nil && strings.HasPrefix(s.Where, "commit ") {
-			continue
-		}
-		srcs = append(srcs, s)
-	}
-	if msg != nil {
-		srcs = append(srcs, issuegate.Source{Where: "squash message", Text: msg.Title + "\n\n" + msg.Body})
-	}
+func closeCheck(repo string, srcs []issuegate.Source, msg *squashMessage, squash bool) ([]issuegate.Closing, string) {
 	closes, findings := issuegate.Closings(srcs, repo)
 	if len(findings) == 0 {
 		return closes, ""
