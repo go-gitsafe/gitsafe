@@ -33,7 +33,7 @@ func TestAFailedSecondReadIsRefusedNotPassed(t *testing.T) {
 	blob := strings.Repeat("b", 40) // an object this repository does not have
 	saved := askRemote
 	t.Cleanup(func() { askRemote = saved })
-	askRemote = func(string) remoteAnswer { return remoteAnswer{held: []string{blob}, total: 1, complete: true} }
+	askRemote = func(string) *remoteAnswer { return &remoteAnswer{held: []string{blob}, total: 1, complete: true} }
 	code, said := rrPushNew(t)
 	if code != 1 || !strings.Contains(said, "could not read") {
 		t.Fatalf("code = %d, want a refusal naming what could not be read; stderr:\n%s", code, said)

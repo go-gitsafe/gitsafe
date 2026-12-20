@@ -165,7 +165,7 @@ func TestACleanPushAsksTheRemoteNothing(t *testing.T) {
 	saved := askRemote
 	t.Cleanup(func() { askRemote = saved })
 	n := 0
-	askRemote = func(string) remoteAnswer { n++; return remoteAnswer{} }
+	askRemote = func(string) *remoteAnswer { n++; return nil }
 	rrAgent(t)
 
 	rrStage(t, work)

@@ -404,7 +404,7 @@ func TestRunRefusesARemovalAnswerForAnAgent(t *testing.T) {
 	}
 	savedAsk := askRemote
 	t.Cleanup(func() { askRemote = savedAsk })
-	askRemote = func(string) remoteAnswer { return remoteAnswer{} } // no network
+	askRemote = func(string) *remoteAnswer { return nil } // no network
 	var out, errb bytes.Buffer
 	code := run([]string{"origin", "https://example.invalid/o/r.git"}, strings.NewReader(refs), &out, &errb)
 	if code != 1 || !strings.Contains(errb.String(), "mutsweep would honour") {

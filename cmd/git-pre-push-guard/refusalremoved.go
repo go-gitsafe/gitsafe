@@ -112,7 +112,7 @@ func judgeRefusalRemoved(args []string, refs []byte, stderr io.Writer) int {
 	// and this repository holds is left out; nothing else is evidence that a
 	// commit is published (a remote-tracking ref can be made by the pusher, and
 	// goes stale). The ordinary clean push has no candidate and costs no call.
-	var answer remoteAnswer
+	var answer *remoteAnswer
 	asked := false
 	for i := range work {
 		if len(work[i].found) == 0 {
@@ -124,7 +124,7 @@ func judgeRefusalRemoved(args []string, refs []byte, stderr io.Writer) int {
 				answer = askRemote(url)
 			}
 		}
-		if len(answer.held) == 0 {
+		if answer == nil || len(answer.held) == 0 {
 			continue
 		}
 		out, err := removalLog(work[i].u.LocalSHA, append(append([]string{}, work[i].exclude...), answer.held...))
