@@ -56,6 +56,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "\ngit: refusing to push — the list of refs to push could not be read.\n  If this really is meant: %s=1 gitpush ...\n\n", ghsaEscape)
 		return 1
 	}
+	// Before every judge and every escape: protect.Parse skips a line it cannot
+	// read, which several judges below rely on, so one unreadable line would
+	// reach them unseen whenever an earlier judge returned early (an escape, a
+	// remote that is not GitHub). It is refused here, once, whatever is set.
+	if code := judgeReadable(refs, stderr); code != 0 {
+		return code
+	}
 	// First: the judges below print ref names and paths, and a ref named after
 	// an unpublished advisory would be echoed by them onto a public surface.
 	if code := judgeGHSA(args, refs, stderr); code != 0 {
@@ -82,6 +89,30 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return chain(args, bytes.NewReader(refs), stdout, stderr)
 }
 
+// judgeReadable refuses a push whose ref list has a line protect.ParseAll
+// cannot read (a line that does not end in four fields, a source with a newline
+// in it, a line longer than the scanner takes). A push no judge could look at is
+// not passed, and no escape lifts this: the way out is a ref git can name.
+func judgeReadable(refs []byte, stderr io.Writer) int {
+	if _, ok := protect.ParseAll(bytes.NewReader(refs)); ok {
+		return 0
+	}
+	fmt.Fprintf(stderr, "\ngit: refusing to push — a line of the ref list git sent could not be read,\n"+
+		"so no check could look at it. This is not lifted by an escape: push a ref whose name and source git can write on one line.\n\n")
+	return 1
+}
+
+// updatesOf is what the judges that need no verdict on the list itself read.
+// It reads as ParseAll does (the local ref may hold spaces), not as
+// protect.Parse, which skips a line of more than four fields: a push of a
+// deleted branch, a gitlink or a big blob spelled with a spaced local ref
+// would otherwise be skipped by them. A line that cannot be read at all was
+// refused by judgeReadable before any of them ran.
+func updatesOf(refs []byte) []protect.Update {
+	ups, _ := protect.ParseAll(bytes.NewReader(refs))
+	return ups
+}
+
 // judgeBudget is a var so the tests of the older judges need no budgetgate.
 var judgeBudget = judgeBudgetgate
 
@@ -96,7 +127,7 @@ func judgeBranchDeletes(args []string, refs []byte, stderr io.Writer) int {
 		return 0
 	}
 	var found []string
-	for _, u := range protect.Parse(bytes.NewReader(refs)) {
+	for _, u := range updatesOf(refs) {
 		if u.Deleting() && branchdelete.Branch(u.RemoteRef) {
 			found = append(found, protect.Branch(u.RemoteRef))
 		}
@@ -134,7 +165,7 @@ func judgeMutationTemps(args []string, refs []byte, stderr io.Writer) int {
 	}
 	var found []string
 	seen := map[string]bool{}
-	for _, u := range protect.Parse(bytes.NewReader(refs)) {
+	for _, u := range updatesOf(refs) {
 		if u.Deleting() {
 			continue
 		}
@@ -226,7 +257,7 @@ func judgeBigBlobs(args []string, refs []byte, stderr io.Writer) int {
 	}
 	var found []bigblob.Blob
 	seen := map[string]bool{}
-	for _, u := range protect.Parse(bytes.NewReader(refs)) {
+	for _, u := range updatesOf(refs) {
 		if u.Deleting() {
 			continue // a deletion publishes nothing
 		}
@@ -392,7 +423,7 @@ func judgeGitlinks(args []string, refs []byte, stderr io.Writer) int {
 	}
 	found := map[string][]string{} // ref -> paths
 	var order []string
-	for _, u := range protect.Parse(bytes.NewReader(refs)) {
+	for _, u := range updatesOf(refs) {
 		if u.Deleting() {
 			continue // a deletion publishes nothing
 		}
