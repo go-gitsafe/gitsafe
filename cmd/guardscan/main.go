@@ -34,6 +34,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/eqword"
 	"github.com/go-gitsafe/gitsafe/ghbyhand"
 	"github.com/go-gitsafe/gitsafe/literaltick"
+	"github.com/go-gitsafe/gitsafe/msgfile"
 	"github.com/go-gitsafe/gitsafe/pipestatus"
 	"github.com/go-gitsafe/gitsafe/readback"
 	"github.com/go-gitsafe/gitsafe/redact"
@@ -93,7 +94,7 @@ are printed through the redactor, the same way the guards print.`,
 	home, _ := os.UserHomeDir()
 	c.PersistentFlags().StringVar(&dir, "transcripts", filepath.Join(home, ".claude", "projects"),
 		"directory of Claude Code transcripts to read")
-	c.Flags().StringVar(&rule, "rule", "", "only this rule (bypass, secretarg, discard, pipestatus, bgstatus, readback, sigpipe, literaltick, literaltick-legacy, ghbyhand, waiveenv, sshweak, testrun, chainedgate, shellwork, stalebase, amendmerged, volatile, and the counting-only eqword and eqword-intended)")
+	c.Flags().StringVar(&rule, "rule", "", "only this rule (bypass, secretarg, discard, pipestatus, bgstatus, readback, sigpipe, literaltick, literaltick-legacy, ghbyhand, waiveenv, sshweak, testrun, chainedgate, shellwork, stalebase, amendmerged, volatile, msgfile, and the counting-only eqword and eqword-intended)")
 	c.Flags().BoolVar(&escaped, "escaped", false,
 		"only the commands somebody ran with a GITSAFE_ALLOW_* prefix")
 	c.Flags().IntVar(&examples, "examples", 3, "distinct commands to show per refusal kind")
@@ -330,6 +331,15 @@ func rules(cwd, home, tmpdir string) map[string]func(string) refusal {
 		"readback": func(c string) refusal {
 			f := readback.Check(c)
 			return kind(f, f.Found(), "a file read back on the line that wrote it")
+		},
+		"msgfile": func(c string) refusal {
+			f := msgfile.Check(c, cwd, home)
+			if f.Found() && !f.Hit() {
+				// a refusal to guess, not a message file: kept apart so the
+				// false-refusal rate can be measured rather than estimated.
+				return kind(f, true, "a command the message-file check could not read or bound")
+			}
+			return kind(f, f.Found(), "a message file directly in the shared scratchpad root")
 		},
 		"volatile": func(c string) refusal {
 			f := volatile.Check(c, cwd, home, tmpdir)
