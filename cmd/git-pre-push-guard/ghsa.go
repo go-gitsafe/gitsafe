@@ -320,7 +320,11 @@ var maxRemoteTips = 1000
 // refs yields none: the caller then scans the whole history. It is a variable so
 // tests need no network.
 var remoteTips = func(url string) []string {
-	a := askRemote(url)
+	return heldTips(askRemote(url))
+}
+
+// heldTips is the tips of an answer, none for no answer (nil).
+func heldTips(a *remoteAnswer) []string {
 	if a == nil {
 		return nil
 	}
