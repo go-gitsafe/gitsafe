@@ -79,7 +79,11 @@ func TestAnUnreadableListingIsUnreadExitFive(t *testing.T) {
 	if code != 5 || h.merged || len(h.writes) != 0 {
 		t.Fatalf("exit %d, merged %v, writes %v", code, h.merged, h.writes)
 	}
-	mustContain(t, errb, "UNREAD")
+	mustContain(t, errb, "UNREAD", "500")
+	// The failed read is what is reported, not the count it left behind.
+	if strings.Contains(errb, "read 0 of") {
+		t.Fatalf("a failed listing was reported as a short one: %s", errb)
+	}
 }
 
 // A listing shorter than the pull request's own count is not "the others say
