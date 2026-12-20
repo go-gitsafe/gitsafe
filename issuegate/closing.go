@@ -188,8 +188,7 @@ func Closings(srcs []Source, repo string) ([]Closing, []Finding) {
 	var findings []Finding
 	for _, k := range order {
 		ms := byKey[k]
-		var closing, stays *mention
-		var negated *mention
+		var closing, negated *mention
 		for i := range ms {
 			switch ms[i].kind {
 			case mNegated:
@@ -200,17 +199,32 @@ func Closings(srcs []Source, repo string) ([]Closing, []Finding) {
 				if closing == nil {
 					closing = &ms[i]
 				}
-			case mStays:
-				if stays == nil {
-					stays = &ms[i]
+			}
+		}
+		// A pair (closes, stays open) is a contradiction, except one: an earlier
+		// commit saying `Refs #N` while the title or body closes it is the normal
+		// life of a branch, and the close is the author's last word. The opposite
+		// -- a commit closes, the title or body does not -- is the incident, and
+		// so is a commit against a commit.
+		var clash, stays *mention
+		for i := range ms {
+			if ms[i].kind != mClose {
+				continue
+			}
+			for j := range ms {
+				if ms[j].kind != mStays || (!strings.HasPrefix(ms[i].where, "commit ") && strings.HasPrefix(ms[j].where, "commit ")) {
+					continue
+				}
+				if clash == nil {
+					clash, stays = &ms[i], &ms[j]
 				}
 			}
 		}
 		switch {
 		case negated != nil:
 			findings = append(findings, Finding{Ref: negated.ref, Negated: true, Where: negated.where, Sentence: negated.sentence})
-		case closing != nil && stays != nil:
-			findings = append(findings, Finding{Ref: closing.ref, Where: closing.where, Sentence: closing.sentence,
+		case clash != nil:
+			findings = append(findings, Finding{Ref: clash.ref, Where: clash.where, Sentence: clash.sentence,
 				OtherWhere: stays.where, OtherSentence: stays.sentence})
 		}
 		first := closing

@@ -129,6 +129,29 @@ func TestCommitMessageIsJudgedToo(t *testing.T) {
 	mustContain(t, errb, "squash message")
 }
 
+// GitHub links the issue from the pull request's own description, whatever the
+// squash message says (docs: "Linking a pull request to an issue"), so a message
+// of our own never clears a keyword that the BODY denies.
+func TestCommitMessageDoesNotClearANegatedKeywordInTheBody(t *testing.T) {
+	h := newHub("This does not fix #122.")
+	h.commits = []string{"plan"}
+	errb := refused(t, h, "--commit-message", "plan: the whole change\n\nRefs #122")
+	mustContain(t, errb, "its own sentence denies", "body")
+}
+
+// An early commit says Refs, the body closes: the normal life of a branch.
+func TestBodyClosesAndAnEarlierCommitSaysRefsIsMerged(t *testing.T) {
+	h := newHub("Closes #122")
+	h.commits = []string{"wip\n\nRefs #122"}
+	h.issues["go-gitsafe/gitsafe#122"] = "open"
+	h.serve(t)
+	code, out, errb := try(t, repoName, "1")
+	if code != 0 || !h.merged {
+		t.Fatalf("exit %d: %s", code, errb)
+	}
+	mustContain(t, out, "go-gitsafe/gitsafe#122")
+}
+
 func TestCommitMessageNeedsSquash(t *testing.T) {
 	h := newHub("x")
 	h.serve(t)

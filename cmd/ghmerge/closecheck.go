@@ -12,7 +12,9 @@ package main
 //
 //  1. a closing keyword is denied by its own sentence ("does not close #2"); or
 //  2. one text closes it while another text, or another line, says it stays
-//     open (`Refs #N`, "#N stays open").
+//     open (`Refs #N`, "#N stays open"), except that an earlier commit saying
+//     `Refs #N` under a title or body that closes it is the normal life of a
+//     branch and passes (issuegate.Closings).
 //
 // It is its own file because it is its own check; ghrelease runs this very
 // binary to merge, so it needs no copy of it.

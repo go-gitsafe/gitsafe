@@ -238,17 +238,25 @@ same issue, when
   fixes" is not a negation); or
 - one text closes the issue and another text, or another line, says `Refs` or
   that it stays open (`is still open`, `stays/remains open`, `not closed`,
-  `keeps/leaves #N open`).
+  `keeps/leaves #N open`) -- EXCEPT that an earlier commit saying `Refs #N`
+  while the title or body closes it passes: that is the normal life of a
+  branch, the close is meant, and it is listed in "the merge will close". The
+  opposite stays refused: a commit closes and the title or body says `Refs`
+  or does not close (the incident), and so does a commit against a commit.
 
 The refusal names the issue, the source (the body, or `commit <sha7>`), the
 sentence and the way out: make the texts agree. For a commit message the way
 out that needs no force push is `--commit-message <text>` (squash only): the
-squash commit then carries THAT text, and the check judges the body and that
-text instead of the commits' messages, which the supplied text replaces in the
-squash commit.
-(That GitHub honours only the text that lands on the default branch is inferred
-from its documented behaviour, not verified here.) The check has no waiver: it
-is not `--issues-waiver`'s to override.
+squash commit then carries THAT text, and the check judges the title, the body
+and that text instead of the commits' messages. The body is always judged: GitHub
+links an issue from the pull request's own description ("in the pull request's
+description or in a commit message", GitHub Docs, "Linking a pull request to an
+issue"), whatever the squash message says, so `--commit-message` never clears a
+keyword that the title or body negates or closes. The request sends the title
+(`<title> (#N)`) and `commit_message` with `merge_method: squash`. That GitHub
+reads only the commits that land on the default branch is inferred from its
+documented behaviour, not verified here. The check has no waiver: it is not
+`--issues-waiver`'s to override.
 
 An unreadable or incomplete body or commit list is UNREAD: exit **5**
 (`reviewgate.ExitUnread`), never a pass. On success `ghmerge` prints the issues

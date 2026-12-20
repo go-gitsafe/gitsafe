@@ -59,13 +59,48 @@ func TestClosingsCommitClosesBodyRefs(t *testing.T) {
 	}
 }
 
-func TestClosingsBodyClosesCommitRefs(t *testing.T) {
+// The normal life of a branch: an early commit says Refs, the title or body
+// closes at the end. The close is meant, and still happens.
+func TestClosingsBodyClosesCommitRefsIsAllowed(t *testing.T) {
+	for _, where := range []string{"body", "title"} {
+		srcs := []Source{
+			{Where: where, Text: "Closes #7"},
+			{Where: "commit abcdef0", Text: "Refs #7"},
+		}
+		cl, fs := Closings(srcs, repo)
+		if len(fs) != 0 || len(cl) != 1 || cl[0].Ref.Number != 7 {
+			t.Fatalf("%s: closes = %+v findings = %+v", where, cl, fs)
+		}
+	}
+}
+
+// The mirror stays refused when a commit closes and ANOTHER commit says Refs,
+// and when the body both closes and denies on another line.
+func TestClosingsCommitAgainstCommitIsRefused(t *testing.T) {
 	srcs := []Source{
-		{Where: "body", Text: "Closes #7"},
-		{Where: "commit abcdef0", Text: "Refs #7"},
+		{Where: "commit aaaaaaa", Text: "Closes #7"},
+		{Where: "commit bbbbbbb", Text: "Refs #7"},
 	}
 	if _, fs := Closings(srcs, repo); len(fs) != 1 {
 		t.Fatalf("findings = %+v", fs)
+	}
+	srcs = []Source{
+		{Where: "body", Text: "Closes #7"},
+		{Where: "commit bbbbbbb", Text: "Refs #7"},
+		{Where: "body", Text: "#7 stays open"},
+	}
+	if _, fs := Closings(srcs, repo); len(fs) != 1 || fs[0].OtherWhere != "body" {
+		t.Fatalf("findings = %+v", fs)
+	}
+}
+
+// A negated keyword is refused wherever it is, whatever the other texts say.
+func TestClosingsNegatedKeywordIsRefusedEverywhere(t *testing.T) {
+	for _, where := range []string{"body", "title", "commit abcdef0"} {
+		srcs := []Source{{Where: "body", Text: "Closes #7"}, {Where: where, Text: "This does not fix #7"}}
+		if _, fs := Closings(srcs, repo); len(fs) != 1 || !fs[0].Negated {
+			t.Fatalf("%s: findings = %+v", where, fs)
+		}
 	}
 }
 
