@@ -33,11 +33,6 @@ func rrRepoFormat(t *testing.T, format string) (work, remote string) {
 	t.Setenv("GIT_COMMITTER_NAME", "A")
 	t.Setenv("GIT_COMMITTER_EMAIL", "a@example.invalid")
 	t.Setenv("GIT_EDITOR", "true")
-	// The real question to the remote, against the local bare repository: the
-	// package's other tests stub it out so as to need no network.
-	saved := remoteTips
-	remoteTips = realRemoteTips
-	t.Cleanup(func() { remoteTips = saved })
 	base := t.TempDir()
 	remote = filepath.Join(base, "remote.git")
 	work = filepath.Join(base, "work")
@@ -354,17 +349,17 @@ func TestDeletingARefReadsNoCommit(t *testing.T) {
 	}
 }
 
-// A history git cannot read is said out loud and allowed, as the other judges of
-// this hook allow what they cannot judge; it is never reported as clean.
-func TestAnUnreadableHistoryIsSaidAloud(t *testing.T) {
+// A tip git cannot read is refused, naming it: a push this judge could not look
+// at is not passed.
+func TestAnUnreadableTipIsRefused(t *testing.T) {
 	rrRepo(t)
 	t.Setenv(ghbudget.SessionEnv, "a-session")
 	refs := "refs/heads/topic " + strings.Repeat("a", 40) + " refs/heads/topic " + strings.Repeat("0", 40) + "\n"
 	var errb bytes.Buffer
 	code := judgeRefusalRemoved([]string{"origin"}, []byte(refs), &errb)
 	said := errb.String()
-	if code != 0 || !strings.Contains(said, "WARNING") || !strings.Contains(said, "NOT checked") {
-		t.Fatalf("code = %d, want 0 with a warning; stderr:\n%s", code, said)
+	if code != 1 || !strings.Contains(said, "could not read") || !strings.Contains(said, "refs/heads/topic") {
+		t.Fatalf("code = %d, want 1 naming the ref; stderr:\n%s", code, said)
 	}
 }
 
@@ -407,7 +402,9 @@ func TestRunRefusesARemovalAnswerForAnAgent(t *testing.T) {
 	for _, env := range []string{"GITSAFE_ALLOW_ATOMICWRITE", "GITSAFE_ALLOW_BIGBLOB", "MUTSWEEP_SKIP", "MODTIDY_WAIVE"} {
 		t.Setenv(env, "1")
 	}
-	remoteTips = func(string) []string { return nil } // no network; rrRepo restores it
+	savedAsk := askRemote
+	t.Cleanup(func() { askRemote = savedAsk })
+	askRemote = func(string) remoteAnswer { return remoteAnswer{} } // no network
 	var out, errb bytes.Buffer
 	code := run([]string{"origin", "https://example.invalid/o/r.git"}, strings.NewReader(refs), &out, &errb)
 	if code != 1 || !strings.Contains(errb.String(), "mutsweep would honour") {
@@ -575,8 +572,10 @@ func TestAPublishedTrailerIsNotCountedWhateverTheTrackingRefsSay(t *testing.T) {
 		tip := rrGit(t, ".", "rev-parse", "topic")
 		var errb bytes.Buffer
 		code := judgeRefusalRemoved([]string{"fork", fork}, []byte("refs/heads/topic "+tip+" refs/heads/topic "+strings.Repeat("0", len(tip))+"\n"), &errb)
-		if code != 0 {
-			t.Fatalf("code = %d; stderr:\n%s", code, errb.String())
+		// The fork does not hold the commit; origin/main is no evidence for
+		// the fork, so this push would publish it there: refused.
+		if code != 1 {
+			t.Fatalf("code = %d, want 1; stderr:\n%s", code, errb.String())
 		}
 		_ = remote
 	})

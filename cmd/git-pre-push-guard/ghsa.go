@@ -320,6 +320,26 @@ var maxRemoteTips = 1000
 // refs yields none: the caller then scans the whole history. It is a variable so
 // tests need no network.
 var remoteTips = func(url string) []string {
+	return askRemote(url).held
+}
+
+// remoteAnswer is what asking a remote for its refs yielded: the tips this
+// repository holds, how many distinct tips the remote advertised, and whether
+// the whole list was read (the URL left as it is, git succeeded, not too many
+// refs). Only a complete answer can say that the remote holds nothing more.
+type remoteAnswer struct {
+	held     []string
+	total    int
+	complete bool
+}
+
+// allHeld reports that the remote was read in full and every tip it advertises
+// is in this repository: then the remote holds nothing this repository lacks.
+func (a remoteAnswer) allHeld() bool { return a.complete && len(a.held) == a.total }
+
+// askRemote is remoteTips with the facts the refusal-removed judge needs. It is a
+// variable so the judge's tests need no network.
+var askRemote = func(url string) remoteAnswer {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	// ls-remote applies url.*.insteadOf to the URL again, so with a mirror for
@@ -327,14 +347,15 @@ var remoteTips = func(url string) []string {
 	// answer has provenance only when git leaves the URL as it is.
 	got := exec.CommandContext(ctx, "git", "--no-replace-objects", "ls-remote", "--get-url", "--", url)
 	if gu, err := got.Output(); err != nil || strings.TrimSuffix(string(gu), "\n") != url {
-		return nil
+		return remoteAnswer{}
 	}
 	cmd := exec.CommandContext(ctx, "git", "--no-replace-objects", "ls-remote", "--refs", "--", url)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	// A failed or timed-out run leaves nothing or a part of the list; a torn
-	// line is no object name, and fewer exclusions only mean a wider scan, so
-	// the error needs no branch of its own.
-	out, _ := cmd.Output()
+	// line is no object name, and fewer exclusions only mean a wider scan. The
+	// error still decides "complete", which is what lets a caller say the
+	// remote holds nothing more.
+	out, runErr := cmd.Output()
 	var shas []string
 	seen := map[string]bool{}
 	for _, l := range strings.Split(string(out), "\n") {
@@ -345,7 +366,7 @@ var remoteTips = func(url string) []string {
 		}
 	}
 	if len(shas) > maxRemoteTips {
-		return nil
+		return remoteAnswer{}
 	}
 	chk := exec.CommandContext(ctx, "git", "--no-replace-objects", "cat-file", "--batch-check")
 	chk.Stdin = strings.NewReader(strings.Join(shas, "\n") + "\n")
@@ -357,7 +378,7 @@ var remoteTips = func(url string) []string {
 			tips = append(tips, f[0]) // after "--not", so no "^"
 		}
 	}
-	return tips
+	return remoteAnswer{held: tips, total: len(shas), complete: runErr == nil}
 }
 
 // parseUpdates reads what git writes to a pre-push hook's stdin:

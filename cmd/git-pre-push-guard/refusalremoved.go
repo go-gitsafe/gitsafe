@@ -22,17 +22,22 @@ const removalTrailerKey = "Refusal-Removed"
 // The evidence is the commit, not the shell text that made it: whatever spelling
 // wrote the message (-m, -F, a heredoc, an editor, a rebase, a merge, a script),
 // the pre-push hook reads the real message of each commit the push would
-// publish: those reachable from the pushed tip and on no remote-tracking ref of
-// ANY remote (a push by URL, to a fork, or with a stale origin/main publishes
-// nothing that another remote already holds), nor under the old tip of the ref
-// when this repository has that tip (a force push over a tip it never fetched
-// leaves it out and judges the rest). A trailer already on the remote, including
-// one that arrives through a merge of main, is not counted.
+// publish: those reachable from the pushed tip and not under the old tip of the
+// ref when this repository has that tip (a force push over a tip it never
+// fetched leaves it out and judges the rest). Remote-tracking refs are NOT
+// evidence of publication: the pusher can create them (git update-ref, a clone
+// of a clone, git fetch of a sibling) and they go stale.
 //
-// Before refusing, the remote is asked what it holds (git ls-remote, bounded,
-// no prompt: remoteTips), and what it holds is left out too. If it cannot be
-// asked the refusal still stands, but says that the commit may already be
-// published, to fetch first, and gives no advice to rewrite it.
+// Only when that range holds a candidate, the pushed-to URL itself is asked what
+// it holds (git ls-remote, bounded, no prompt: askRemote), and what it
+// advertises and this repository holds is left out; a trailer already on the
+// remote, including one that arrives through a merge of main, is not counted.
+// The ordinary clean push has no candidate and makes no network call. What
+// remains is refused. The advice to reword (amend, rebase) is given only when
+// the remote was read in full and every tip it advertises is held here, so none
+// can contain the commit; otherwise (a tip not held, or the remote cannot be
+// asked) the refusal says the commit may already be published, to fetch first,
+// and gives no advice to rewrite it.
 //
 // The trailer is read by git itself, with the very format string mutsweep uses,
 // in an environment without the command-line configuration (-c,
@@ -50,8 +55,10 @@ const removalTrailerKey = "Refusal-Removed"
 // in a terminal has none, and keeps the decision. There is no escape, no waiver
 // and no trailer that lifts this: the way out is in the message printed below.
 //
-// A history git cannot read is said out loud on stderr and allowed, as the other
-// judges of this hook allow what they cannot judge, and never reported as clean.
+// A history git cannot read (a broken ref, an object missing from what this
+// judge must walk) is refused, naming what could not be read: a push this judge
+// could not look at is not passed. A shallow clone is said on stderr and goes on.
+// An old remote tip this repository does not hold is left out, not an error.
 func judgeRefusalRemoved(args []string, refs []byte, stderr io.Writer) int {
 	if os.Getenv(ghbudget.SessionEnv) == "" {
 		return 0
@@ -94,17 +101,19 @@ func judgeRefusalRemoved(args []string, refs []byte, stderr io.Writer) int {
 		}
 		out, err := removalLog(u.LocalSHA, exclude)
 		if err != nil {
-			fmt.Fprintf(stderr, "\ngit-pre-push-guard: WARNING: could not read the commits of %s to look for a %s trailer (%v).\n  This push is NOT checked for it.\n\n", u.LocalRef, removalTrailerKey, err)
-			continue
+			return refuseUnreadable(stderr, u.LocalRef, err)
 		}
 		if shallow, _ := gitOutput("rev-parse", "--is-shallow-repository"); shallow == "true" {
 			fmt.Fprintf(stderr, "\ngit-pre-push-guard: WARNING: this is a shallow clone: the history of %s may be cut, so a %s trailer may be out of sight.\n\n", u.LocalRef, removalTrailerKey)
 		}
 		work = append(work, pending{u: u, exclude: exclude, found: removalAnswers(out)})
 	}
-	var remoteHolds []string
+	// Only now, with a candidate in hand, is the remote asked. What it advertises
+	// and this repository holds is left out; nothing else is evidence that a
+	// commit is published (a remote-tracking ref can be made by the pusher, and
+	// goes stale). The ordinary clean push has no candidate and costs no call.
+	var answer remoteAnswer
 	asked := false
-	settled := false
 	for i := range work {
 		if len(work[i].found) == 0 {
 			continue
@@ -112,18 +121,22 @@ func judgeRefusalRemoved(args []string, refs []byte, stderr io.Writer) int {
 		if !asked {
 			asked = true
 			if url != "" {
-				remoteHolds = remoteTips(url)
-				settled = len(remoteHolds) > 0
+				answer = askRemote(url)
 			}
 		}
-		if !settled {
+		if len(answer.held) == 0 {
 			continue
 		}
-		out, err := removalLog(work[i].u.LocalSHA, append(append([]string{}, work[i].exclude...), remoteHolds...))
-		if err == nil {
-			work[i].found = removalAnswers(out)
+		out, err := removalLog(work[i].u.LocalSHA, append(append([]string{}, work[i].exclude...), answer.held...))
+		if err != nil {
+			return refuseUnreadable(stderr, work[i].u.LocalRef, err)
 		}
+		work[i].found = removalAnswers(out)
 	}
+	// Settled: the remote was read in full and every tip it advertises is held
+	// here, so none contains the commits found and they can still be reworded.
+	// One tip not held may contain them.
+	settled := answer.allHeld()
 	var found []removalAnswer
 	for _, w := range work {
 		found = append(found, w.found...)
@@ -153,15 +166,22 @@ func judgeRefusalRemoved(args []string, refs []byte, stderr io.Writer) int {
 	return 1
 }
 
-// removalLog reads the commits reachable from tip and on no remote-tracking ref
-// nor under the commits in exclude. It runs without the command-line git
+// refuseUnreadable refuses a push whose history this judge had to read and git
+// could not: a push it could not look at is not a push it may let through.
+func refuseUnreadable(stderr io.Writer, ref string, err error) int {
+	fmt.Fprintf(stderr, "\ngit: refusing to push — git could not read the commits of %s (%v),\n  so they cannot be checked for a %s trailer. Repair the repository (a missing object: git fetch, or git fsck) and push again.\n\n", ref, err, removalTrailerKey)
+	return 1
+}
+
+// removalLog reads the commits reachable from tip and not under the commits in
+// exclude. It does not use remote-tracking refs: they are not evidence. It runs without the command-line git
 // configuration and with a fixed encoding, so that what it reads is what
 // mutsweep reads later.
 func removalLog(tip string, exclude []string) (string, error) {
 	argv := append([]string{
 		"--no-replace-objects", "log", "-z", "--no-show-signature", "--encoding=UTF-8",
 		"--format=%H%n%(trailers:key=" + removalTrailerKey + ",valueonly,unfold)",
-		tip, "--not", "--remotes",
+		tip, "--not",
 	}, exclude...)
 	cmd := exec.Command("git", argv...)
 	cmd.Env = withoutCommandLineConfig(os.Environ())
