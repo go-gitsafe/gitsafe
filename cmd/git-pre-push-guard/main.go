@@ -302,8 +302,16 @@ func judgeBranches(args []string, refs []byte, stderr io.Writer) int {
 	if len(args) >= 1 && args[0] != "" {
 		remote = args[0]
 	}
+	// This judge is the only thing standing between a push and the branch pull
+	// requests land on, so a line it cannot read is a refusal, never a skip.
+	ups, readable := protect.ParseAll(bytes.NewReader(refs))
+	if !readable {
+		fmt.Fprintf(stderr, "\ngit: refusing this push to %q: a line of the ref list git sent could not be read,\n"+
+			"so it cannot be checked against the branch pull requests land on.\n\n", remote)
+		return 1
+	}
 	def := remoteDefault(remote)
-	blocked := protect.Blocked(protect.Parse(bytes.NewReader(refs)), def)
+	blocked := protect.Blocked(ups, def)
 	if len(blocked) == 0 {
 		return 0
 	}
