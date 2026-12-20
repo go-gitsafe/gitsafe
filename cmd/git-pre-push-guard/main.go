@@ -52,14 +52,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// replayed. A hook that swallowed its own stdin would leave a repository's
 	// own hook reading nothing and deciding on it.
 	refs, readErr := io.ReadAll(stdin)
-	if readErr != nil && os.Getenv(ghsaEscape) != "1" {
-		fmt.Fprintf(stderr, "\ngit: refusing to push — the list of refs to push could not be read.\n  If this really is meant: %s=1 gitpush ...\n\n", ghsaEscape)
+	// A part of the list that was lost is judged by nothing, so a read error is
+	// refused whatever escape is set.
+	if readErr != nil {
+		fmt.Fprintf(stderr, "\ngit: refusing to push — the list of refs to push could not be read.\n  No escape lifts this: the part that was lost would be judged by nothing.\n\n")
 		return 1
 	}
-	// Before every judge and every escape: protect.Parse skips a line it cannot
-	// read, which several judges below rely on, so one unreadable line would
-	// reach them unseen whenever an earlier judge returned early (an escape, a
-	// remote that is not GitHub). It is refused here, once, whatever is set.
+	// Before every judge and every escape: a line the judges below cannot read
+	// would reach them unseen whenever an earlier judge returned early (an
+	// escape, a remote that is not GitHub). It is refused here, once, whatever
+	// is set.
 	if code := judgeReadable(refs, stderr); code != 0 {
 		return code
 	}
@@ -90,8 +92,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 // judgeReadable refuses a push whose ref list has a line protect.ParseAll
-// cannot read (a line that does not end in four fields, a source with a newline
-// in it, a line longer than the scanner takes). A push no judge could look at is
+// cannot read (a line that does not end in four fields, a line longer than the
+// scanner takes). A ref source holding a newline is cut by git into several
+// lines; it is refused only when a fragment is left with fewer than four
+// non-empty fields, and passes when every fragment still reads as an update
+// (the last fragment always carries the true remote ref). A push no judge could look at is
 // not passed, and no escape lifts this: the way out is a ref git can name.
 func judgeReadable(refs []byte, stderr io.Writer) int {
 	if _, ok := protect.ParseAll(bytes.NewReader(refs)); ok {
@@ -103,11 +108,10 @@ func judgeReadable(refs []byte, stderr io.Writer) int {
 }
 
 // updatesOf is what the judges that need no verdict on the list itself read.
-// It reads as ParseAll does (the local ref may hold spaces), not as
-// protect.Parse, which skips a line of more than four fields: a push of a
-// deleted branch, a gitlink or a big blob spelled with a spaced local ref
-// would otherwise be skipped by them. A line that cannot be read at all was
-// refused by judgeReadable before any of them ran.
+// It reads with ParseAll (the local ref may hold spaces), so a push of a
+// deleted branch, a gitlink or a big blob spelled with a spaced local ref is
+// looked at by them. A line that cannot be read at all was refused by
+// judgeReadable before any of them ran.
 func updatesOf(refs []byte) []protect.Update {
 	ups, _ := protect.ParseAll(bytes.NewReader(refs))
 	return ups

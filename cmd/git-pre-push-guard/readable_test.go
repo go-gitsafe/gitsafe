@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -9,8 +10,8 @@ import (
 // A line the list reader cannot read is refused by run itself, once, before
 // every judge and every escape. Before, judgeBranches returned early under
 // GITSAFE_ALLOW_DEFAULT_BRANCH and the GHSA judge skips a remote that is not
-// GitHub, so the judges that read with protect.Parse (which skips such a line)
-// never saw it and the push went through unjudged.
+// GitHub, so the judges that skip a line they cannot read never saw it and the
+// push went through unjudged.
 func TestAnUnreadableLineIsRefusedWhateverEscapeIsSet(t *testing.T) {
 	lines := map[string]string{
 		"three fields":          "refs/heads/x " + pa40a + " refs/heads/feature\n",
@@ -24,6 +25,7 @@ func TestAnUnreadableLineIsRefusedWhateverEscapeIsSet(t *testing.T) {
 		"GITSAFE_ALLOW_BIGBLOB":        "1",
 		"GITSAFE_ALLOW_GITLINK":        "1",
 		"GITSAFE_ALLOW_ATOMICWRITE":    "1",
+		"GITSAFE_ALLOW_BRANCH_DELETE":  "1",
 	}
 	// Each of the four judges that read with Parse is reached with its own
 	// escape unset and every other one set, so the line is the only thing a
@@ -32,7 +34,7 @@ func TestAnUnreadableLineIsRefusedWhateverEscapeIsSet(t *testing.T) {
 		for ename, eval := range escapes {
 			for _, url := range []string{"https://example.invalid/x/y.git", "https://github.com/x/y.git"} {
 				t.Run(lname+"/"+ename+"/"+url, func(t *testing.T) {
-					for _, k := range []string{"GITSAFE_ALLOW_DEFAULT_BRANCH", "GITSAFE_ALLOW_GHSA", "GITSAFE_ALLOW_BIGBLOB", "GITSAFE_ALLOW_GITLINK", "GITSAFE_ALLOW_ATOMICWRITE"} {
+					for _, k := range []string{"GITSAFE_ALLOW_DEFAULT_BRANCH", "GITSAFE_ALLOW_GHSA", "GITSAFE_ALLOW_BIGBLOB", "GITSAFE_ALLOW_GITLINK", "GITSAFE_ALLOW_ATOMICWRITE", "GITSAFE_ALLOW_BRANCH_DELETE"} {
 						t.Setenv(k, "")
 					}
 					if ename != "none" {
@@ -52,12 +54,69 @@ func TestAnUnreadableLineIsRefusedWhateverEscapeIsSet(t *testing.T) {
 	}
 }
 
-// The judges that read the list through updatesOf now read it with ParseAll,
-// so a spaced local ref is an update they look at, not a line they skip.
+// What this checks, and no more: a branch deletion whose local ref holds spaces
+// reaches judgeBranchDeletes through updatesOf and is refused there. It fails if
+// updatesOf drops a spaced line or reads its fields from the wrong end; it does
+// not distinguish ParseAll from protect.Parse, which now behave alike.
 func TestASpacedLocalRefIsSeenByTheOtherJudges(t *testing.T) {
-	refs := "HEAD@{0 seconds ago} " + pa40a + " refs/heads/feature " + pa40b + "\n"
-	ups := updatesOf([]byte(refs))
-	if len(ups) != 1 {
-		t.Fatalf("updatesOf read %d updates from a spaced line, want 1", len(ups))
+	t.Setenv("GITSAFE_ALLOW_BRANCH_DELETE", "")
+	refs := "a spaced source " + zero40 + " refs/heads/feature " + pa40b + "\n"
+	var errb bytes.Buffer
+	if code := judgeBranchDeletes([]string{"origin", "https://example.invalid/x/y.git"}, []byte(refs), &errb); code != 1 {
+		t.Fatalf("a deletion with a spaced source: exit %d, want 1; stderr:\n%s", code, errb.String())
+	}
+}
+
+// A ref source holding a newline reaches the hook as several lines. It is
+// refused when a fragment is left with fewer than four fields (the case in
+// TestAnUnreadableLineIsRefusedWhateverEscapeIsSet), and it passes when every
+// fragment still reads as an update: that is what a real push of
+// `HEAD^{/w x y z\nre}:refs/heads/g1` does. Not a bypass: the last fragment
+// carries the true remote ref, and the same source to the default branch is
+// refused by judgeBranches.
+func TestANewlineSourceIsRefusedOnlyWhenAFragmentIsShort(t *testing.T) {
+	ok := "HEAD^{/w x y z\nre} " + pa40a + " refs/heads/g1 " + pa40b + "\n"
+	if code := judgeReadable([]byte(ok), &bytes.Buffer{}); code != 0 {
+		t.Errorf("every fragment has four fields: exit %d, want 0", code)
+	}
+	short := "HEAD^{/a\nb} " + pa40a + " refs/heads/g1 " + pa40b + "\n"
+	if code := judgeReadable([]byte(short), &bytes.Buffer{}); code != 1 {
+		t.Errorf("a fragment with one field: exit %d, want 1", code)
+	}
+}
+
+type partialReader struct {
+	data []byte
+	read bool
+}
+
+func (f *partialReader) Read(p []byte) (int, error) {
+	if !f.read {
+		f.read = true
+		return copy(p, f.data), nil
+	}
+	return 0, errors.New("pipe broke")
+}
+
+// A list that could not be read to its end is refused whatever escape is set:
+// what was lost is judged by nothing. The part that did arrive is a good line,
+// so the read error is the only thing a judge could stop.
+func TestAReadErrorIsRefusedWhateverEscapeIsSet(t *testing.T) {
+	good := []byte("refs/tags/v1 " + pa40a + " refs/tags/v1 " + pa40b + "\n")
+	keys := []string{"GITSAFE_ALLOW_DEFAULT_BRANCH", "GITSAFE_ALLOW_GHSA", "GITSAFE_ALLOW_BIGBLOB", "GITSAFE_ALLOW_GITLINK", "GITSAFE_ALLOW_ATOMICWRITE", "GITSAFE_ALLOW_BRANCH_DELETE"}
+	for _, set := range append([]string{""}, keys...) {
+		t.Run("escape="+set, func(t *testing.T) {
+			for _, k := range keys {
+				t.Setenv(k, "")
+			}
+			if set != "" {
+				t.Setenv(set, "1")
+			}
+			var out, errb bytes.Buffer
+			code := run([]string{"origin", "https://github.com/x/y.git"}, &partialReader{data: good}, &out, &errb)
+			if code != 1 || !strings.Contains(errb.String(), "could not be read") {
+				t.Fatalf("exit %d, want 1 with the unreadable message; stderr:\n%s", code, errb.String())
+			}
+		})
 	}
 }
