@@ -22,6 +22,8 @@ type hub struct {
 	writes      []string
 	gets        []string
 	merged      bool
+	prCommits   int    // the pull request's own "commits" count; 0 leaves it out
+	mergeBody   string // the body of the merge request
 }
 
 func newHub(body string) *hub {
@@ -46,6 +48,8 @@ func (h *hub) serve(t *testing.T) {
 			fmt.Fprint(w, "[]")
 		case strings.HasSuffix(p, "/merge"):
 			h.merged = true
+			mb, _ := io.ReadAll(r.Body)
+			h.mergeBody = string(mb)
 			for k := range h.autoShut {
 				h.issues[k] = "closed"
 			}
@@ -73,6 +77,9 @@ func (h *hub) serve(t *testing.T) {
 		case len(parts) == 4 && parts[2] == "pulls":
 			pr := green()
 			pr["body"] = h.body
+			if h.prCommits != 0 {
+				pr["commits"] = h.prCommits
+			}
 			_ = json.NewEncoder(w).Encode(pr)
 		case len(parts) == 5 && parts[2] == "issues" && parts[4] == "comments":
 			_, _ = io.Copy(io.Discard, r.Body)
@@ -285,7 +292,7 @@ func TestCrossRepoCloseInTheTitleOrAQuotedBodyRefuses(t *testing.T) {
 }
 
 func TestMarkedAndSameRepoClosesInCommitsDoNotRefuse(t *testing.T) {
-	h := newHub("Refs #7")
+	h := newHub("Closes #7")
 	h.issues["go-gitsafe/gitsafe#7"] = "open"
 	h.commits = []string{"Closes go-gitsafe/gitsafe#7", "Closes acme/other#9 (cross-repo close intended)", "see acme/other#9"}
 	h.serve(t)
@@ -301,7 +308,7 @@ func TestAnUnreadableCommitListingRefusesTheMerge(t *testing.T) {
 	h.commitsFail = true
 	h.serve(t)
 	code, _, errb := try(t, "go-gitsafe/gitsafe", "1")
-	if code != 1 || h.merged || len(h.writes) != 0 || !strings.Contains(errb, "reading the commits") {
+	if code != 5 || h.merged || len(h.writes) != 0 || !strings.Contains(errb, "UNREAD") || !strings.Contains(errb, "reading the commits") {
 		t.Fatalf("exit %d, merged %v, writes %v: %s", code, h.merged, h.writes, errb)
 	}
 }
