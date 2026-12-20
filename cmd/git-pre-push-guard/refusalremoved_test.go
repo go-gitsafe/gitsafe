@@ -18,6 +18,13 @@ import (
 // are out of the way (an agent's machine has a mutsweep hook of its own).
 func rrRepo(t *testing.T) (work, remote string) {
 	t.Helper()
+	return rrRepoFormat(t, "sha1")
+}
+
+// rrRepoFormat is rrRepo with the object format named, so that a SHA-256
+// repository (whose all-zero id has 64 digits) is judged too.
+func rrRepoFormat(t *testing.T, format string) (work, remote string) {
+	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -26,11 +33,16 @@ func rrRepo(t *testing.T) (work, remote string) {
 	t.Setenv("GIT_COMMITTER_NAME", "A")
 	t.Setenv("GIT_COMMITTER_EMAIL", "a@example.invalid")
 	t.Setenv("GIT_EDITOR", "true")
+	// The real question to the remote, against the local bare repository: the
+	// package's other tests stub it out so as to need no network.
+	saved := remoteTips
+	remoteTips = realRemoteTips
+	t.Cleanup(func() { remoteTips = saved })
 	base := t.TempDir()
 	remote = filepath.Join(base, "remote.git")
 	work = filepath.Join(base, "work")
-	rrGit(t, base, "init", "-q", "--bare", "-b", "main", remote)
-	rrGit(t, base, "init", "-q", "-b", "main", work)
+	rrGit(t, base, "init", "-q", "--object-format="+format, "--bare", "-b", "main", remote)
+	rrGit(t, base, "init", "-q", "--object-format="+format, "-b", "main", work)
 	rrGit(t, work, "remote", "add", "origin", remote)
 	rrWrite(t, work, "README", "r\n")
 	rrWrite(t, work, "sub/s.txt", "s\n")
@@ -93,9 +105,17 @@ func rrJudge(t *testing.T, agent bool) (int, string) {
 	}
 	t.Setenv(ghbudget.SessionEnv, session)
 	tip := rrGit(t, ".", "rev-parse", "topic")
-	refs := "refs/heads/topic " + tip + " refs/heads/topic " + strings.Repeat("0", 40) + "\n"
+	refs := "refs/heads/topic " + tip + " refs/heads/topic " + strings.Repeat("0", len(tip)) + "\n"
+	return rrJudgeRefs(t, refs)
+}
+
+// rrJudgeRefs judges a ref list as git writes it to the hook, for the push to
+// the real remote of the repository (a path, which the hook is given as its URL).
+func rrJudgeRefs(t *testing.T, refs string) (int, string) {
+	t.Helper()
+	url := rrGit(t, ".", "config", "remote.origin.url")
 	var errb bytes.Buffer
-	code := judgeRefusalRemoved([]string{"origin", "https://example.invalid/o/r.git"}, []byte(refs), &errb)
+	code := judgeRefusalRemoved([]string{"origin", url}, []byte(refs), &errb)
 	return code, errb.String()
 }
 
@@ -387,9 +407,245 @@ func TestRunRefusesARemovalAnswerForAnAgent(t *testing.T) {
 	for _, env := range []string{"GITSAFE_ALLOW_ATOMICWRITE", "GITSAFE_ALLOW_BIGBLOB", "MUTSWEEP_SKIP", "MODTIDY_WAIVE"} {
 		t.Setenv(env, "1")
 	}
+	remoteTips = func(string) []string { return nil } // no network; rrRepo restores it
 	var out, errb bytes.Buffer
 	code := run([]string{"origin", "https://example.invalid/o/r.git"}, strings.NewReader(refs), &out, &errb)
 	if code != 1 || !strings.Contains(errb.String(), "mutsweep would honour") {
 		t.Fatalf("code = %d; stderr:\n%s", code, errb.String())
+	}
+}
+
+func rrAgent(t *testing.T) { t.Helper(); t.Setenv(ghbudget.SessionEnv, "a-session") }
+
+// rrTrailerCommit makes a commit on topic that carries the answer and returns its
+// tip.
+func rrTrailerCommit(t *testing.T, work string) string {
+	t.Helper()
+	rrStage(t, work)
+	rrGit(t, work, "commit", "-qm", "fix", "-m", rrT)
+	return rrGit(t, work, "rev-parse", "topic")
+}
+
+// Finding 1 of the review of pull request 243: a force push over a remote tip this
+// repository does not hold. git log failed on the unknown old tip and the push
+// was allowed, though every local commit was readable.
+func TestAForcePushOverAnUnfetchedRemoteTipIsJudged(t *testing.T) {
+	work, remote := rrRepo(t)
+	rrStage(t, work)
+	rrGit(t, work, "commit", "-qm", "clean")
+	rrGit(t, work, "push", "-q", "origin", "topic")
+	other := filepath.Join(t.TempDir(), "other")
+	rrGit(t, ".", "clone", "-q", "-b", "topic", remote, other)
+	rrWrite(t, other, "o.txt", "o\n")
+	rrGit(t, other, "add", "-A")
+	rrGit(t, other, "commit", "-qm", "theirs")
+	rrGit(t, other, "push", "-q", "origin", "topic")
+	theirs := rrGit(t, other, "rev-parse", "topic")
+	tip := rrTrailerCommit(t, work)
+	rrAgent(t)
+	code, said := rrJudgeRefs(t, "refs/heads/topic "+tip+" refs/heads/topic "+theirs+"\n")
+	if code != 1 || !strings.Contains(said, "mutsweep would honour") {
+		t.Fatalf("code = %d, want 1; stderr:\n%s", code, said)
+	}
+	if strings.Contains(said, "NOT checked") {
+		t.Fatalf("the local history was readable, yet the push is called unchecked:\n%s", said)
+	}
+}
+
+// Finding 2: a source expression with a space is six fields on the line, which
+// Parse dropped without a word. The line is read from the right.
+func TestARefWithASpaceIsStillJudged(t *testing.T) {
+	work, _ := rrRepo(t)
+	tip := rrTrailerCommit(t, work)
+	rrAgent(t)
+	for _, local := range []string{"HEAD@{0 seconds ago}", "HEAD^{/fix it}", "a b c d"} {
+		code, said := rrJudgeRefs(t, local+" "+tip+" refs/heads/y "+strings.Repeat("0", len(tip))+"\n")
+		if code != 1 || !strings.Contains(said, "mutsweep would honour") {
+			t.Errorf("%q: code = %d, want 1; stderr:\n%s", local, code, said)
+		}
+	}
+}
+
+// A line that cannot be read is never skipped in silence: it is refused, and the
+// text that git would be handed as an argument is never handed to it.
+func TestALineThatCannotBeReadIsNotSkipped(t *testing.T) {
+	work, _ := rrRepo(t)
+	tip := rrTrailerCommit(t, work)
+	zero := strings.Repeat("0", len(tip))
+	rrAgent(t)
+	for name, line := range map[string]string{
+		"three fields":         "refs/heads/topic " + tip + " refs/heads/topic",
+		"not a sha":            "refs/heads/topic notasha refs/heads/topic " + zero,
+		"an option as the sha": "refs/heads/topic --output=/dev/null refs/heads/topic " + zero,
+		"an option as old":     "refs/heads/topic " + tip + " refs/heads/topic --upload-pack=x",
+		"an empty field":       "refs/heads/topic " + tip + "  " + zero,
+	} {
+		code, said := rrJudgeRefs(t, line+"\n")
+		if code != 1 || !strings.Contains(said, "could not be read") {
+			t.Errorf("%s: code = %d, want 1 naming the unreadable line; stderr:\n%s", name, code, said)
+		}
+	}
+}
+
+// Ref names that start with a dash are names, never options, and a SHA-256
+// repository (an all-zero id of 64 digits) is judged like any other.
+func TestADashRefAndASHA256Repository(t *testing.T) {
+	t.Run("ref names starting with a dash", func(t *testing.T) {
+		work, _ := rrRepo(t)
+		tip := rrTrailerCommit(t, work)
+		rrAgent(t)
+		code, said := rrJudgeRefs(t, "refs/heads/-x "+tip+" refs/heads/--force "+strings.Repeat("0", len(tip))+"\n")
+		if code != 1 || !strings.Contains(said, "mutsweep would honour") {
+			t.Fatalf("code = %d, want 1; stderr:\n%s", code, said)
+		}
+	})
+	t.Run("sha256: an answer is refused, a clean commit is not", func(t *testing.T) {
+		work, _ := rrRepoFormat(t, "sha256")
+		rrStage(t, work)
+		rrGit(t, work, "commit", "-qm", "clean")
+		rrAgent(t)
+		if code, said := rrJudge(t, true); code != 0 {
+			t.Fatalf("clean: code = %d; stderr:\n%s", code, said)
+		}
+		rrTrailerCommit(t, work)
+		code, said := rrJudge(t, true)
+		if code != 1 || !strings.Contains(said, "mutsweep would honour") {
+			t.Fatalf("code = %d, want 1; stderr:\n%s", code, said)
+		}
+		if len(rrGit(t, work, "rev-parse", "topic")) != 64 {
+			t.Fatal("not a SHA-256 repository")
+		}
+	})
+	t.Run("sha256: a deletion reads no commit", func(t *testing.T) {
+		rrRepoFormat(t, "sha256")
+		rrAgent(t)
+		refs := "(delete) " + strings.Repeat("0", 64) + " refs/heads/topic " + strings.Repeat("1", 64) + "\n"
+		if code, said := rrJudgeRefs(t, refs); code != 0 || said != "" {
+			t.Fatalf("code = %d, stderr %q", code, said)
+		}
+	})
+}
+
+// Finding 3: a trailer that is already published is not published again, whatever
+// the remote-tracking refs say.
+func TestAPublishedTrailerIsNotCountedWhateverTheTrackingRefsSay(t *testing.T) {
+	// publish puts a commit with the answer on main of the remote, then makes a
+	// clean commit on topic over a merge of it.
+	publish := func(t *testing.T) (work, remote string) {
+		work, remote = rrRepo(t)
+		rrGit(t, work, "checkout", "-q", "main")
+		rrGit(t, work, "commit", "-q", "--allow-empty", "-m", "fix", "-m", rrT)
+		rrGit(t, work, "push", "-q", "origin", "main")
+		rrGit(t, work, "checkout", "-q", "topic")
+		rrGit(t, work, "merge", "-q", "main")
+		rrStage(t, work)
+		rrGit(t, work, "commit", "-qm", "clean")
+		rrAgent(t)
+		return work, remote
+	}
+	pushed := func(t *testing.T, url string) (int, string) {
+		tip := rrGit(t, ".", "rev-parse", "topic")
+		var errb bytes.Buffer
+		code := judgeRefusalRemoved([]string{url, url}, []byte("refs/heads/topic "+tip+" refs/heads/topic "+strings.Repeat("0", len(tip))+"\n"), &errb)
+		return code, errb.String()
+	}
+	t.Run("a push by URL with a stale tracking ref", func(t *testing.T) {
+		work, remote := publish(t)
+		rrGit(t, work, "update-ref", "-d", "refs/remotes/origin/main")
+		if code, said := pushed(t, remote); code != 0 {
+			t.Fatalf("code = %d; stderr:\n%s", code, said)
+		}
+	})
+	t.Run("an unfetched fork that already holds main", func(t *testing.T) {
+		work, remote := publish(t)
+		fork := filepath.Join(t.TempDir(), "fork.git")
+		rrGit(t, ".", "clone", "-q", "--bare", remote, fork)
+		rrGit(t, work, "update-ref", "-d", "refs/remotes/origin/main")
+		if code, said := pushed(t, fork); code != 0 {
+			t.Fatalf("code = %d; stderr:\n%s", code, said)
+		}
+	})
+	t.Run("a fetched fork that is behind upstream", func(t *testing.T) {
+		work, remote := publish(t)
+		fork := filepath.Join(t.TempDir(), "fork.git")
+		rrGit(t, ".", "init", "-q", "--bare", "-b", "main", fork)
+		rrGit(t, work, "push", "-q", fork, "main~1:refs/heads/main")
+		rrGit(t, work, "remote", "add", "fork", fork)
+		rrGit(t, work, "fetch", "-q", "fork")
+		tip := rrGit(t, ".", "rev-parse", "topic")
+		var errb bytes.Buffer
+		code := judgeRefusalRemoved([]string{"fork", fork}, []byte("refs/heads/topic "+tip+" refs/heads/topic "+strings.Repeat("0", len(tip))+"\n"), &errb)
+		if code != 0 {
+			t.Fatalf("code = %d; stderr:\n%s", code, errb.String())
+		}
+		_ = remote
+	})
+	t.Run("the remote cannot be asked: the message says it may be published", func(t *testing.T) {
+		work, _ := publish(t)
+		rrGit(t, work, "update-ref", "-d", "refs/remotes/origin/main")
+		code, said := pushed(t, filepath.Join(t.TempDir(), "nowhere.git"))
+		if code != 1 {
+			t.Fatalf("code = %d, want 1; stderr:\n%s", code, said)
+		}
+		for _, want := range []string{"may already be", "git fetch"} {
+			if !strings.Contains(said, want) {
+				t.Errorf("the message lacks %q:\n%s", want, said)
+			}
+		}
+		for _, bad := range []string{"--amend", "rebase -i"} {
+			if strings.Contains(said, bad) {
+				t.Errorf("the message advises %q about a commit that may be published:\n%s", bad, said)
+			}
+		}
+	})
+	t.Run("the remote was asked and does not hold it: the commit can be reworded", func(t *testing.T) {
+		work, _ := rrRepo(t)
+		rrTrailerCommit(t, work)
+		rrAgent(t)
+		code, said := rrJudge(t, true)
+		if code != 1 || !strings.Contains(said, "git commit --amend") || strings.Contains(said, "may already be") {
+			t.Fatalf("code = %d; stderr:\n%s", code, said)
+		}
+	})
+}
+
+// Finding 4: git settings given on the command line (-c) reach the hook through
+// the environment. mutsweep reads without them, so the hook must too.
+func TestTheTrailerIsReadWithoutTheCommandLineConfiguration(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"-c trailer.separators=%": {"GIT_CONFIG_PARAMETERS": "'trailer.separators'='%'"},
+		"GIT_CONFIG_COUNT":        {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "trailer.separators", "GIT_CONFIG_VALUE_0": "%"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work, _ := rrRepo(t)
+			rrTrailerCommit(t, work)
+			for k, v := range env {
+				t.Setenv(k, v)
+			}
+			if code, said := rrJudge(t, true); code != 1 {
+				t.Fatalf("code = %d, want 1; stderr:\n%s", code, said)
+			}
+		})
+	}
+	t.Run("i18n.logOutputEncoding in the repository", func(t *testing.T) {
+		work, _ := rrRepo(t)
+		rrTrailerCommit(t, work)
+		rrGit(t, work, "config", "i18n.logOutputEncoding", "UTF-16")
+		if code, said := rrJudge(t, true); code != 1 {
+			t.Fatalf("code = %d, want 1; stderr:\n%s", code, said)
+		}
+	})
+}
+
+// The same line with a space in the local ref reached none of the hook's other
+// judges either: protect.Parse skipped it, so a push to main written as
+// "HEAD^{/fix it}:refs/heads/main" went past the default-branch protection. The
+// hook as a whole (run) refuses it now, for a user as well as an agent.
+func TestASpacedLocalRefDoesNotEscapeTheDefaultBranchProtection(t *testing.T) {
+	t.Setenv(ghbudget.SessionEnv, "")
+	refs := "HEAD^{/fix it} aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
+	var out, errb bytes.Buffer
+	if code := run([]string{"origin", "https://github.com/x/y.git"}, strings.NewReader(refs), &out, &errb); code != 1 {
+		t.Fatalf("exit %d, want 1; stderr:\n%s", code, errb.String())
 	}
 }

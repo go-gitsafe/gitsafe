@@ -39,7 +39,6 @@ package main
 // put the embargoed fact in a transcript.
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -369,33 +368,7 @@ var remoteTips = func(url string) []string {
 // never looked at. A non-blank line that cannot be read, or an input too long
 // for the scanner, reports ok=false and the caller refuses.
 func parseUpdates(refs []byte) (ups []protect.Update, ok bool) {
-	ok = true
-	s := bufio.NewScanner(bytes.NewReader(refs))
-	s.Buffer(make([]byte, 0, 64*1024), 16<<20)
-	for s.Scan() {
-		// Split on a single space, as git writes it: strings.Fields would also
-		// split at a Unicode space inside a ref name and shift the fields.
-		line := s.Text()
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		f := strings.Split(line, " ")
-		n := len(f)
-		if n < 4 || f[n-1] == "" || f[n-2] == "" || f[n-3] == "" {
-			ok = false
-			continue
-		}
-		ups = append(ups, protect.Update{
-			LocalRef:  strings.Join(f[:n-3], " "),
-			LocalSHA:  f[n-3],
-			RemoteRef: f[n-2],
-			RemoteSHA: f[n-1],
-		})
-	}
-	if s.Err() != nil {
-		ok = false
-	}
-	return ups, ok
+	return protect.ParseAll(bytes.NewReader(refs))
 }
 
 func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {

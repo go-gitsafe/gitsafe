@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/go-gitsafe/gitsafe/ghbudget"
@@ -21,14 +22,28 @@ const removalTrailerKey = "Refusal-Removed"
 // The evidence is the commit, not the shell text that made it: whatever spelling
 // wrote the message (-m, -F, a heredoc, an editor, a rebase, a merge, a script),
 // the pre-push hook reads the real message of each commit the push would
-// publish, those reachable from the pushed tip and on no remote ref. A trailer
-// already on the remote, including one that arrives through a merge of main, is
-// not counted: it is not published by this push.
+// publish: those reachable from the pushed tip and on no remote-tracking ref of
+// ANY remote (a push by URL, to a fork, or with a stale origin/main publishes
+// nothing that another remote already holds), nor under the old tip of the ref
+// when this repository has that tip (a force push over a tip it never fetched
+// leaves it out and judges the rest). A trailer already on the remote, including
+// one that arrives through a merge of main, is not counted.
+//
+// Before refusing, the remote is asked what it holds (git ls-remote, bounded,
+// no prompt: remoteTips), and what it holds is left out too. If it cannot be
+// asked the refusal still stands, but says that the commit may already be
+// published, to fetch first, and gives no advice to rewrite it.
 //
 // The trailer is read by git itself, with the very format string mutsweep uses,
-// then judged by mutsweep's own rule (the value is "<file>:<func>: <reason>", the
-// reason is not empty), so the two cannot disagree about what a spelling means
-// (case, a tab or a space before the colon, CRLF, a folded value).
+// in an environment without the command-line configuration (-c,
+// GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT) that mutsweep drops, and with the
+// encoding fixed, then judged by mutsweep's own rule (the value is
+// "<file>:<func>: <reason>", the reason is not empty), so the two cannot
+// disagree about what a spelling means (case, a tab or a space before the
+// colon, CRLF, a folded value).
+//
+// A line of the ref list that cannot be read is refused, never skipped: this
+// judge would otherwise pass a push it never looked at.
 //
 // Who is an agent: ghbudget.SessionEnv, CLAUDE_CODE_SESSION_ID, which the harness
 // sets for every command an agent runs and which a hook inherits; a user typing
@@ -41,23 +56,43 @@ func judgeRefusalRemoved(args []string, refs []byte, stderr io.Writer) int {
 	if os.Getenv(ghbudget.SessionEnv) == "" {
 		return 0
 	}
-	remote := "origin"
+	remote, url := "origin", ""
 	if len(args) >= 1 && args[0] != "" {
 		remote = args[0]
 	}
-	var found []removalAnswer
-	for _, u := range protect.Parse(bytes.NewReader(refs)) {
+	if len(args) >= 2 {
+		url = args[1]
+	}
+	ups, ok := protect.ParseAll(bytes.NewReader(refs))
+	for _, u := range ups {
+		// An object name only: it ends up in git's argument list.
+		if !objectID.MatchString(u.LocalSHA) || !objectID.MatchString(u.RemoteSHA) {
+			ok = false
+		}
+	}
+	if !ok {
+		fmt.Fprintf(stderr, "\ngit: refusing to push — the list of refs git gave the hook could not be read,\n  so the push cannot be checked for a %s trailer. This is a defect to report to go-gitsafe/gitsafe, not a push to retry another way.\n\n", removalTrailerKey)
+		return 1
+	}
+	type pending struct {
+		u       protect.Update
+		exclude []string
+		found   []removalAnswer
+	}
+	var work []pending
+	for _, u := range ups {
 		if u.Deleting() {
 			continue
 		}
-		revArgs := []string{u.LocalSHA, "--not", "--remotes=" + remote}
+		var exclude []string
+		// The old tip is left out only when this repository has it: a force push
+		// over a tip that was never fetched must not make the log fail.
 		if !u.Creating() {
-			revArgs = append(revArgs, u.RemoteSHA)
+			if _, err := gitOutput("--no-replace-objects", "cat-file", "-e", u.RemoteSHA+"^{commit}"); err == nil {
+				exclude = append(exclude, u.RemoteSHA)
+			}
 		}
-		out, err := gitOutput(append([]string{
-			"--no-replace-objects", "log", "-z", "--no-show-signature",
-			"--format=%H%n%(trailers:key=" + removalTrailerKey + ",valueonly,unfold)",
-		}, revArgs...)...)
+		out, err := removalLog(u.LocalSHA, exclude)
 		if err != nil {
 			fmt.Fprintf(stderr, "\ngit-pre-push-guard: WARNING: could not read the commits of %s to look for a %s trailer (%v).\n  This push is NOT checked for it.\n\n", u.LocalRef, removalTrailerKey, err)
 			continue
@@ -65,7 +100,33 @@ func judgeRefusalRemoved(args []string, refs []byte, stderr io.Writer) int {
 		if shallow, _ := gitOutput("rev-parse", "--is-shallow-repository"); shallow == "true" {
 			fmt.Fprintf(stderr, "\ngit-pre-push-guard: WARNING: this is a shallow clone: the history of %s may be cut, so a %s trailer may be out of sight.\n\n", u.LocalRef, removalTrailerKey)
 		}
-		found = append(found, removalAnswers(out)...)
+		work = append(work, pending{u: u, exclude: exclude, found: removalAnswers(out)})
+	}
+	var remoteHolds []string
+	asked := false
+	settled := false
+	for i := range work {
+		if len(work[i].found) == 0 {
+			continue
+		}
+		if !asked {
+			asked = true
+			if url != "" {
+				remoteHolds = remoteTips(url)
+				settled = len(remoteHolds) > 0
+			}
+		}
+		if !settled {
+			continue
+		}
+		out, err := removalLog(work[i].u.LocalSHA, append(append([]string{}, work[i].exclude...), remoteHolds...))
+		if err == nil {
+			work[i].found = removalAnswers(out)
+		}
+	}
+	var found []removalAnswer
+	for _, w := range work {
+		found = append(found, w.found...)
 	}
 	if len(found) == 0 {
 		return 0
@@ -80,9 +141,47 @@ func judgeRefusalRemoved(args []string, refs []byte, stderr io.Writer) int {
 	fmt.Fprintf(stderr, "    - add the new refusal beside the old one, so the case is still refused.\n")
 	fmt.Fprintf(stderr, "  If mutsweep misreads a refusal that is kept, that is a defect in\n")
 	fmt.Fprintf(stderr, "  go-fleettools/mutate (see mutate#90): report it there.\n")
-	fmt.Fprintf(stderr, "  The commit is not pushed yet, so its message can still be reworded:\n")
-	fmt.Fprintf(stderr, "      git commit --amend   (the last commit), or git rebase -i <base> (older ones)\n\n")
+	if settled {
+		fmt.Fprintf(stderr, "  The remote does not hold these commits, so their messages can still be reworded:\n")
+		fmt.Fprintf(stderr, "      git commit --amend   (the last commit), or git rebase -i <base> (older ones)\n\n")
+	} else {
+		fmt.Fprintf(stderr, "  These commits may already be published: the remote could not be asked\n")
+		fmt.Fprintf(stderr, "  what it holds, and this repository may not have fetched it. Run\n")
+		fmt.Fprintf(stderr, "      git fetch %s\n", remote)
+		fmt.Fprintf(stderr, "  and push again. Do not rewrite history that may be published.\n\n")
+	}
 	return 1
+}
+
+// removalLog reads the commits reachable from tip and on no remote-tracking ref
+// nor under the commits in exclude. It runs without the command-line git
+// configuration and with a fixed encoding, so that what it reads is what
+// mutsweep reads later.
+func removalLog(tip string, exclude []string) (string, error) {
+	argv := append([]string{
+		"--no-replace-objects", "log", "-z", "--no-show-signature", "--encoding=UTF-8",
+		"--format=%H%n%(trailers:key=" + removalTrailerKey + ",valueonly,unfold)",
+		tip, "--not", "--remotes",
+	}, exclude...)
+	cmd := exec.Command("git", argv...)
+	cmd.Env = withoutCommandLineConfig(os.Environ())
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+// withoutCommandLineConfig drops the variables through which git -c and
+// GIT_CONFIG_COUNT hand settings to a child: mutsweep reads without them.
+func withoutCommandLineConfig(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if k == "GIT_CONFIG_PARAMETERS" || k == "GIT_CONFIG_COUNT" ||
+			strings.HasPrefix(k, "GIT_CONFIG_KEY_") || strings.HasPrefix(k, "GIT_CONFIG_VALUE_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // removalAnswer is one honoured trailer: the commit that carries it and the value.

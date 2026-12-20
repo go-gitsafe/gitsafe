@@ -56,7 +56,7 @@ func TestLetsACleanPushThrough(t *testing.T) {
 // and read by nobody.
 func TestRefusesAWriteToTheDefaultBranch(t *testing.T) {
 	var out, errb bytes.Buffer
-	refs := "refs/heads/main aaaa refs/heads/main bbbb\n"
+	refs := "refs/heads/main aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
 	if code := run([]string{"origin", "https://github.com/x/y.git"},
 		strings.NewReader(refs), &out, &errb); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
@@ -88,7 +88,7 @@ func TestARefusalRestingOnOriginHeadSaysSo(t *testing.T) {
 	remoteDefault = func(string) string { return "flag-to-cobra" }
 
 	var out, errb bytes.Buffer
-	refs := "refs/heads/flag-to-cobra aaaa refs/heads/flag-to-cobra bbbb\n"
+	refs := "refs/heads/flag-to-cobra aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/flag-to-cobra bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
 	if code := run([]string{"origin", "https://github.com/x/y.git"},
 		strings.NewReader(refs), &out, &errb); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
@@ -120,7 +120,7 @@ func TestTheDangerousDirectionIsUnchanged(t *testing.T) {
 	remoteDefault = func(string) string { return "some-other-branch" }
 
 	var out, errb bytes.Buffer
-	refs := "refs/heads/main aaaa refs/heads/main bbbb\n"
+	refs := "refs/heads/main aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
 	if code := run([]string{"origin", "https://github.com/x/y.git"},
 		strings.NewReader(refs), &out, &errb); code != 1 {
 		t.Fatalf("a push to main was NOT refused while origin/HEAD named another branch: exit %d", code)
@@ -134,7 +134,7 @@ func TestTheDangerousDirectionIsUnchanged(t *testing.T) {
 // tagging harder would be turned off, and then it would guard nothing.
 func TestATagStillGoesUp(t *testing.T) {
 	var out, errb bytes.Buffer
-	refs := "refs/tags/v1.2.3 aaaa refs/tags/v1.2.3 0000000000000000000000000000000000000000\n"
+	refs := "refs/tags/v1.2.3 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/v1.2.3 0000000000000000000000000000000000000000\n"
 	if code := run([]string{"origin", "https://github.com/x/y.git"},
 		strings.NewReader(refs), &out, &errb); code != 0 {
 		t.Errorf("a tag was refused, exit %d: %s", code, errb.String())
@@ -146,7 +146,7 @@ func TestATagStillGoesUp(t *testing.T) {
 // deciding on silence.
 func TestTheRefsReachTheRepositorysOwnHook(t *testing.T) {
 	var out, errb bytes.Buffer
-	refs := "refs/heads/a-fix aaaa refs/heads/a-fix bbbb\n"
+	refs := "refs/heads/a-fix aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/a-fix bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
 	// No repository hook here, so this asserts what it can: an ordinary branch
 	// passes, and the read of stdin did not turn that into a refusal.
 	if code := run([]string{"origin", "https://github.com/x/y.git"},
@@ -160,7 +160,7 @@ func TestTheRefsReachTheRepositorysOwnHook(t *testing.T) {
 func TestTheEscapeIsAnAct(t *testing.T) {
 	t.Setenv("GITSAFE_ALLOW_DEFAULT_BRANCH", "1")
 	var out, errb bytes.Buffer
-	refs := "refs/heads/main aaaa refs/heads/main bbbb\n"
+	refs := "refs/heads/main aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
 	if code := run([]string{"origin", "https://github.com/x/y.git"},
 		strings.NewReader(refs), &out, &errb); code != 0 {
 		t.Errorf("the escape did not work, exit %d: %s", code, errb.String())
@@ -421,7 +421,7 @@ func TestMutationTempPattern(t *testing.T) {
 func TestBigBlobGuardIgnoresWhatItShould(t *testing.T) {
 	const zero = "0000000000000000000000000000000000000000"
 	for name, refs := range map[string]string{
-		"a deletion":        "(delete) " + zero + " refs/heads/gone bbbb\n",
+		"a deletion":        "(delete) " + zero + " refs/heads/gone bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n",
 		"an unreadable sha": "refs/heads/x notasha refs/heads/x alsonot\n",
 		"nothing at all":    "",
 	} {
@@ -437,7 +437,7 @@ func TestBigBlobGuardIgnoresWhatItShould(t *testing.T) {
 func TestGitlinkGuardIgnoresWhatItShould(t *testing.T) {
 	const zero = "0000000000000000000000000000000000000000"
 	for name, refs := range map[string]string{
-		"a deletion":        "(delete) " + zero + " refs/heads/gone bbbb\n",
+		"a deletion":        "(delete) " + zero + " refs/heads/gone bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n",
 		"an unreadable sha": "refs/heads/x notasha refs/heads/x alsonot\n",
 		"nothing at all":    "",
 	} {

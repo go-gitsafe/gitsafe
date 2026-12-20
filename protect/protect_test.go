@@ -118,3 +118,74 @@ func TestDeletingIsNotCreating(t *testing.T) {
 		t.Error("an ordinary update is neither")
 	}
 }
+
+// A source expression with a space ("HEAD@{0 seconds ago}:refs/heads/main") makes
+// git write more than four fields: the line is read from the right, and the
+// protected branch is still found. Skipping it let that push past every check.
+func TestARefWithASpaceStillReachesTheProtectedBranch(t *testing.T) {
+	const sha = "1111111111111111111111111111111111111111"
+	ups := Parse(strings.NewReader("HEAD@{0 seconds ago} " + sha + " refs/heads/main " + sha + "\n"))
+	if got := Blocked(ups, ""); len(got) != 1 || got[0] != "main" {
+		t.Fatalf("Blocked = %v from %v, want [main]", got, ups)
+	}
+	if ups[0].LocalRef != "HEAD@{0 seconds ago}" {
+		t.Errorf("LocalRef = %q", ups[0].LocalRef)
+	}
+}
+
+// ParseAll says when a line was not understood, so a caller can refuse it.
+func TestParseAllReportsALineItCouldNotRead(t *testing.T) {
+	if _, ok := ParseAll(strings.NewReader("refs/heads/a aaaa refs/heads/a bbbb\n\n")); !ok {
+		t.Error("a good list, with a blank line, was reported unreadable")
+	}
+	for _, in := range []string{"nonsense\n", "refs/heads/main a b\n", "a b c  \n"} {
+		if _, ok := ParseAll(strings.NewReader(in)); ok {
+			t.Errorf("%q was reported readable", in)
+		}
+	}
+}
+
+// A SHA-256 repository writes an all-zero id of 64 digits.
+func TestAZeroIdOfASHA256RepositoryIsAZeroId(t *testing.T) {
+	zero := strings.Repeat("0", 64)
+	one := strings.Repeat("1", 64)
+	ups := Parse(strings.NewReader("refs/heads/n " + one + " refs/heads/n " + zero + "\n(delete) " + zero + " refs/heads/g " + one + "\n"))
+	if len(ups) != 2 || !ups[0].Creating() || ups[0].Deleting() || !ups[1].Deleting() || ups[1].Creating() {
+		t.Fatalf("updates = %+v", ups)
+	}
+}
+
+// Only a 40- or 64-digit run of zeros is the zero id: an empty field, a short or
+// a long run of zeros, is not, so it is neither a creation nor a deletion.
+func TestOnlyAFullLengthRunOfZerosIsTheZeroId(t *testing.T) {
+	for _, id := range []string{"", "0", strings.Repeat("0", 39), strings.Repeat("0", 41), strings.Repeat("0", 63), strings.Repeat("0", 65)} {
+		u := Update{LocalSHA: id, RemoteSHA: id}
+		if u.Creating() || u.Deleting() {
+			t.Errorf("%d zeros were read as the zero id", len(id))
+		}
+	}
+	for _, n := range []int{40, 64} {
+		z := strings.Repeat("0", n)
+		if u := (Update{LocalSHA: z, RemoteSHA: z}); !u.Creating() || !u.Deleting() {
+			t.Errorf("%d zeros were not read as the zero id", n)
+		}
+	}
+}
+
+func TestBranchIsTheNameUnderRefsHeadsOnly(t *testing.T) {
+	for ref, want := range map[string]string{
+		"refs/heads/main":   "main",
+		"refs/heads/a/b":    "a/b",
+		"refs/tags/main":    "",
+		"refs/remotes/main": "",
+		"main":              "",
+		"":                  "",
+	} {
+		if got := Branch(ref); got != want {
+			t.Errorf("Branch(%q) = %q, want %q", ref, got, want)
+		}
+	}
+	if Protected("", "") || Protected("", "main") {
+		t.Error("an empty name was protected")
+	}
+}
