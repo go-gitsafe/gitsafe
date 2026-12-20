@@ -32,8 +32,8 @@ package issuegate
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // Source is one text GitHub reads for closing keywords. Where names it for a
@@ -98,11 +98,10 @@ const maxSentence = 160
 
 func clip(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if utf8.RuneCountInString(s) <= maxSentence {
-		return s
+	if r := []rune(s); len(r) > maxSentence {
+		s = string(r[:maxSentence]) + "…"
 	}
-	r := []rune(s)
-	return string(r[:maxSentence]) + "…"
+	return s
 }
 
 // readMentions returns, in order, what one text says about each reference.
@@ -125,7 +124,7 @@ func readMentions(where, text, repo string) []mention {
 			if n <= 0 {
 				continue
 			}
-			mn := mention{key: strings.ToLower(r) + "#" + itoa(n), where: where, sentence: clip(line)}
+			mn := mention{key: strings.ToLower(r) + "#" + strconv.Itoa(n), where: where, sentence: clip(line)}
 			mn.ref = Ref{Repo: r, Number: n}
 			found, stays := false, false
 			if km := keyword.FindStringSubmatchIndex(line[:start]); km != nil {
@@ -162,20 +161,6 @@ func readMentions(where, text, repo string) []mention {
 		}
 	}
 	return out
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b [20]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(b[i:])
 }
 
 // Closings reads every source and returns the issues GitHub will close from
