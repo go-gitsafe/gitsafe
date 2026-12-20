@@ -2074,6 +2074,233 @@ repository's own directory or `~/Library/Application Support/<tool>/`.
 asks it four extra questions with the flag set, and `guardscan` counts the
 commands it would refuse if they had been backgrounded.
 
+### `msgfile`: a message file in the shared scratchpad root
+
+Parallel agents of one session share their parent's scratchpad root. Two of them
+once collided there: one wrote a commit message to a file in the root, the other
+ran `git commit -F` on it, and the wrong text reached a public pull request. The
+command succeeded and nothing looked wrong, so `guard-bash` refuses the read
+(`msgfile`, no escape):
+
+```
+git commit -F f   -Ff   --file f   --file=f   -aF f      refused when f is directly in
+git tag    -F f   (the same spellings)                   .../claude-*/.../scratchpad/
+git merge | notes | commit-tree  -F f   (the same spellings)         likewise
+ghissue | ghpr | ghadvisory  --body-file f   (also --body-file=f, -body-file)  likewise
+ghrel | ghrelease  --notes-file f   (also --notes-file=f)          likewise
+orgedit  --body-file f  --commit-file f;  ghrepo  --description-file f         likewise
+scratchpad/<subdirectory>/f   <clone>/.git/f   ~/Documents/VCS/GIT/localhost/...   allowed
+```
+
+THE ALLOWLIST RULE, fail closed (round 19). A reader (`git` with a `commit`,
+`tag`, `notes`, `merge`, `commit-tree`, `rebase`, `submodule`, `bisect` or
+`filter-branch` word, `git-commit` and the other dashed forms, `ghpr`, `ghissue`,
+`ghrel`, `ghrelease`, `ghadvisory`, `orgedit`, `ghrepo`) that is given its
+message-file option is allowed only as a top-level simple command: not behind a
+wrapper (`env`, `watch`, `xargs`, `su -c`, `tmux`, a script of yours...), not in a
+shell string, function or subshell, not in a pipeline into a shell. Elsewhere, a
+reader with no file option among its words is allowed (`timeout 60 git commit -m x`,
+`(cd d && git commit -m x)`). An unquoted expansion or brace list among a
+reader's words is refused even with no file option (`git tag $V`,
+`timeout 60 git tag $V`, `(git merge $B)`), because it may become other words:
+quote it (`git tag "$V"`). That holds at top level, in a subshell, a function or
+`sh -c`, and behind the wrappers the guard unwraps (`env`, `timeout`, `nice`,
+`sudo`, `xargs`...); behind any other (`flock`, `watch`, `su -c`, `tmux`, a script
+of yours) only a file option in the text is seen, so
+`F='-F f'; flock /tmp/l git commit $F` passes: a stated limit. A glob
+is refused in the same places, but only in a command the parser reads: one with a
+`$`, a `{`, a backslash, a backtick, a character outside ASCII, a shell's name,
+`eval`, `trap`, or both a git subcommand that may read a message and letters that
+may be a file option (`F`, `fi`, `--f`). So
+`git commit -m x *.go` passes, while `git commit -m x *.go && echo $?` and
+`git commit -m fix *.go` are refused: name the files, or `git add` them first. The
+text `git` is given by `-m` or `--message` is
+not searched for an option when it holds a space and starts with an ASCII letter
+(`timeout 60 git commit -m "refuse --file"`); one that starts with anything else, or
+whose only blanks are newlines or tabs, is (`-m "--file is refused"`,
+`-m "2 readers: -F"`), and is refused behind a wrapper, in a subshell or in a
+function.
+Every word is searched in a shell string (`bash -c "git commit -m 'refuse -F'"`),
+behind a wrapper the guard does not unwrap (`flock /tmp/l git commit -m 'refuse
+--file'`) and in the `--body` of a fleet tool behind any wrapper, in a subshell or in
+a function: these are refused too. The file must be one literal word: no backslash, `$`, glob, `~`
+or glued redirection; absolute and already clean (`Clean(p) == p`); and not
+directly in a scratchpad root, whatever the case of its name (`SCRATCHPAD`,
+`CLAUDE-501`: the default macOS volume ignores case). Quotes are read only around the WHOLE path, as the
+word after the option (`--body-file "/Users/me/Library/Application Support/t/b.md"`).
+A relative, `~` or `$VAR` path is refused, not resolved: write the absolute path.
+Because an absolute path does not depend on the working directory, `cd` earlier in
+the line changes nothing. A reader token with a file option anywhere else on the
+line is refused with no path reconstruction, and an option the guard does not know
+on a reader (an unknown or abbreviated long option, an unknown short one,
+`git -c alias.x=...`, `--config-env` of an alias, `--exec-path=`) is refused: the
+options of each subcommand are its own table, since `-s` is a flag of `commit` and
+takes a value in `merge`. A function whose body is a reader with no file option
+of its own (`g() { git commit "$@"; }; g -F f`) is not followed: a stated limit. Symlinks ARE
+followed: a link from an allowed place into the root is refused. A file that does
+not exist yet is judged by its directory; anything under
+`~/Documents/VCS/GIT/localhost/` is allowed even below a `claude-*` directory. A
+path over 4096 bytes is refused rather than resolved (resolution is costly and a
+hook that times out lets the command through); so is a command needing more than
+8 resolutions, 16 KiB of paths, 8 levels of nesting or 2 seconds. The command is
+read by a real shell parser (`mvdan.cc/sh/v3`, zsh and bash dialects), never
+scanned by hand: its tree is walked through substitutions, subshells, functions,
+loops and case arms, and text that neither dialect parses is refused.
+`eval`, `sh|bash|zsh|dash|ksh -c '...'` and a shell fed by a heredoc or a
+here-string are re-parsed as commands of their own; quotes, `$'..'`, `$HOME` and
+`$PWD` are read. For `git`, the global options before the subcommand are those of
+`git help git` (2.54.0: `-c`, `-C`, `--git-dir`, `--work-tree`, `--namespace`,
+`--config-env`, `--super-prefix`, `--attr-source`, `--shallow-file` with a value,
+as the next word or after `=`; `-v -h -p -P`, `--paginate`, `--no-pager`, `--bare`,
+`--no-literal-pathspecs`, `--list-cmds=g`, the `--*-pathspecs` and the other
+no-value options); any other option before the subcommand is refused when a
+reader word follows, since its arity is unknown. A shell
+that reads its script from a pipe, a redirection or the terminal (`echo ... | bash`,
+`bash`, `sh -s`) runs text the guard cannot see and is refused; so is a shell
+`-c` whose string cannot be located. `eval --`, `trap`, `env -S` and the wrappers
+`env` (with its valued options, also clustered: `env -iS`, `sudo -Eu`), `xcrun`,
+`arch` and `caffeinate` are read. A shell option shape the guard does not know
+(a bash long option with one dash, an option name glued to its letter, an unknown
+long option with a value) makes it read every operand as text, so the `-c` string
+is not missed; command names are folded to lower case, since the default macOS
+volume ignores case (also for a name outside ASCII, such as the long s of `ſh`).
+`ash`, `rbash`, `mksh`, `yash`, `busybox sh` and `fish -C`/`--init-command` are
+read like the other shells. One memory budget (64 MiB, `MaxMemory`) is charged by
+every word, `$PWD` copy, `cd`/`pushd`/`env -C` directory and nested script; by
+128 bytes (`WordCost`) for each word that splitting an argument may give, before
+it is split, and 16 (`WordByteCost`) for each byte of it, since judging a word
+copies it, both twice when a brace list makes the words be read again; by 48 more
+(`FedCost`) for each blank of a here-string or a here-document that `xargs` or the
+commands of a compound may read, and for each word of it that a command run by
+`xargs` copies; by the text `env -S` runs, before it is joined; and the parser's tree is charged at 420 bytes per script byte (the measured worst is
+405, for `a;` repeated), plus 3 KiB per `$` outside single quotes and 12 KiB per
+reading of a script; a command that exceeds it is refused ("build more than ...
+bytes"). The threshold is about 155 KiB of text, less 3 KiB per `$`, once the
+command holds any of the bytes that send it to the parser. A nested text (eval,
+`sh -c`, trap, a heredoc fed to a shell) is read once per depth and directory,
+not once per dialect of the level above, and the memory the two dialects build is
+added, not overlapped: seven nested `eval` words around 10 KB read in 2.9 MB
+(222 bytes per input byte), where the work used to double at each level (355 MiB).
+A parameter expansion is read from its node, never printed, so nesting costs
+linear (32 KiB of `${a:-` nested allocates 5 MB, 152 bytes per byte). Nesting is
+capped at 8 levels (`MaxDepth`): real commands use two or three. The budget
+bounds the LIVE heap (a 150 KB script reached 53 MiB of memory from the system);
+a test holds the TOTAL allocated under 2 x `MaxMemory` + 64 bytes per input byte
++ 8 MiB, on every shape measured, and the fuzz target asserts the same for any
+input up to 64 KiB, with the nested-eval and nested-expansion shapes as seeds. A
+command over 8 KiB that may name a message file or a shell is refused, not
+parsed (bounded CPU and memory). A `git commit -m` or a quoted here-document
+under 8 KiB, or an `echo` of single-quoted `$`, are read and pass. Each fail-open
+below is a stated limit with its reason: #214 is an accident model (parallel
+agents sharing a scratchpad root), not an adversary, and each case needs a
+deliberate spelling. A command NAME that is a quote, an expansion or a glob may be
+git, so it is refused when a git reader subcommand and a file option follow
+(`$GIT commit -F f`); one that may be a fleet tool (`$TOOL create --body-file f`)
+is not followed, because its value is only known at run time. A subcommand the
+text does not give (`git "$S" -F f`), or written as a glob or a brace list
+(`git {commit,-F,f}`), is refused when a file option is there: write it out. So is
+an alias given through git's environment (`GIT_CONFIG_KEY_0=alias.c`, alone, after
+`export` or after `env`). `GIT_CONFIG`, `GIT_CONFIG_GLOBAL` and
+`GIT_CONFIG_SYSTEM` name a file, whose content is not read. The words `xargs`
+reads from a here-string or a here-document are read with its command, also when
+the command is among them (`xargs env <<< 'git commit -F f'`) or when they are
+given to the compound command around it (`{ xargs git commit; } <<< '-F f'`); a
+command around it that prints such a text is refused with it
+(`{ cat; xargs git log; } <<< 'git commit -F f'`).
+Those from a pipe, a file or a process substitution are not
+(`echo "-F f" | xargs git commit`), nor those given to a call of a function that
+holds the `xargs`, nor to a shell string that does (`bash -c 'xargs git commit'
+<<< '-F f'`, `eval` and `env -S` too), nor those an expansion hides (`<<< "$X"`), nor those
+another program than `xargs` reads (`parallel git commit <<< '-F f'`): a stated limit. Not followed either, each a deliberate
+spelling: a name and a subcommand that are both globs (`/usr/bin/gi* commi* -F f`),
+a command and its subcommand in one variable (`C='git commit'; $C -F f`), a
+reader's name glued to other characters inside a wrapper's argument
+(`watch 'x:git commit -F f'`), and a brace list inside a name behind a wrapper
+(`timeout 60 ghp{r,} edit 1 --body-file f`). A shell outside the list (versioned names such as
+`bash-5.2`, `ksh93`) is not read: no such name exists on the machines this runs
+on, and the path of a shell is read correctly. fish options spelled as a short
+option in a cluster, an abbreviated long option or a second command option
+after a first one are not read: fish is not installed on these machines (inferred,
+not measured). A `cd` made inside `eval` text is applied to that text only, not to
+the statements after it (a real shell keeps it): the nested reading cannot hand its
+directory back without reading the text twice, and it needs a deliberate spelling.
+The parser's own stack is not in `MaxMemory` (the parser recurses one level per
+nested construct), and no lexical count of the depth is a root bound: quoted,
+escaped or commented closers, `${a:-)}` and operator chains (`a|a|a...`) each
+got round one. The ROOT bound is the size of the text: a level of the tree
+costs at least a byte or two, so a command over 8 KiB (`MaxCommand`) that may
+name a message file or a shell is refused (put long text in a file). The cap is
+applied in `check`, the one function that builds a parser, so it holds for EVERY
+text read, not the typed command only: an `eval`, `trap`, `sh -c`, here-document,
+here-string, `env -S` or `fish -C` text, which the walk grows by substituting the
+directory (up to 4096 bytes) for each `$PWD`, is refused over 8 KiB too (a 4 KB
+command had reached a tree depth of 19,985 and 62-78 MiB that way). A test
+checks the source of the module (go/types over every non-test file of every
+package, not a count per file): the shell parser's constructor, its type and its
+methods may be named only inside the body of `check` (an alias, a dot import, a
+function value, a package-level variable, a method value or expression, a helper
+in any file, a type argument of a generic all count and are refused), where
+`NewParser` and `Parse` each appear once, and only as a call (`NewParser(...)` and
+`.Parse(...)`: `pp := syntax.NewParser(...).Parse`, a second reader kept as a value,
+is refused); `check` may be named only by `Check` and by its own loop, as a call,
+never as a value (`recur = check`) and never from a closure; no other package of the shell module
+(`shell`, `interp`, ...) is imported, and the package imports neither `reflect`,
+`unsafe` nor `plugin` and holds no `go:linkname`. The test is run against 37
+sabotaged trees (among them the aliases `recur = check`, the inline recursion in
+place of the queue, and `Parse` taken as a value) and must be red on each. A runtime
+test hands `check` a nested text over the cap and one grown by `$PWD`: a second
+reader without the 8 KiB cap makes it red. What it does not cover: code that reaches
+the parser without Go source naming it (assembly, a replaced dependency); that
+needs a review. The nested texts are
+queued while a text is walked and read after that walk returns, so the stack of
+one call is the deepest level's, not the sum of up to 8 levels; a MUTANT test
+builds the package with the nested text read inside the walk again and runs the
+stacking shapes (the reviewers' prefix, pipe and operator chains, 4 to 8 levels),
+which must exceed the stack bound (16.8 to 64 MiB measured; of the 121 stacking
+shapes 29 are admitted and measured, the other 92 are refused before parsing). The
+bound is applied through `ulimit -v` on linux only: on darwin `setrlimit` of the
+address space fails ("invalid argument") and the test discards that error, so the
+child runs there with the measure alone and no kernel limit; the refusal message
+prints exact bytes ("stacks N bytes, over the bound of M bytes"). A command under
+8 KiB is also refused when a nested text grows over it (`cd` and `$PWD`); the
+round-14 fable review measured 46,118 compositions under 8 KiB that this now
+refuses (its measurement, not re-measured here). COST, measured on real tool calls: of 343,178
+Bash commands of the main sessions 468 (0.14 %) are over 8 KiB and are now refused,
+and 1,145 of 924,413 calls (0.12 %) counting subagents; every one carries a
+here-document, the largest is 53,639 bytes, and in the last two weeks 9 of 219,619,
+since files are written with an editing tool. Exempting the literal quoted
+here-document body from the cap was considered and NOT done: the body of
+`sh <<'EOF'` is the shell's program, and padding a command is the bypass the cap
+exists to close, so the refusal is kept and the message says what to do. A text
+with more than 512 openers `( [ {` in all (`MaxNest`, never decremented) is
+refused. A test walks the tree the real parser builds for every admitted shape
+(each reviewer's, closed and open) and asserts it within the bound, with a control
+that goes red without the guard; the bomb test asserts the stack the runtime took
+(under 16 MiB: the worst is 8 MiB on an idle machine and 12 MiB on a loaded one,
+and the mutant reaches 16.8 MiB or more), the peak resident set of one child per admitted shape
+(the nested-level ones and the fable review's reserved-word chain class included;
+worst 60 MiB over 30 runs on a loaded machine, test binary included; asserted
+under 120 MiB, twice the worst) and of the sum of all shapes in one process
+(41-49 MiB; under 100 MiB). A command name longer
+than 255 bytes (`MaxName`) is refused: the volume may take such a name, no tool
+has one.
+`ghadvisory --body-file` is read like `ghissue`'s; `ghmerge` takes
+no file.
+`source` / `.` are NOT refused (activating a virtual environment is a normal
+command): a stated limit. The parser is built when the command can involve a
+message file (a reader subcommand with `-F`/`--file`, `--body-file`,
+`--notes-file`, `--commit-file`, `--description-file`, a git alias given on the
+command line, a nested shell, `eval`, `trap`) or holds any `$`, `{`, `\` or backquote (so that a
+name spelled by an expansion is not missed); other commands are not parsed. Aliases, shell
+functions defined elsewhere, the contents of a script file (`sh script.sh`,
+`source f`), a message given by a stdin redirection or a `cat` pipe,
+`-m "$(cat ...)"` and a script produced by a substitution are not followed, nor
+is an option held in a variable (`O=-F; git commit "$O" f`) or the zsh glob
+qualifier that evaluates a string. Not covered: a file read by redirection, and
+`git commit -t f` (a template opens in an editor, and git aborts a commit that
+leaves it unchanged). Write the message under your
+own clone's `.git/` (`git rev-parse --git-dir`) or a directory only you use.
+
 ### The newest rule was the one `hookcheck` never asked about
 
 On 2026-10-31, `grep -c volatile cmd/hookcheck/main.go` printed **0**. The rule

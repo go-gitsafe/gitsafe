@@ -14,6 +14,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/chainedgate"
 	"github.com/go-gitsafe/gitsafe/discard"
 	"github.com/go-gitsafe/gitsafe/literaltick"
+	"github.com/go-gitsafe/gitsafe/msgfile"
 	"github.com/go-gitsafe/gitsafe/pipestatus"
 	"github.com/go-gitsafe/gitsafe/readback"
 	"github.com/go-gitsafe/gitsafe/secretarg"
@@ -351,6 +352,7 @@ func TestEveryRuleGuardBashRunsFiresOnThisCorpus(t *testing.T) {
 		"volatile":    func(c string) bool { return volatile.Check(c, cwd, home, tmpdir).Found() },
 		"literaltick": func(c string) bool { return literaltick.Check(c).Found() },
 		"waiveenv":    func(c string) bool { return waiveenv.Check(c).Found() },
+		"msgfile":     func(c string) bool { return msgfile.Check(c, cwd, home).Found() },
 		"sshweak":     func(c string) bool { return sshweak.Check(c).Found() },
 		"chainedgate": func(c string) bool {
 			return chainedgate.Check(c).Found() || chainedgate.Require(c).Found()

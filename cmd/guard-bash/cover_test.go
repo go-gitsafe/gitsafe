@@ -19,6 +19,22 @@ func TestAnUnreadableStdinIsNoOpinion(t *testing.T) {
 	}
 }
 
+// ⛔ The input is bounded: above the cap it is refused, at the cap it is read.
+func TestInputOverTheCapIsRefused(t *testing.T) {
+	mk := func(n int) string {
+		const head, tail = `{"tool_input":{"command":"`, `"}}`
+		return head + strings.Repeat("a", n-len(head)-len(tail)) + tail
+	}
+	var out strings.Builder
+	if code := run(strings.NewReader(mk(maxInput+1)), &out); code != 0 || !strings.Contains(out.String(), "deny") {
+		t.Errorf("over the cap: run = %d, %q", code, out.String())
+	}
+	out.Reset()
+	if code := run(strings.NewReader(mk(maxInput)), &out); code != 0 || out.String() != "" {
+		t.Errorf("at the cap: run = %d, %q", code, out.String())
+	}
+}
+
 // main hands run's status to the exit function, reading the real stdin.
 func TestMainExitsWithRunsStatus(t *testing.T) {
 	r, w, err := os.Pipe()
