@@ -5,9 +5,12 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/go-gitsafe/gitsafe/ghbudget"
 )
 
 // The older judges' tests know nothing of budgetgate: it is stubbed for them,
@@ -19,7 +22,34 @@ func TestMain(m *testing.M) {
 	judgeBudget = func([]string, []byte, io.Writer, io.Writer) int {
 		return 0
 	}
-	os.Exit(m.Run())
+	// Nor of the caller's environment: an agent session variable in the shell
+	// that runs the tests would turn on the refusal-removed judge for tests that
+	// know nothing of it. The tests of that judge set it themselves.
+	os.Unsetenv(ghbudget.SessionEnv)
+	os.Exit(runInARepository(m))
+}
+
+// runInARepository runs the tests with a git repository as the working
+// directory. A tree copied without its .git (the offload hosts do that) is no
+// repository: git then fails with "not a git repository" for every question,
+// and the judges that must read objects refuse, which the tests that use fake
+// object names took for the refusal they were not about.
+func runInARepository(m *testing.M) int {
+	if err := exec.Command("git", "rev-parse", "--git-dir").Run(); err == nil {
+		return m.Run()
+	}
+	dir, err := os.MkdirTemp("", "gitsafe-test-repo-")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		panic(string(out))
+	}
+	if err := os.Chdir(dir); err != nil {
+		panic(err)
+	}
+	return m.Run()
 }
 
 const zero = "0000000000000000000000000000000000000000"
