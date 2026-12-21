@@ -53,6 +53,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Source is one text GitHub reads for closing keywords. Where names it for a
@@ -106,7 +107,7 @@ var (
 	// ⛔ Still missed: four or more words between the negation and the keyword,
 	// "no commit closes", a negation that follows ("fix #3 is not intended"),
 	// and any other language.
-	negation = regexp.MustCompile(`(?i)(?:\bnot\b|n['’]t\b|\bcannot\b|\bnever\b|\bno\s+longer\b|\bnothing\b|\bnone\b|\bneither\b)(?:(?:\s+[A-Za-z'’]+|,\s*however,?)){0,3}\s*$`)
+	negation = regexp.MustCompile(`(?i)(?:\bnot\b|n['’]t\b|\bcannot\b|\bnever\b|\bno\s+longer\b|\bnothing\b|\bnone\b|\bneither\b|\b(?:doesnt|dont|didnt|isnt|wont)\b)(?:(?:\s+[A-Za-z'’]+|,\s*however,?)){0,3}\s*$`)
 	// A line that opens a block of its own: a negation does not carry over it.
 	blockStart = regexp.MustCompile(`^\s*(?:[-*+]\s|\d{1,9}[.)]\s|#{1,6}\s|>?\s*$)`)
 	heading    = regexp.MustCompile(`^\s*#{1,6}\s`)
@@ -132,6 +133,46 @@ func clip(s string) string {
 		s = string(r[:maxSentence]) + "…"
 	}
 	return s
+}
+
+// htmlTag is a tag whose words are still read: `<b>not</b> fixes` is a denial.
+var htmlTag = regexp.MustCompile(`<[^<>]{1,40}>`)
+
+// plainWords reduces a stretch of text to the words a negation is read from:
+// emphasis marks and tags go, and every Unicode space (a no-break space
+// included, which Go's \s does not match) becomes one ASCII space.
+func plainWords(s string) string {
+	s = htmlTag.ReplaceAllString(s, " ")
+	s = strings.NewReplacer("*", "", "_", "", "~", "").Replace(s)
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) && r != '\n' {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// negationWord is the word itself, without the words that follow it.
+var negationWord = regexp.MustCompile(`(?i)\bnot\b|n['’]t\b|\bcannot\b|\bnever\b|\bno\s+longer\b|\bnothing\b|\bnone\b|\bneither\b|\b(?:doesnt|dont|didnt|isnt|wont)\b`)
+
+// proseBeforeBreak reports that the negation at pre[at:] belongs to a line of
+// its own that merely sits above the keyword's line: "Does not change the
+// API" and then "Fixes #5". A reflowed sentence leaves the negation at (or one
+// word from) the end of the line above; more words after it, before the line
+// break, mean a complete clause of ordinary prose.
+func proseBeforeBreak(pre string, at, leadLen int) bool {
+	if at >= leadLen {
+		return false
+	}
+	w := negationWord.FindStringIndex(pre[at:])
+	if w == nil {
+		return false
+	}
+	rest := strings.Fields(strings.ReplaceAll(pre[at+w[1]:leadLen], ",", " "))
+	if len(rest) > 0 && strings.EqualFold(rest[0], "however") {
+		rest = rest[1:]
+	}
+	return len(rest) > 1
 }
 
 // wrappedLead is the text of the lines above lines[li] that the same paragraph
@@ -195,15 +236,19 @@ func readMentions(where, text, repo string) []mention {
 				} else {
 					found = true
 					mn.ref.Kind = Closes
-					pre := line[:km[2]]
+					pre := plainWords(line[:km[2]])
+					leadLen := 0
 					if lead != "" {
+						lead := plainWords(lead)
 						pre = lead + strings.TrimLeft(pre, "> \t")
+						leadLen = len(lead)
 					}
 					if i := strings.LastIndexAny(pre, ".;!?"); i >= 0 {
 						pre = pre[i+1:]
+						leadLen = max(0, leadLen-(i+1))
 					}
-					pre = strings.NewReplacer("*", "", "_", "", "~", "").Replace(pre)
-					if loc := negation.FindStringIndex(pre); loc != nil && !notOnly.MatchString(pre[loc[0]:]) {
+					if loc := negation.FindStringIndex(pre); loc != nil && !notOnly.MatchString(pre[loc[0]:]) &&
+						!proseBeforeBreak(pre, loc[0], leadLen) {
 						mn.kind = mNegated
 					}
 				}

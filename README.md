@@ -238,7 +238,12 @@ same issue, when
   the keyword, and "does not, however, fix"; "not only/just fixes" is not a
   negation). The negation is read across the lines of one paragraph or list
   item (a wrapped line), not across a blank line, a heading or the next list
-  item; or
+  item. A line above that holds a complete clause of its own ("Does not change
+  the API" then "Fixes #5") is ordinary prose and is not read as a negation of
+  the keyword below; a negation at the end of the line, or one word from it
+  ("does not really" then "fix #5"), is. No-break and other Unicode spaces,
+  tags around the word (`<b>not</b>`) and `doesnt`/`dont`/`didnt`/`isnt`/`wont`
+  are read; or
 - one text closes the issue and another text, or another line, says `Refs` or
   that it stays open (`is still open`, `stays/remains open`, `not closed`,
   `keeps/leaves #N open`) -- EXCEPT that an earlier commit saying `Refs #N`
@@ -260,7 +265,12 @@ partly covered.
 
 Still missed by the negation reader: four or more words between the negation
 and the keyword, "no commit closes", a denial that follows the reference
-("fix #3 is not intended"), a question or a conditional, another language.
+("fix #3 is not intended"), a question or a conditional, another language, a
+negation split by an aside (`not, in fact, fix`, `not (yet) fix`), a negation
+before a backslash line break, `fails to fix`, and a whole negated clause on the
+line above that does reflow into the keyword's sentence (the line-above rule
+reads a complete clause as prose, so "It does not really need to\nfix #5" is
+missed).
 Where it is in doubt whether GitHub reads a keyword, the keyword is read: a
 code fence or HTML comment that is never closed hides nothing (GitHub's docs
 are silent on code, so that code is ignored is an assumption).
@@ -283,7 +293,9 @@ An unreadable or incomplete body or commit list is UNREAD: exit **5**
 (`reviewgate.ExitUnread`), never a pass. So is a pull request that does not say
 how many commits it has, and one with more than 250 (GitHub lists at most 250);
 with `--commit-message` the commits are replaced, not read, and neither
-matters. Every gate (this one and the cross-repository one) reads the same
+matters. That is a relaxation, said plainly: on that path a commit-listing
+error or a count mismatch is no longer refused (the version before read the
+commits first and refused both, whatever the message). Every gate (this one and the cross-repository one) reads the same
 list: the title, the body and, with `--commit-message`, that message instead of
 the commits. On success `ghmerge` prints the issues
 the merge will close, by keyword and source. A plain `Closes #N` passes without

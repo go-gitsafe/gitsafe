@@ -23,6 +23,17 @@ func TestClosingsNegationReadAcrossWrappedLines(t *testing.T) {
 		{"neither", "Neither fixes #17", true},
 		{"however", "This does not, however, fix #17", true},
 		{"not a denial of the keyword", "This is not a bug, and fixes #17", false},
+		// Ordinary prose on the line above is not a negation of the keyword below.
+		{"prose line above", "Does not change the API\nFixes #5", false},
+		{"prose item above", "- does not need a migration\nFixes #5", false},
+		{"prose Not above", "Not a breaking change\nCloses #5", false},
+		{"however then wrapped", "This does not, however,\nfix #17", true},
+		// Spaces and markup that are not ASCII blanks.
+		{"no-break space", "does not\u00a0fix #17", true},
+		{"no-break space at the wrap", "This does not\u00a0\nfix #17", true},
+		{"html around the negation", "<b>not</b> fixes #17", true},
+		{"apostrophe-less", "This doesnt fix #17", true},
+		{"dont", "We dont close #17", true},
 		// The window is three words: at the bound it denies, past it it does not.
 		{"3 words between", "It does not really want to fix #17", true},
 		{"4 words between", "It does not really want to ever fix #17", false},
@@ -59,6 +70,37 @@ func TestClosingsUnclosedFenceAndCommentHideNothing(t *testing.T) {
 		if len(cl) != c.closes {
 			t.Errorf("%s: closes = %+v, want %d", c.name, cl, c.closes)
 		}
+	}
+}
+
+// "Refs #1, #2" leaves #2 open as well as #1 (the list is one disposition), so a
+// commit that closes #2 contradicts it; "Fixes #1, #2" says nothing of the sort.
+func TestClosingsJoinedIssueListKeepsTheDisposition(t *testing.T) {
+	refs := []Source{
+		{Where: "body", Text: "Refs #1, #2"},
+		{Where: "commit aaaaaaa", Text: "Fixes #2"},
+	}
+	if _, fs := Closings(refs, repo); len(fs) != 1 || fs[0].Ref.Number != 2 {
+		t.Fatalf("Refs #1, #2 with Fixes #2: findings %+v, want one for #2", fs)
+	}
+	fixes := []Source{
+		{Where: "body", Text: "Fixes #1, #2"},
+		{Where: "commit aaaaaaa", Text: "Fixes #2"},
+	}
+	if _, fs := Closings(fixes, repo); len(fs) != 0 {
+		t.Fatalf("Fixes #1, #2 with Fixes #2: findings %+v, want none", fs)
+	}
+}
+
+// A source whose only keyword is negated still reports the reference in closes:
+// GitHub closes it all the same.
+func TestClosingsNegatedOnlyStillCloses(t *testing.T) {
+	cl, fs := Closings(body("This does not fix #12"), repo)
+	if len(fs) != 1 || !fs[0].Negated {
+		t.Fatalf("findings %+v", fs)
+	}
+	if len(cl) != 1 || cl[0].Ref.Number != 12 {
+		t.Fatalf("closes %+v, want #12", cl)
 	}
 }
 
