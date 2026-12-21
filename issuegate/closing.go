@@ -107,7 +107,7 @@ var (
 	// ⛔ Still missed: four or more words between the negation and the keyword,
 	// "no commit closes", a negation that follows ("fix #3 is not intended"),
 	// and any other language.
-	negation = regexp.MustCompile(`(?i)(?:\bnot\b|n['’]t\b|\bcannot\b|\bnever\b|\bno\s+longer\b|\bnothing\b|\bnone\b|\bneither\b|\b(?:doesnt|dont|didnt|isnt|wont)\b)(?:(?:\s+[A-Za-z'’]+|,\s*however,?)){0,3}\s*$`)
+	negation = regexp.MustCompile(`(?i)(\bnot\b|n['’]t\b|\bcannot\b|\bnever\b|\bno\s+longer\b|\bnothing\b|\bnone\b|\bneither\b|\b(?:doesnt|dont|didnt|isnt|wont)\b)(?:(?:\s+[A-Za-z'’]+|,\s*however,?)){0,3}\s*$`)
 	// A line that opens a block of its own: a negation does not carry over it.
 	blockStart = regexp.MustCompile(`^\s*(?:[-*+]\s|\d{1,9}[.)]\s|#{1,6}\s|>?\s*$)`)
 	heading    = regexp.MustCompile(`^\s*#{1,6}\s`)
@@ -152,23 +152,16 @@ func plainWords(s string) string {
 	}, s)
 }
 
-// negationWord is the word itself, without the words that follow it.
-var negationWord = regexp.MustCompile(`(?i)\bnot\b|n['’]t\b|\bcannot\b|\bnever\b|\bno\s+longer\b|\bnothing\b|\bnone\b|\bneither\b|\b(?:doesnt|dont|didnt|isnt|wont)\b`)
-
-// proseBeforeBreak reports that the negation at pre[at:] belongs to a line of
+// proseBeforeBreak reports that the negation word ending at pre[wordEnd] belongs to a line of
 // its own that merely sits above the keyword's line: "Does not change the
 // API" and then "Fixes #5". A reflowed sentence leaves the negation at (or one
 // word from) the end of the line above; more words after it, before the line
 // break, mean a complete clause of ordinary prose.
-func proseBeforeBreak(pre string, at, leadLen int) bool {
-	if at >= leadLen {
+func proseBeforeBreak(pre string, wordEnd, leadLen int) bool {
+	if wordEnd > leadLen {
 		return false
 	}
-	w := negationWord.FindStringIndex(pre[at:])
-	if w == nil {
-		return false
-	}
-	rest := strings.Fields(strings.ReplaceAll(pre[at+w[1]:leadLen], ",", " "))
+	rest := strings.Fields(strings.ReplaceAll(pre[wordEnd:leadLen], ",", " "))
 	if len(rest) > 0 && strings.EqualFold(rest[0], "however") {
 		rest = rest[1:]
 	}
@@ -243,12 +236,11 @@ func readMentions(where, text, repo string) []mention {
 						pre = lead + strings.TrimLeft(pre, "> \t")
 						leadLen = len(lead)
 					}
-					if i := strings.LastIndexAny(pre, ".;!?"); i >= 0 {
-						pre = pre[i+1:]
-						leadLen = max(0, leadLen-(i+1))
-					}
-					if loc := negation.FindStringIndex(pre); loc != nil && !notOnly.MatchString(pre[loc[0]:]) &&
-						!proseBeforeBreak(pre, loc[0], leadLen) {
+					i := strings.LastIndexAny(pre, ".;!?")
+					pre = pre[i+1:]
+					leadLen = max(0, leadLen-(i+1))
+					if loc := negation.FindStringSubmatchIndex(pre); loc != nil && !notOnly.MatchString(pre[loc[0]:]) &&
+						!proseBeforeBreak(pre, loc[3], leadLen) {
 						mn.kind = mNegated
 					}
 				}
@@ -259,14 +251,13 @@ func readMentions(where, text, repo string) []mention {
 				found, stays = true, true
 			}
 			prev, prevStays = end, stays
-			if !found {
-				continue
+			if found {
+				if stays {
+					mn.kind = mStays
+					mn.ref.Kind = Refs
+				}
+				out = append(out, mn)
 			}
-			if stays {
-				mn.kind = mStays
-				mn.ref.Kind = Refs
-			}
-			out = append(out, mn)
 		}
 	}
 	return out
