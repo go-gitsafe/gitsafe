@@ -28,6 +28,7 @@ func TestClosingsNegationReadAcrossWrappedLines(t *testing.T) {
 		{"prose item above", "- does not need a migration\nFixes #5", false},
 		{"prose Not above", "Not a breaking change\nCloses #5", false},
 		{"however then wrapped", "This does not, however,\nfix #17", true},
+		{"however then one word", "This does not, however, really\nfix #17", true},
 		// Spaces and markup that are not ASCII blanks.
 		{"no-break space", "does not\u00a0fix #17", true},
 		{"no-break space at the wrap", "This does not\u00a0\nfix #17", true},
