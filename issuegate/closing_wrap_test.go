@@ -34,6 +34,8 @@ func TestClosingsNegationReadAcrossWrappedLines(t *testing.T) {
 		{"label none in an item", "- Docs: none\nFixes #5", false},
 		{"label not needed", "Migration: not needed\nFixes #5", false},
 		{"short Not line", "Not breaking\nCloses #5", false},
+		{"one word after a mid-line negation still carries", "This does not apply\nCloses #5", true},
+		{"one word after a mid-line negation still carries, in a list", "- It does not apply\nFixes #5", true},
 		// ... while a sentence still running across the break still denies.
 		{"wrapped really", "This does not\nreally fix #5", true},
 		{"wrapped PR", "This PR does not\nclose #5", true},
