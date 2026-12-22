@@ -450,10 +450,25 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 		// refs carry no provenance (a remote may have been repointed since they
 		// were written), so they are not trusted.
 		revArgs := []string{"rev-list", u.LocalSHA, "--not"}
+		// What the remote itself reports as its tips (asked of the URL being
+		// pushed to, so with provenance) is not new, whether the push creates
+		// the ref or moves it: a branch rebased onto the default branch holds
+		// commits the remote already has, and its old tip is no ancestor of
+		// them (git-rev-list(1) --not; githooks(5) pre-push). When the remote
+		// cannot be asked, no tip is excluded: the range never shrinks silently.
+		if !askedTips {
+			tips, askedTips = remoteTips(args[1]), true // once per push, not per ref
+		}
 		if !u.Creating() {
 			// the remote's old tip may be unknown here (a force push before a
 			// fetch): try with it, then without it, and refuse if git still cannot say.
-			out, err := gitNoReplace(append(revArgs, u.RemoteSHA)...)
+			out, err := gitNoReplace(append(append(revArgs, u.RemoteSHA), tips...)...)
+			if err != nil && len(tips) > 0 {
+				out, err = gitNoReplace(append(revArgs, tips...)...)
+			}
+			if err != nil {
+				out, err = gitNoReplace(append(revArgs, u.RemoteSHA)...)
+			}
 			if err != nil {
 				out, err = gitNoReplace(revArgs...)
 			}
@@ -467,9 +482,6 @@ func judgeGHSA(args []string, refs []byte, stderr io.Writer) int {
 		// A push that creates the ref: what the remote itself reports as its
 		// tips (asked of the URL being pushed to, so with provenance) is not
 		// new. When the remote cannot be asked, everything is scanned.
-		if !askedTips {
-			tips, askedTips = remoteTips(args[1]), true // once per push, not per ref
-		}
 		out, err := gitNoReplace(append(revArgs, tips...)...)
 		if err != nil && len(tips) > 0 {
 			out, err = gitNoReplace(revArgs...)
