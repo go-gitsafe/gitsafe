@@ -117,6 +117,8 @@ var (
 	closedComment = regexp.MustCompile(`(?s)<!--.*?-->`)
 	// "not only fixes #5 but" is an emphasis, not a denial.
 	notOnly = regexp.MustCompile(`(?i)\bnot\s+(?:only|just|merely|simply)\b`)
+	// A word after a negation that leaves the sentence running: "Not really\nfix #5".
+	hedge = regexp.MustCompile(`(?i)^(?:really|actually|quite|necessarily|yet|always|fully|entirely|completely|exactly|even|going|supposed)$`)
 	// What says an issue stays open, after and before its reference.
 	staysAfter  = regexp.MustCompile(`(?i)^[\s*_)\]]*(?:\([^)]*\)\s*)?(?:(?:is|are|will|stays?|remains?|remained|should|must|keeps?|kept|left)\s+)*(?:still\s+)?(?:open\b|unresolved\b|not\s+(?:closed|resolved|fixed)\b|unclosed\b)`)
 	staysBefore = regexp.MustCompile(`(?i)\b(?:keeps?|keeping|kept|leaves?|leaving|left)\s+(?:issue\s+)?$`)
@@ -157,7 +159,13 @@ func plainWords(s string) string {
 // API" and then "Fixes #5". A reflowed sentence leaves the negation at (or one
 // word from) the end of the line above; more words after it, before the line
 // break, mean a complete clause of ordinary prose.
-func proseBeforeBreak(pre string, wordEnd, leadLen int) bool {
+//
+// A short line that opens with the negation, or with a label ("Docs: none",
+// "Migration: not needed", "Not breaking"), is a clause of its own too: the
+// negation is its first word and at most one word follows it. A hedge after the
+// negation ("Not really", "not yet") or a bare "not" at the end of a line is a
+// sentence still running, and carries over.
+func proseBeforeBreak(pre string, wordStart, wordEnd, leadLen int) bool {
 	if wordEnd > leadLen {
 		return false
 	}
@@ -165,7 +173,20 @@ func proseBeforeBreak(pre string, wordEnd, leadLen int) bool {
 	if len(rest) > 0 && strings.EqualFold(rest[0], "however") {
 		rest = rest[1:]
 	}
-	return len(rest) > 1
+	if len(rest) > 1 {
+		return true
+	}
+	before := strings.TrimSpace(pre[:wordStart])
+	labelled := strings.HasSuffix(before, ":")
+	if before != "" && !labelled {
+		return false
+	}
+	if len(rest) == 0 {
+		// "Docs: none" ends its clause; "Docs: not" does not.
+		w := strings.ToLower(pre[wordStart:wordEnd])
+		return labelled && (w == "none" || w == "nothing")
+	}
+	return !hedge.MatchString(rest[0])
 }
 
 // wrappedLead is the text of the lines above lines[li] that the same paragraph
@@ -240,7 +261,7 @@ func readMentions(where, text, repo string) []mention {
 					pre = pre[i+1:]
 					leadLen = max(0, leadLen-(i+1))
 					if loc := negation.FindStringSubmatchIndex(pre); loc != nil && !notOnly.MatchString(pre[loc[0]:]) &&
-						!proseBeforeBreak(pre, loc[3], leadLen) {
+						!proseBeforeBreak(pre, loc[2], loc[3], leadLen) {
 						mn.kind = mNegated
 					}
 				}

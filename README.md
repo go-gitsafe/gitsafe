@@ -240,8 +240,12 @@ same issue, when
   item (a wrapped line), not across a blank line, a heading or the next list
   item. A line above that holds a complete clause of its own ("Does not change
   the API" then "Fixes #5") is ordinary prose and is not read as a negation of
-  the keyword below; a negation at the end of the line, or one word from it
-  ("does not really" then "fix #5"), is. No-break and other Unicode spaces,
+  the keyword below. So are a label clause ("Breaking changes: none",
+  "Docs: none", "Migration: not needed" then "Closes #5") and a short line that
+  opens with the negation ("Not breaking" then "Closes #5"). A negation at the
+  end of the line, or one hedge word from it ("does not really" then
+  "fix #5"; "not yet"), is read, and so is a bare `not` after a label
+  ("Docs: not" then "fix #5"). No-break and other Unicode spaces,
   tags around the word (`<b>not</b>`) and `doesnt`/`dont`/`didnt`/`isnt`/`wont`
   are read; or
 - one text closes the issue and another text, or another line, says `Refs` or
@@ -270,7 +274,10 @@ negation split by an aside (`not, in fact, fix`, `not (yet) fix`), a negation
 before a backslash line break, `fails to fix`, and a whole negated clause on the
 line above that does reflow into the keyword's sentence (the line-above rule
 reads a complete clause as prose, so "It does not really need to\nfix #5" is
-missed).
+missed), and a label clause that is longer than `none` ("Docs: none apparently"
+then "Fixes #5" is read as prose, not refused). The measurement on 180 merged
+pull requests (60 each of go-gitsafe/gitsafe, go-fleettools/fleettools and
+go-fft/fft) refuses 3, all the incident shape, and none for a negation.
 Where it is in doubt whether GitHub reads a keyword, the keyword is read: a
 code fence or HTML comment that is never closed hides nothing (GitHub's docs
 are silent on code, so that code is ignored is an assumption).
