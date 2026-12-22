@@ -242,7 +242,10 @@ same issue, when
   the API" then "Fixes #5") is ordinary prose and is not read as a negation of
   the keyword below. So are a label clause ("Breaking changes: none",
   "Docs: none", "Migration: not needed" then "Closes #5") and a short line that
-  opens with the negation ("Not breaking" then "Closes #5"). A negation at the
+  opens with `not` ("Not breaking", "- [ ] Not breaking", "Tests: not run" then
+  "Closes #5"); a label may end in `:` or be followed by a dash. Only `not`
+  opens such a clause: "Never properly" or "Nothing here" then "fixes #5" is
+  read. A negation at the
   end of the line, or one hedge word from it ("does not really" then
   "fix #5"; "not yet"), is read, and so is a bare `not` after a label
   ("Docs: not" then "fix #5"). No-break and other Unicode spaces,
@@ -275,7 +278,9 @@ before a backslash line break, `fails to fix`, and a whole negated clause on the
 line above that does reflow into the keyword's sentence (the line-above rule
 reads a complete clause as prose, so "It does not really need to\nfix #5" is
 missed), and a label clause that is longer than `none` ("Docs: none apparently"
-then "Fixes #5" is read as prose, not refused). The measurement on 180 merged
+then "Fixes #5" is read as prose, not refused). The cost of the `Label: none`
+rule is that a label word does not have to be a template label: "Summary: none"
+then "fix #5" and "Result: nothing" then "closes #5" pass. The measurement on 180 merged
 pull requests (60 each of go-gitsafe/gitsafe, go-fleettools/fleettools and
 go-fft/fft) refuses 3, all the incident shape, and none for a negation.
 Where it is in doubt whether GitHub reads a keyword, the keyword is read: a

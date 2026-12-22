@@ -119,6 +119,9 @@ var (
 	notOnly = regexp.MustCompile(`(?i)\bnot\s+(?:only|just|merely|simply)\b`)
 	// A word after a negation that leaves the sentence running: "Not really\nfix #5".
 	hedge = regexp.MustCompile(`(?i)^(?:really|actually|quite|necessarily|yet|always|fully|entirely|completely|exactly|even|going|supposed)$`)
+	// The task-list marker of a checklist line: "[ ] Not breaking".
+	// A list bullet may precede it; both are markers, not words of the clause.
+	taskMarker = regexp.MustCompile(`^(?:(?:[-*+]|\d{1,9}[.)])(?:\s+|$))?(?:\[[ xX]\](?:\s+|$))?`)
 	// What says an issue stays open, after and before its reference.
 	staysAfter  = regexp.MustCompile(`(?i)^[\s*_)\]]*(?:\([^)]*\)\s*)?(?:(?:is|are|will|stays?|remains?|remained|should|must|keeps?|kept|left)\s+)*(?:still\s+)?(?:open\b|unresolved\b|not\s+(?:closed|resolved|fixed)\b|unclosed\b)`)
 	staysBefore = regexp.MustCompile(`(?i)\b(?:keeps?|keeping|kept|leaves?|leaving|left)\s+(?:issue\s+)?$`)
@@ -176,17 +179,21 @@ func proseBeforeBreak(pre string, wordStart, wordEnd, leadLen int) bool {
 	if len(rest) > 1 {
 		return true
 	}
-	before := strings.TrimSpace(pre[:wordStart])
-	labelled := strings.HasSuffix(before, ":")
+	raw := pre[:wordStart]
+	before := strings.TrimSpace(taskMarker.ReplaceAllString(strings.TrimSpace(raw), ""))
+	labelled := strings.HasSuffix(before, ":") ||
+		strings.HasSuffix(raw, " - ") || strings.HasSuffix(raw, " — ") || strings.HasSuffix(raw, " – ")
 	if before != "" && !labelled {
 		return false
 	}
+	w := strings.ToLower(pre[wordStart:wordEnd])
 	if len(rest) == 0 {
 		// "Docs: none" ends its clause; "Docs: not" does not.
-		w := strings.ToLower(pre[wordStart:wordEnd])
 		return labelled && (w == "none" || w == "nothing")
 	}
-	return !hedge.MatchString(rest[0])
+	// Only "not" opens a template clause ("Not breaking", "Tests: not run");
+	// "Never properly" and "Nothing here" are a sentence broken across lines.
+	return w == "not" && !hedge.MatchString(rest[0])
 }
 
 // wrappedLead is the text of the lines above lines[li] that the same paragraph
