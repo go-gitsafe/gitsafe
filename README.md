@@ -243,7 +243,9 @@ same issue, when
   the keyword below. So are a label clause ("Breaking changes: none",
   "Docs: none", "Migration: not needed" then "Closes #5") and a short line that
   opens with `not` ("Not breaking", "- [ ] Not breaking", "Tests: not run" then
-  "Closes #5"); a label may end in `:` or be followed by a dash. Only `not`
+  "Closes #5"); only `:` ends a label, so "Breaking changes - none" then "Closes #5" is
+  refused (a dash also joins ordinary sentences: "We tried - nothing" then
+  "fixes #5" is a denial). Only `not`
   opens such a clause: "Never properly" or "Nothing here" then "fixes #5" is
   read. A negation at the
   end of the line, or one hedge word from it ("does not really" then

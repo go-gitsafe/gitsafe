@@ -179,10 +179,9 @@ func proseBeforeBreak(pre string, wordStart, wordEnd, leadLen int) bool {
 	if len(rest) > 1 {
 		return true
 	}
-	raw := pre[:wordStart]
-	before := strings.TrimSpace(taskMarker.ReplaceAllString(strings.TrimSpace(raw), ""))
-	labelled := strings.HasSuffix(before, ":") ||
-		strings.HasSuffix(raw, " - ") || strings.HasSuffix(raw, " — ") || strings.HasSuffix(raw, " – ")
+	before := strings.TrimSpace(taskMarker.ReplaceAllString(strings.TrimSpace(pre[:wordStart]), ""))
+	// Only ":" ends a label: "We tried - nothing" is a sentence, not a template.
+	labelled := strings.HasSuffix(before, ":")
 	if before != "" && !labelled {
 		return false
 	}
