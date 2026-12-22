@@ -47,7 +47,7 @@ func TestAdvHeadMovesBetweenReviewAndMerge(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"user": map[string]any{"login": "bob"}, "body": "head " + reviewHead + "\nVerdict: SOUND", "state": "COMMENTED"})
 		case strings.HasSuffix(p, "/commits"):
-			fmt.Fprint(w, "[]")
+			fmt.Fprint(w, `[{"commit":{"message":"a commit"}}]`)
 		case strings.HasSuffix(p, "/merge"):
 			b, _ := io.ReadAll(r.Body)
 			mergeBody = string(b)

@@ -83,7 +83,7 @@ func (f *reviewFake) serve(t *testing.T) {
 				"issue_url": "https://api.github.com/repos/" + reviewRepo + "/issues/1",
 				"user":      map[string]any{"login": "alice"}, "body": f.agents[strings.TrimPrefix(p, "/issues/comments/")]})
 		case strings.HasSuffix(p, "/commits"):
-			fmt.Fprint(w, "[]")
+			fmt.Fprint(w, `[{"commit":{"message":"a commit"}}]`)
 		case strings.HasSuffix(p, "/merge"):
 			b, _ := io.ReadAll(r.Body)
 			f.mergeBody = string(b)
