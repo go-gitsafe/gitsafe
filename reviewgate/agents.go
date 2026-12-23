@@ -377,11 +377,14 @@ func unparseableApproval(body string) bool {
 			}
 			word = w
 		default:
-			m := approvingStart.FindStringSubmatch(raw)
-			if m == nil || (unparsed != "" && unparsed != m[1]) {
+			var aw string // the approving word the line begins with, "" if none
+			if m := approvingStart.FindStringSubmatch(raw); m != nil {
+				aw = m[1]
+			}
+			if aw == "" || (unparsed != "" && unparsed != aw) {
 				return false
 			}
-			unparsed = m[1]
+			unparsed = aw
 		}
 	}
 	// The unparseable line only restates a clean one: same word, same comment.
