@@ -166,6 +166,9 @@ func TestParseAllRefusesALineWhoseIdsAreNotObjectNames(t *testing.T) {
 		"A " + a + " refs/heads/main\t" + b + " " + b + "\n",
 		"A " + a + " refs/heads/main\x7f " + b + "\n",
 		"A " + a + " refs/heads/main\x00 " + b + "\n",
+		// Two spaces where the remote ref stands: split on one space, the remote
+		// ref is the empty word between them, which no judge can match to a branch.
+		"refs/heads/main " + a + "  " + b + "\n",
 	} {
 		if ups, ok := ParseAll(strings.NewReader(in)); ok {
 			t.Errorf("%q was reported readable as %+v", in, ups)
