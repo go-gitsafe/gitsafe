@@ -86,6 +86,8 @@ func TestConditionalOrUnbackedApprovalRefuses(t *testing.T) {
 		"two unparseable words": hdr + clean + "Verdict: APPROVE. Fine.\nVerdict: MERGE. Fine.\n",
 		"clean words differ":    hdr + clean + "Verdict: MERGE\nVerdict: MERGE. Fine.\n",
 		"stray third line":      hdr + clean + "Verdict: APPROVE. Fine.\nVerdict: LGTM maybe\n",
+		"stray line first":      hdr + clean + "Verdict: LGTM maybe\nVerdict: APPROVE. Fine.\n",
+		"unparsed words differ": hdr + "Verdict: MERGE\nVerdict: APPROVE. Fine.\nVerdict: MERGE. Fine.\n",
 	} {
 		if unparseableApproval(body) {
 			t.Errorf("%s: classified as skippable", name)
