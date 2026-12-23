@@ -27,9 +27,10 @@ func TestAnUnreadableLineIsRefusedWhateverEscapeIsSet(t *testing.T) {
 		"GITSAFE_ALLOW_ATOMICWRITE":    "1",
 		"GITSAFE_ALLOW_BRANCH_DELETE":  "1",
 	}
-	// Each of the four judges that read with Parse is reached with its own
-	// escape unset and every other one set, so the line is the only thing a
-	// judge could stop.
+	// Each unreadable line is pushed with no escape set, then with each of the
+	// six escapes set alone, to a GitHub and a non-GitHub remote: no escape and
+	// no remote may let it through, and the refusal must be the unreadable-line
+	// one, not another judge's.
 	for lname, refs := range lines {
 		for ename, eval := range escapes {
 			for _, url := range []string{"https://example.invalid/x/y.git", "https://github.com/x/y.git"} {
