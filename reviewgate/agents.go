@@ -33,10 +33,14 @@ package reviewgate
 //
 // Second exception (go-gitsafe/gitsafe, apfs#87): a linked comment with a Verdict
 // line that cannot be parsed ("**Verdict: APPROVE.** This commit answers...") is
-// skipped, and named, when its other Verdict lines are approving and agree, none
-// of them nor the unparseable line holds BLOCK, DEFECT or CHANGES, it is bound to
-// the head or an older full SHA, and the same three conditions as above hold
-// (same account, equal explicit Reviewer-agent). See supersedableUnparseable.
+// skipped, and named, only when EVERY one of its unparseable Verdict lines BEGINS
+// with an approving word (APPROVE, MERGE, MERGE-OK, SOUND, upper-case) followed by
+// a non-word character, its parseable lines are approving and agree, no refusal
+// word (block, defect(s), changes, reject(ed), "do not merge", folded for case,
+// confusable letters and zero-width characters) appears ANYWHERE in the body, it
+// names the head or a 40-hex SHA that is a commit of this pull request, and the
+// same two conditions as above hold (same account, equal explicit Reviewer-agent).
+// Any other unparseable value refuses. See supersedableUnparseable.
 //
 // Third-party text reaches a public stamp, so only what the alphabet admits is
 // ever printed, and the models in code spans.
@@ -47,6 +51,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -149,7 +154,7 @@ func canonical(repo string, number int, r ref) string {
 // upgrade tries to show that the unverified review `res`, whose summary is
 // body, rests on per-agent verdict comments. It returns (res, nil) unchanged
 // when it cannot, and an error only to REFUSE (a linked comment blocks).
-func upgrade(get func(string, any) error, api, repo string, number int, headSHA, summaryURL, body string, res Result) (Result, error) {
+func upgrade(get func(string, any) error, api, repo string, number int, headSHA, summaryURL, body string, commits map[string]bool, res Result) (Result, error) {
 	links, allHere := LinkedComments(body, repo, number)
 	self, _ := parse(summaryURL, repo, number)
 	var per []ref
@@ -191,10 +196,10 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 				(r.kind == "inline" && strings.HasSuffix(it.PullURL, fmt.Sprintf("/pulls/%d", number)))
 			switch {
 			case onlyStale(it.Body):
-				why, superseded = supersedable(it, res.Reviewer, headSHA, sumID)
+				why, superseded = supersedable(it, res.Reviewer, headSHA, sumID, commits)
 				superseded = superseded && here
 			case unparseableApproval(it.Body):
-				why, superseded = supersedableUnparseable(it, res.Reviewer, headSHA, sumID)
+				why, superseded = supersedableUnparseable(it, res.Reviewer, headSHA, sumID, commits)
 				superseded = superseded && here
 			}
 		}
@@ -273,14 +278,14 @@ func agentIdentity(body string) string {
 // it names at least one full 40-hex SHA and none of its hex runs is the head or
 // an abbreviation of it; both comments carry an explicit `Reviewer-agent:` line
 // and the two are equal. why is a refusal's suffix naming what is missing.
-func supersedable(it item, reviewer, head, citingID string) (why string, ok bool) {
+func supersedable(it item, reviewer, head, citingID string, commits map[string]bool) (why string, ok bool) {
 	full := false
 	for _, run := range hexRuns.FindAllString(strings.ToLower(it.Body), -1) {
 		switch {
 		case run == head, len(run) >= 7 && strings.HasPrefix(head, run):
 			return "", false // bound to (or naming) the current head: it applies
-		case len(run) == 40:
-			full = true
+		case len(run) == 40 && commits[run]:
+			full = true // a commit of this pull request, not any 40-hex run
 		}
 	}
 	if !full {
@@ -299,15 +304,62 @@ func supersedable(it item, reviewer, head, citingID string) (why string, ok bool
 	return "", true
 }
 
-// staleWord is a blocking or change-requesting word in capitals, anywhere in an
-// unparseable verdict line: such a line is never read as prose that can be skipped.
-var staleWord = regexp.MustCompile(`\b(BLOCK|DEFECT|CHANGES)\b`)
+// approvingStart is the ONLY shape of an unparseable Verdict value that may be
+// skipped: an upper-case approving word, then a character that is neither a letter,
+// a digit, `_` nor `-` (so `APPROVE. ...` but not `APPROVED`, `MERGE-NOT`).
+var approvingStart = regexp.MustCompile(`^(APPROVE|MERGE-OK|MERGE|SOUND)([^\pL\pN_-]|$)`)
+
+// confusable maps letters that look like a Latin one (Cyrillic, Greek) to it, for
+// the refusal-word scan only.
+var confusable = map[rune]rune{
+	'а': 'a', 'в': 'b', 'с': 'c', 'е': 'e', 'н': 'h', 'і': 'i', 'к': 'k', 'м': 'm', 'о': 'o', 'р': 'p', 'ѕ': 's', 'т': 't', 'х': 'x', 'ү': 'y',
+	'α': 'a', 'β': 'b', 'ε': 'e', 'η': 'n', 'ι': 'i', 'κ': 'k', 'μ': 'u', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x',
+}
+
+// foldTokens lower-cases body, drops zero-width and other format characters and
+// combining marks, maps confusable and full-width letters to Latin, and splits on
+// everything that is not a letter or a digit.
+func foldTokens(body string) []string {
+	var b strings.Builder
+	for _, r := range body {
+		switch {
+		case unicode.Is(unicode.Cf, r), unicode.Is(unicode.Mn, r):
+			continue
+		case r >= 0xFF21 && r <= 0xFF3A, r >= 0xFF41 && r <= 0xFF5A:
+			r = r&0x1F | 0x60 // full-width letter -> ASCII lower
+		}
+		r = unicode.ToLower(r)
+		if m, ok := confusable[r]; ok {
+			r = m
+		}
+		b.WriteRune(r)
+	}
+	return strings.FieldsFunc(b.String(), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+}
+
+// refusalWord says body holds, as a whole word after foldTokens, one of block,
+// defect(s), changes, reject(ed), or the words "do not merge" in a row. Whole words
+// only: "not blocking", "blocks already" and "no code change" are prose.
+func refusalWord(body string) bool {
+	toks := foldTokens(body)
+	for i, t := range toks {
+		switch t {
+		case "block", "defect", "defects", "changes", "reject", "rejected":
+			return true
+		case "do", "don":
+			if i+2 < len(toks) && (toks[i+1] == "not" || toks[i+1] == "t") && toks[i+2] == "merge" {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // unparseableApproval says the Verdict lines of body are, besides at least one
-// line that cannot be parsed, only approving lines that agree in word: it holds
-// no BLOCK, DEFECT or CHANGES, neither as a verdict word nor as a capitalised word
-// inside the unparseable line, and no approving word that differs from another.
-// A body with no unparseable line, or no approving line, is not one.
+// line that cannot be parsed, only approving lines that agree in word; that every
+// unparseable line BEGINS with an approving word (approvingStart: an allow-list,
+// every other value refuses); and that no refusal word appears anywhere in the body
+// (refusalWord). A body with no unparseable line, or no approving line, is not one.
 func unparseableApproval(body string) bool {
 	rests := verdictRests(body)
 	word, unparsed := "", false
@@ -322,13 +374,13 @@ func unparseableApproval(body string) bool {
 			}
 			word = w
 		default:
-			if staleWord.MatchString(raw) {
+			if !approvingStart.MatchString(raw) {
 				return false
 			}
 			unparsed = true
 		}
 	}
-	return unparsed && word != ""
+	return unparsed && word != "" && !refusalWord(body)
 }
 
 // supersedableUnparseable says whether a linked comment that holds an unparseable
@@ -337,18 +389,18 @@ func unparseableApproval(body string) bool {
 // abbreviation of the head alone; both comments carry an explicit
 // `Reviewer-agent:` line and the two are equal; it is written by the same account
 // as the cited review. why is a refusal's suffix naming what is missing.
-func supersedableUnparseable(it item, reviewer, head, citingID string) (why string, ok bool) {
+func supersedableUnparseable(it item, reviewer, head, citingID string, commits map[string]bool) (why string, ok bool) {
 	bound := false
 	for _, run := range hexRuns.FindAllString(strings.ToLower(it.Body), -1) {
 		switch {
-		case run == head, len(run) == 40:
+		case run == head, len(run) == 40 && commits[run]:
 			bound = true
 		case len(run) >= 7 && strings.HasPrefix(head, run):
 			return " (its verdict line cannot be parsed, and the comment names only an abbreviation of the head: it cannot be shown bound to the head or an older commit)", false
 		}
 	}
 	if !bound {
-		return " (its verdict line cannot be parsed, and the comment names no full SHA: it cannot be shown bound to the head or an older commit)", false
+		return " (its verdict line cannot be parsed, and the comment names no full SHA that is the head or a commit of this pull request: it cannot be shown bound to the head or an older commit)", false
 	}
 	own := agentIdentity(it.Body)
 	if own == "" || citingID == "" {

@@ -84,6 +84,80 @@ func TestUnparseableLineStaysRefusedUnlessEveryConditionHolds(t *testing.T) {
 	}
 }
 
+// The reviewer's probe values (gitsafe#248): every one was skipped by the deny-list
+// and must refuse under the allow-list.
+func TestEveryNonApprovingVerdictValueRefuses(t *testing.T) {
+	for _, v := range []string{
+		"block", "Defect, fix first", "2 DEFECTS remain", "CHANGES_REQUESTED", "REQUESTCHANGES",
+		"REJECT", "DO NOT MERGE", "\u0412LOCK", "BLO\u200bCK", "do not merge, block on L2", "APPROVED",
+		"MERGE-NOT", "approve. lower case", "",
+	} {
+		body := oldAPFS + "Verdict: " + v + "\n"
+		if unparseableApproval(body) {
+			t.Errorf("value %q: classified as skippable", v)
+		}
+		_, err := oldRun(t, newAPFS, review(author, body))
+		if err == nil {
+			t.Errorf("value %q: merged", v)
+		}
+	}
+}
+
+func TestRefusalWordAnywhereInTheBodyRefuses(t *testing.T) {
+	for name, extra := range map[string]string{
+		"upper":       "BLOCK: L2 is unfixed.\n",
+		"lower":       "this is a defect.\n",
+		"plural":      "2 DEFECTS remain.\n",
+		"changes":     "CHANGES are needed.\n",
+		"reject":      "I reject this.\n",
+		"cyrillic":    "\u0412LOCK on L2.\n",
+		"zero width":  "BLO\u200bCK on L2.\n",
+		"full width":  "\uFF22\uFF2C\uFF2F\uFF23\uFF2B on L2.\n",
+		"do not":      "Do not merge yet.\n",
+		"dont":        "Don't merge yet.\n",
+		"in comment":  "<!-- BLOCK -->\n",
+		"inside code": "```\nDEFECT\n```\n",
+	} {
+		if unparseableApproval(oldAPFS + extra) {
+			t.Errorf("%s: classified as skippable", name)
+		}
+		if _, err := oldRun(t, newAPFS, review(author, oldAPFS+extra)); err == nil {
+			t.Errorf("%s: merged", name)
+		}
+	}
+	// Prose that merely contains the letters is not a refusal word.
+	if !unparseableApproval(oldAPFS + "One nit, not blocking. A refusal can leave blocks already freed; no code change.\n") {
+		t.Error("whole-word scan refused harmless prose")
+	}
+}
+
+func TestBindingMustBeACommitOfThePullRequest(t *testing.T) {
+	const random = "abababababababababababababababababababab"
+	const otherBranch = "dddddddddddddddddddddddddddddddddddddddd"
+	for name, sha := range map[string]string{"random 40-hex": random, "sha of another branch": otherBranch} {
+		unparsed := strings.Replace(oldAPFS, head, sha, 1)
+		if _, err := oldRun(t, newAPFS, review(author, unparsed)); err == nil || !strings.Contains(err.Error(), "no full SHA that is the head or a commit of this pull request") {
+			t.Errorf("unparseable, %s: err = %v", name, err)
+		}
+		// The #215/#220 path is tightened the same way.
+		_, err := secRun(t, citing("a1 (m)"), map[string]map[string]any{"issues/comments/101": defectOn(sha, "a1 (m)")})
+		if err == nil || !strings.Contains(err.Error(), "its verdict is DEFECT") {
+			t.Errorf("DEFECT, %s: err = %v", name, err)
+		}
+	}
+}
+
+func TestUnreadCommitsRefuseTheSupersede(t *testing.T) {
+	f := newFake(map[string]map[string]any{
+		"issues/comments/100": review(author, newAPFS),
+		oldItem:               review(author, oldAPFS),
+	})
+	f.commitsStatus = 500
+	if _, err := run(t, f, sum); err == nil || !strings.Contains(err.Error(), "UNREAD") && !strings.Contains(err.Error(), "commits") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestUnparseableApprovalClassifier(t *testing.T) {
 	for name, c := range map[string]struct {
 		body string
