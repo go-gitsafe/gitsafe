@@ -92,12 +92,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 // judgeReadable refuses a push whose ref list has a line protect.ParseAll
-// cannot read (a line that does not end in four fields, a line longer than the
-// scanner takes). A ref source holding a newline is cut by git into several
-// lines; it is refused only when a fragment is left with fewer than four
-// non-empty fields, and passes when every fragment still reads as an update
-// (the last fragment always carries the true remote ref). A push no judge could look at is
-// not passed, and no escape lifts this: the way out is a ref git can name.
+// cannot read (a line that does not end in a local id, a remote ref and a remote
+// id as git writes them, a line longer than the scanner takes). A ref source
+// holding a newline is cut by git into several lines, and its fragments put
+// words where object names belong, so it is refused. A push no judge could look
+// at is not passed, and no escape lifts this: the way out is a ref git can name.
 func judgeReadable(refs []byte, stderr io.Writer) int {
 	if _, ok := protect.ParseAll(bytes.NewReader(refs)); ok {
 		return 0
