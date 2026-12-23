@@ -98,6 +98,27 @@ func TestAWhitespaceShiftedLineIsRefused(t *testing.T) {
 	}
 }
 
+// The refusal above must not reach a list git wrote as it always does: a push
+// stopped here is stopped before every other judge, so a judgeReadable that
+// refused everything would pass each refusal test while no push ever went up.
+func TestAReadableListIsPassedSilently(t *testing.T) {
+	zero := "0000000000000000000000000000000000000000"
+	sha256 := pa40a + "000000000000000000000000"
+	for name, in := range map[string]string{
+		"a branch":           "refs/heads/f " + pa40a + " refs/heads/f " + pa40b + "\n",
+		"a new tag":          "refs/tags/v1 " + pa40a + " refs/tags/v1 " + zero + "\n",
+		"a deletion":         "(delete) " + zero + " refs/heads/old " + pa40b + "\n",
+		"sha-256 ids":        "refs/heads/f " + sha256 + " refs/heads/f " + sha256 + "\n",
+		"a non-ASCII branch": "refs/heads/café " + pa40a + " refs/heads/café " + pa40b + "\n",
+		"two lines":          "refs/heads/a " + pa40a + " refs/heads/a " + pa40b + "\nrefs/heads/b " + pa40b + " refs/heads/b " + pa40a + "\n",
+	} {
+		var errb bytes.Buffer
+		if code := judgeReadable([]byte(in), &errb); code != 0 || errb.Len() != 0 {
+			t.Errorf("%s: exit %d, want 0 and nothing on stderr; stderr:\n%s", name, code, errb.String())
+		}
+	}
+}
+
 type partialReader struct {
 	data []byte
 	read bool
