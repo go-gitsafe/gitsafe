@@ -43,6 +43,22 @@ func isObjectID(id string) bool {
 	return true
 }
 
+// isRefName reports whether ref could be a ref name git writes to a pre-push
+// hook: not empty, and without the bytes git-check-ref-format forbids anywhere
+// in a name, the ASCII control characters (below 0x20 and 0x7f) and the space.
+// Bytes above 0x7f are allowed: a branch may be named in UTF-8.
+func isRefName(ref string) bool {
+	if ref == "" {
+		return false
+	}
+	for i := 0; i < len(ref); i++ {
+		if c := ref[i]; c <= ' ' || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // Update is one line of what git feeds a pre-push hook on stdin.
 type Update struct {
 	LocalRef  string
@@ -86,7 +102,9 @@ func Parse(r io.Reader) []Update {
 // what git writes (40 or 64 lowercase hex digits): a line whose remote ref ends
 // in a tab or another space-like byte would otherwise be read one field off,
 // with a commit id as the remote ref, and hand words of its own to git as a
-// commit. A judge that must not let an unread line through refuses when ok is
+// commit. The remote ref must hold no control character or space, which git
+// never writes in a ref name: "refs/heads/main\t<id>" is not a branch other than
+// main. A judge that must not let an unread line through refuses when ok is
 // false.
 func ParseAll(r io.Reader) (ups []Update, ok bool) {
 	ok = true
@@ -99,7 +117,7 @@ func ParseAll(r io.Reader) (ups []Update, ok bool) {
 		}
 		f := strings.Split(line, " ")
 		n := len(f)
-		if n < 4 || f[n-2] == "" || !isObjectID(f[n-1]) || !isObjectID(f[n-3]) {
+		if n < 4 || !isRefName(f[n-2]) || !isObjectID(f[n-1]) || !isObjectID(f[n-3]) {
 			ok = false
 			continue
 		}

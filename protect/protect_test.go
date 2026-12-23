@@ -163,6 +163,9 @@ func TestParseAllRefusesALineWhoseIdsAreNotObjectNames(t *testing.T) {
 		"refs/heads/main " + a + " refs/heads/main " + strings.Repeat("b", 39) + "\n",
 		"refs/heads/main " + a + " refs/heads/main " + strings.Repeat("b", 41) + "\n",
 		"refs/heads/main " + a + " refs/heads/main " + strings.Repeat("g", 40) + "\n",
+		"A " + a + " refs/heads/main\t" + b + " " + b + "\n",
+		"A " + a + " refs/heads/main\x7f " + b + "\n",
+		"A " + a + " refs/heads/main\x00 " + b + "\n",
 	} {
 		if ups, ok := ParseAll(strings.NewReader(in)); ok {
 			t.Errorf("%q was reported readable as %+v", in, ups)
@@ -173,6 +176,9 @@ func TestParseAllRefusesALineWhoseIdsAreNotObjectNames(t *testing.T) {
 		if _, ok := ParseAll(strings.NewReader("refs/heads/x " + id + " refs/heads/x " + id + "\n")); !ok {
 			t.Errorf("a %d-digit object name was reported unreadable", n)
 		}
+	}
+	if ups, ok := ParseAll(strings.NewReader("refs/heads/café " + a + " refs/heads/café " + b + "\n")); !ok || len(ups) != 1 {
+		t.Errorf("a UTF-8 branch name was reported unreadable: %+v", ups)
 	}
 }
 
