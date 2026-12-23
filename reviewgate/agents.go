@@ -358,6 +358,38 @@ func refusalWord(body string) bool {
 	return false
 }
 
+// hedgeStrong are the words that negate or condition an approval wherever they
+// stand after the approving word; hedgeWeak ("not", "no") are descriptive in a
+// later sentence ("documented as not covered") and count only in the FIRST
+// sentence after the approving word ("APPROVE. Not yet."). Whole words, after
+// foldTokens; "don't" folds to "don", "t".
+var hedgeStrong = map[string]bool{
+	"never": true, "don": true, "without": true, "unless": true, "until": true,
+	"but": true, "however": true, "if": true, "after": true, "before": true,
+	"once": true, "pending": true, "except": true, "wait": true, "hold": true,
+}
+var hedgeWeak = map[string]bool{"not": true, "no": true}
+
+// hedged says the text after an approving word negates or conditions it: a
+// hedgeStrong word anywhere in tail, or a hedgeWeak word in its first sentence.
+func hedged(tail string) bool {
+	first, later := tail, ""
+	if i := strings.IndexAny(tail, ".!?"); i >= 0 {
+		first, later = tail[:i], tail[i+1:]
+	}
+	for _, t := range foldTokens(first) {
+		if hedgeStrong[t] || hedgeWeak[t] {
+			return true
+		}
+	}
+	for _, t := range foldTokens(later) {
+		if hedgeStrong[t] {
+			return true
+		}
+	}
+	return false
+}
+
 // unparseableApproval says the Verdict lines of body are, besides at least one
 // line that cannot be parsed, only approving lines that agree in word; that every
 // unparseable line BEGINS with an approving word (approvingStart: an allow-list,
@@ -378,8 +410,8 @@ func unparseableApproval(body string) bool {
 			word = w
 		default:
 			var aw string // the approving word the line begins with, "" if none
-			if m := approvingStart.FindStringSubmatch(raw); m != nil {
-				aw = m[1]
+			if loc := approvingStart.FindStringSubmatchIndex(raw); loc != nil && !hedged(raw[loc[1]:]) {
+				aw = raw[loc[2]:loc[3]]
 			}
 			if aw == "" || (unparsed != "" && unparsed != aw) {
 				return false

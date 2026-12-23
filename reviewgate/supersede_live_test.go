@@ -86,6 +86,10 @@ func TestConditionalOrUnbackedApprovalRefuses(t *testing.T) {
 		"two unparseable words": hdr + clean + "Verdict: APPROVE. Fine.\nVerdict: MERGE. Fine.\n",
 		"clean words differ":    hdr + clean + "Verdict: MERGE\nVerdict: MERGE. Fine.\n",
 		"stray third line":      hdr + clean + "Verdict: APPROVE. Fine.\nVerdict: LGTM maybe\n",
+		"never merge as is":     hdr + clean + "Verdict: APPROVE. Never merge this as is.\n",
+		"do not merge yet":      hdr + clean + "Verdict: APPROVE. Do not merge yet.\n",
+		"hold until CI":         hdr + clean + "Verdict: APPROVE. Hold until CI.\n",
+		"later sentence hedge":  hdr + clean + "Verdict: APPROVE. Fine. Wait for the L2 fix.\n",
 		"stray line first":      hdr + clean + "Verdict: LGTM maybe\nVerdict: APPROVE. Fine.\n",
 		"unparsed words differ": hdr + "Verdict: MERGE\nVerdict: APPROVE. Fine.\nVerdict: MERGE. Fine.\n",
 	} {
