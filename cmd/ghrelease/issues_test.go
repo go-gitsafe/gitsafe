@@ -77,3 +77,34 @@ func TestAnyOtherMergeErrorStillStopsBeforeTagging(t *testing.T) {
 type errTest string
 
 func (e errTest) Error() string { return string(e) }
+
+const commitMessageHelp = "Usage: ghmerge [flags]\n      --commit-message string   squash message\n      --no-review string\n"
+
+func TestCommitMessageIsPassedToGhmerge(t *testing.T) {
+	g := newWaiveMain()
+	g.script = [][]string{{run1("ci", "completed", "success")}}
+	g.help = commitMessageHelp
+	if code, _, errs := waiveScenario(t, g, "--commit-message", "Refs #7"); code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	if got := strings.Join(g.mergeFlags, "|"); got != "--commit-message|Refs #7|--no-review|"+testWhy {
+		t.Errorf("ghmerge got %q", got)
+	}
+}
+
+func TestEmptyCommitMessageIsRefusedBeforeAnyCall(t *testing.T) {
+	g := newWaiveMain()
+	g.help = commitMessageHelp
+	code, _, errs := waiveScenario(t, g, "--commit-message", " ")
+	if code != 2 || g.requests != 0 || g.ran != 0 || !strings.Contains(errs, "needs a message") {
+		t.Errorf("exit %d, %d requests: %s", code, g.requests, errs)
+	}
+}
+
+func TestOldGhmergeWithoutCommitMessageIsRefusedBeforeAnyCall(t *testing.T) {
+	g := newWaiveMain()
+	code, _, errs := waiveScenario(t, g, "--commit-message", "x")
+	if code != 1 || g.requests != 0 || g.ran != 0 || !strings.Contains(errs, "no --commit-message") {
+		t.Errorf("exit %d, %d requests: %s", code, g.requests, errs)
+	}
+}

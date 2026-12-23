@@ -118,10 +118,14 @@ type options struct {
 	// review and noReview: the REVIEW GATE, see package reviewgate. One of the
 	// two is required; the *Set flags say a flag was given, so an EMPTY value is
 	// refused rather than read as "not given".
-	review      string
-	reviewSet   bool
-	noReview    string
-	noReviewSet bool
+	// commitMessage replaces the squash commit's message (closecheck.go);
+	// commitMessageSet says the flag was given, an empty message being valid.
+	commitMessage    string
+	commitMessageSet bool
+	review           string
+	reviewSet        bool
+	noReview         string
+	noReviewSet      bool
 }
 
 // RootCmd returns the command, for tests to drive with SetArgs/SetOut/SetErr.
@@ -134,6 +138,7 @@ func RootCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.issuesWaiverSet = cmd.Flags().Changed("issues-waiver")
 			o.noReleaseSet = cmd.Flags().Changed("no-release")
+			o.commitMessageSet = cmd.Flags().Changed("commit-message")
 			o.reviewSet = cmd.Flags().Changed("review")
 			o.noReviewSet = cmd.Flags().Changed("no-review")
 			if code := execute(args, o, cmd.OutOrStdout(), cmd.ErrOrStderr()); code != 0 {
@@ -155,6 +160,10 @@ func RootCmd() *cobra.Command {
 		"judged: the record of the local run that stands in for the waived check (required with --waive)")
 	f.StringVar(&o.issuesWaiver, "issues-waiver", "", "merge although the body mentions an open issue without `Closes`/`Fixes`/`Resolves` or `Refs` in front of it; "+
 		"the reason is posted as a comment on the pull request. There is no default and an empty reason is refused")
+	f.StringVar(&o.commitMessage, "commit-message", "", "the squash commit's message (its title stays the pull request's title and number), sent to GitHub in place of the repository's default, "+
+		"which is built from the commits' messages. The way out of a closing keyword in a COMMIT message that the pull request's text contradicts: "+
+		"the commits are then not what the merge carries, so they are not judged, and this message is. Needs --squash. "+
+		"The closing-keyword check (a keyword its own sentence denies, or an issue one text closes and another says stays open) is refused with exit 1 and cannot be waived: fix the text")
 	f.StringVar(&o.noRelease, "no-release", "", "merge although this pull request changes Go code (a non-test .go file, go.mod, go.sum) in a module that has vX.Y.Z tags, "+
 		"which `ghrelease OWNER/REPO N vX.Y.Z` would merge AND tag; for a series whose later pull request carries the tag. "+
 		"The reason is printed. There is no default and an empty reason is refused")
@@ -188,6 +197,10 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	}
 	if o.issuesWaiverSet && strings.TrimSpace(o.issuesWaiver) == "" {
 		fmt.Fprintf(stderr, "ghmerge: --issues-waiver needs a reason; there is no default and an empty one is refused\n")
+		return 2
+	}
+	if o.commitMessageSet && !*squash {
+		fmt.Fprintf(stderr, "ghmerge: --commit-message replaces the SQUASH commit's message; with --squash=false every commit is carried as it is\n")
 		return 2
 	}
 	if o.noReleaseSet && strings.TrimSpace(o.noRelease) == "" {
@@ -384,13 +397,28 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	// title, the body AND every commit message, and a squash commit carries the
 	// commits' text to the default branch: a close of ANOTHER repository's item
 	// happens there, whatever this tool's issues gate decided about the body.
-	if why, err := crossCloseRefusal(token, repo, number, pr); err != nil {
-		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — cross-repository close gate: %v\n", repo, number, err)
-		return 1
-	} else if why != "" {
+	squashMsg := o.squashMessage(pr, number)
+	texts, err := prTexts(token, repo, number, pr, squashMsg)
+	if err != nil {
+		// An unreadable listing is not "no commit says anything": exit 5, like
+		// every other thing this tool could not read.
+		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — UNREAD: %v\n", repo, number, err)
+		return reviewgate.ExitUnread
+	}
+	// ⛔ ONE LIST for both gates below: the texts GitHub will read for what is
+	// actually sent, the squash message included (judgedTexts).
+	judged := judgedTexts(texts, squashMsg)
+	if why := crossCloseRefusal(repo, judged); why != "" {
 		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %s\n", repo, number, why)
 		return 1
 	}
+	// ⛔ THE CLOSING-KEYWORD CONSISTENCY GATE. See closecheck.go.
+	closes, why := closeCheck(repo, judged, squashMsg, *squash)
+	if why != "" {
+		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %s\n", repo, number, why)
+		return 1
+	}
+	fmt.Fprint(stdout, closesReport(repo, number, closes))
 	issuesWaived := false
 	if why := verdict.Refusal(); why != "" {
 		if !o.issuesWaiverSet {
@@ -446,7 +474,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		}
 	}
 	// The merge carries the reviewed SHA: GitHub itself refuses (409) a head that moved.
-	mergeSHA, err := merge(token, repo, number, *squash, reviewed)
+	mergeSHA, err := merge(token, repo, number, *squash, reviewed, squashMsg)
 	if err != nil {
 		if len(waived) > 0 || o.noReviewSet || unverified != "" {
 			// The stamp above says "Merged"; correct the record if it did not.
@@ -696,8 +724,11 @@ type pr struct {
 	} `json:"user"`
 	// ChangedFiles is how many files the pull request changes, to tell a file
 	// list read in full from one cut short (see release.go).
-	ChangedFiles int   `json:"changed_files"`
-	Mergeable    *bool `json:"mergeable"`
+	ChangedFiles int `json:"changed_files"`
+	// Commits is how many commits the pull request has, to tell a complete
+	// commit listing from a capped one (closecheck.go). 0 when not reported.
+	Commits   int   `json:"commits"`
+	Mergeable *bool `json:"mergeable"`
 	// MergeableState answers a different question from Mergeable, on the same
 	// object this tool already fetches. Mergeable is "does it apply cleanly";
 	// MergeableState is "may it be merged right now". A pull request behind a
@@ -971,23 +1002,29 @@ func getOnce(token, url string, into any) error {
 
 // merge merges and returns the merge commit's SHA, as GitHub answers it ("" if
 // the answer carried none).
-func merge(token, repo string, number int, squash bool, head string) (sha string, err error) {
+func merge(token, repo string, number int, squash bool, head string, msg *squashMessage) (sha string, err error) {
 	err = retrying(func() error {
 		var e error
-		sha, e = mergeOnce(token, repo, number, squash, head)
+		sha, e = mergeOnce(token, repo, number, squash, head, msg)
 		return e
 	})
 	return sha, err
 }
 
 // mergeOnce sends the merge. head is the commit that was judged: it goes in the
-// request as "sha", so GitHub refuses a head that moved since.
-func mergeOnce(token, repo string, number int, squash bool, head string) (string, error) {
+// request as "sha", so GitHub refuses a head that moved since. msg, when not
+// nil, is the squash commit's title and message (see closecheck.go); nil leaves
+// the choice to the repository's setting.
+func mergeOnce(token, repo string, number int, squash bool, head string, msg *squashMessage) (string, error) {
 	method := "merge"
 	if squash {
 		method = "squash"
 	}
-	body, _ := json.Marshal(map[string]string{"merge_method": method, "sha": head})
+	fields := map[string]string{"merge_method": method, "sha": head}
+	if msg != nil {
+		fields["commit_title"], fields["commit_message"] = msg.Title, msg.Body
+	}
+	body, _ := json.Marshal(fields)
 	req, err := http.NewRequest(http.MethodPut,
 		fmt.Sprintf("%s/repos/%s/pulls/%d/merge", apiBase, repo, number), bytes.NewReader(body))
 	if err != nil {
