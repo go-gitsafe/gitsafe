@@ -77,21 +77,35 @@ func TestConditionalOrUnbackedApprovalRefuses(t *testing.T) {
 	const clean = "Verdict: APPROVE\n"
 	hdr := head + "\nReviewer-agent: " + agentAP + "\n"
 	for name, body := range map[string]string{
-		"MERGE after X":         hdr + "Verdict: MERGE\nVerdict: MERGE after the L2 fix lands\n",
-		"APPROVE if CI passes":  hdr + clean + "Verdict: APPROVE if CI passes\n",
-		"APPROVE, but":          hdr + clean + "Verdict: APPROVE, but L2 is open\n",
-		"APPROVE colon":         hdr + clean + "Verdict: APPROVE: after the fix\n",
-		"no clean line":         hdr + "Verdict: APPROVE. All good.\n",
-		"clean line of another": hdr + "Verdict: SOUND\nVerdict: APPROVE. All good.\n",
-		"two unparseable words": hdr + clean + "Verdict: APPROVE. Fine.\nVerdict: MERGE. Fine.\n",
-		"clean words differ":    hdr + clean + "Verdict: MERGE\nVerdict: MERGE. Fine.\n",
-		"stray third line":      hdr + clean + "Verdict: APPROVE. Fine.\nVerdict: LGTM maybe\n",
-		"never merge as is":     hdr + clean + "Verdict: APPROVE. Never merge this as is.\n",
-		"do not merge yet":      hdr + clean + "Verdict: APPROVE. Do not merge yet.\n",
-		"hold until CI":         hdr + clean + "Verdict: APPROVE. Hold until CI.\n",
-		"later sentence hedge":  hdr + clean + "Verdict: APPROVE. Fine. Wait for the L2 fix.\n",
-		"stray line first":      hdr + clean + "Verdict: LGTM maybe\nVerdict: APPROVE. Fine.\n",
-		"unparsed words differ": hdr + "Verdict: MERGE\nVerdict: APPROVE. Fine.\nVerdict: MERGE. Fine.\n",
+		"MERGE after X":            hdr + "Verdict: MERGE\nVerdict: MERGE after the L2 fix lands\n",
+		"APPROVE if CI passes":     hdr + clean + "Verdict: APPROVE if CI passes\n",
+		"APPROVE, but":             hdr + clean + "Verdict: APPROVE, but L2 is open\n",
+		"APPROVE colon":            hdr + clean + "Verdict: APPROVE: after the fix\n",
+		"no clean line":            hdr + "Verdict: APPROVE. All good.\n",
+		"clean line of another":    hdr + "Verdict: SOUND\nVerdict: APPROVE. All good.\n",
+		"two unparseable words":    hdr + clean + "Verdict: APPROVE. Fine.\nVerdict: MERGE. Fine.\n",
+		"clean words differ":       hdr + clean + "Verdict: MERGE\nVerdict: MERGE. Fine.\n",
+		"stray third line":         hdr + clean + "Verdict: APPROVE. Fine.\nVerdict: LGTM maybe\n",
+		"never merge as is":        hdr + clean + "Verdict: APPROVE. Never merge this as is.\n",
+		"do not merge yet":         hdr + clean + "Verdict: APPROVE. Do not merge yet.\n",
+		"hold until CI":            hdr + clean + "Verdict: APPROVE. Hold until CI.\n",
+		"later sentence hedge":     hdr + clean + "Verdict: APPROVE. Fine. Wait for the L2 fix.\n",
+		"probe not ready to merge": hdr + clean + "Verdict: APPROVE. Looks fine. Not ready to merge.\n",
+		"probe no merge yet":       hdr + clean + "Verdict: APPROVE. Looks fine. No merge yet.\n",
+		"probe do not land":        hdr + clean + "Verdict: APPROVE. Looks fine. Do not land it.\n",
+		"probe not mergeable":      hdr + clean + "Verdict: APPROVE. Looks fine. Not mergeable as is.\n",
+		"probe premature":          hdr + clean + "Verdict: APPROVE. Looks fine. Merging now would be premature.\n",
+		"probe conditional":        hdr + clean + "Verdict: APPROVE. Looks fine. Conditional on L2.\n",
+		"probe semicolon":          hdr + clean + "Verdict: APPROVE. Fine; not ready to merge.\n",
+		"probe comma":              hdr + clean + "Verdict: APPROVE. Fine, not ready.\n",
+		"probe retracted":          hdr + clean + "Verdict: APPROVE. Fine. Retracted.\n",
+		"probe wait":               hdr + clean + "Verdict: APPROVE. Fine. Wait for L2.\n",
+		"probe do NOT merge":       hdr + clean + "Verdict: APPROVE. Fine. Do NOT merge.\n",
+		"probe no space":           hdr + clean + "Verdict: APPROVE.Not ready.\n",
+		"probe version dot":        hdr + clean + "Verdict: APPROVE. v1.2 not ready.\n",
+		"probe curly dont":         hdr + clean + "Verdict: APPROVE. Fine. We don’t ship this.\n",
+		"stray line first":         hdr + clean + "Verdict: LGTM maybe\nVerdict: APPROVE. Fine.\n",
+		"unparsed words differ":    hdr + "Verdict: MERGE\nVerdict: APPROVE. Fine.\nVerdict: MERGE. Fine.\n",
 	} {
 		if unparseableApproval(body) {
 			t.Errorf("%s: classified as skippable", name)
@@ -103,8 +117,10 @@ func TestConditionalOrUnbackedApprovalRefuses(t *testing.T) {
 	// What stays skippable: sentence-ending punctuation or the end of the line,
 	// beside a clean line with the same word, emphasis stripped.
 	for name, line := range map[string]string{
-		"period": "**Verdict: APPROVE.** Fine.\n",
-		"bang":   "Verdict: APPROVE! Fine.\n",
+		"period":      "**Verdict: APPROVE.** Fine.\n",
+		"bang":        "Verdict: APPROVE! Fine.\n",
+		"description": "Verdict: APPROVE. This commit answers L1. COMPAT.md now documents it as not covered.\n",
+		"version":     "Verdict: APPROVE. Fine on v1.2, no regressions.\n",
 	} {
 		if !unparseableApproval(hdr + clean + line) {
 			t.Errorf("%s: refused", name)

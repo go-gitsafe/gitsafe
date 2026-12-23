@@ -359,35 +359,68 @@ func refusalWord(body string) bool {
 }
 
 // hedgeStrong are the words that negate or condition an approval wherever they
-// stand after the approving word; hedgeWeak ("not", "no") are descriptive in a
-// later sentence ("documented as not covered") and count only in the FIRST
-// sentence after the approving word ("APPROVE. Not yet."). Whole words, after
-// foldTokens; "don't" folds to "don", "t".
+// stand after the approving word. A negator (not, no, never, "n't" = "t") is a
+// hedge only when it shares a SENTENCE with an action word (hedgedSentence):
+// "documented as not covered" is description, "not ready to merge" is not.
+// Whole words, after foldTokens; "don't" folds to "don", "t". This prose scan is
+// best-effort defence in depth: the authority is the clean superseding review.
 var hedgeStrong = map[string]bool{
+	"retract": true, "retracted": true, "retracts": true, "conditional": true, "premature": true,
 	"never": true, "don": true, "without": true, "unless": true, "until": true,
 	"but": true, "however": true, "if": true, "after": true, "before": true,
 	"once": true, "pending": true, "except": true, "wait": true, "hold": true,
 }
-var hedgeWeak = map[string]bool{"not": true, "no": true}
+var hedgeNegator = map[string]bool{"not": true, "no": true, "never": true, "t": true}
 
-// hedged says the text after an approving word negates or conditions it: a
-// hedgeStrong word anywhere in tail, or a hedgeWeak word in its first sentence.
-func hedged(tail string) bool {
-	first, later := tail, ""
-	if i := strings.IndexAny(tail, ".!?"); i >= 0 {
-		first, later = tail[:i], tail[i+1:]
+// actionWord says token is about merging, readiness, landing, shipping,
+// approving or releasing (stems and inflections).
+func actionWord(t string) bool {
+	if t == "ready" || t == "readiness" {
+		return true
 	}
-	for _, t := range foldTokens(first) {
-		if hedgeStrong[t] || hedgeWeak[t] {
-			return true
-		}
-	}
-	for _, t := range foldTokens(later) {
-		if hedgeStrong[t] {
+	for _, p := range []string{"merg", "land", "ship", "approv", "releas"} {
+		if strings.HasPrefix(t, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// hedgedSentence says one sentence holds a negator and an action word.
+func hedgedSentence(s string) bool {
+	neg, act := false, false
+	for _, t := range foldTokens(s) {
+		neg = neg || hedgeNegator[t]
+		act = act || actionWord(t)
+	}
+	return neg && act
+}
+
+// hedged says the text after an approving word negates or conditions it: a
+// hedgeStrong word anywhere in tail, or a negator beside an action word in one
+// sentence. A sentence ends at `.`, `!` or `?` followed by white space or the end
+// of the text, so "v1.2 not ready" is one sentence.
+func hedged(tail string) bool {
+	for _, t := range foldTokens(tail) {
+		if hedgeStrong[t] {
+			return true
+		}
+	}
+	start := 0
+	for i, r := range tail {
+		if r != '.' && r != '!' && r != '?' {
+			continue
+		}
+		end := i + 1
+		if end < len(tail) && tail[end] != ' ' && tail[end] != '\t' {
+			continue
+		}
+		if hedgedSentence(tail[start:i]) {
+			return true
+		}
+		start = end
+	}
+	return hedgedSentence(tail[start:])
 }
 
 // unparseableApproval says the Verdict lines of body are, besides at least one
