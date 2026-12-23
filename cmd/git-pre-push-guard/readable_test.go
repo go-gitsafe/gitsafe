@@ -69,20 +69,32 @@ func TestASpacedLocalRefIsSeenByTheOtherJudges(t *testing.T) {
 }
 
 // A ref source holding a newline reaches the hook as several lines. It is
-// refused when a fragment is left with fewer than four fields (the case in
-// TestAnUnreadableLineIsRefusedWhateverEscapeIsSet), and it passes when every
-// fragment still reads as an update: that is what a real push of
-// `HEAD^{/w x y z\nre}:refs/heads/g1` does. Not a bypass: the last fragment
-// carries the true remote ref, and the same source to the default branch is
-// refused by judgeBranches.
-func TestANewlineSourceIsRefusedOnlyWhenAFragmentIsShort(t *testing.T) {
-	ok := "HEAD^{/w x y z\nre} " + pa40a + " refs/heads/g1 " + pa40b + "\n"
-	if code := judgeReadable([]byte(ok), &bytes.Buffer{}); code != 0 {
-		t.Errorf("every fragment has four fields: exit %d, want 0", code)
+// refused whatever its fragments hold: one with fewer than four fields (the case
+// in TestAnUnreadableLineIsRefusedWhateverEscapeIsSet), and one with four or
+// more, as a real push of `HEAD^{/w x y z\nre}:refs/heads/g1` writes, because
+// its words stand where object names belong and the other judges would hand
+// them to git as commits.
+func TestANewlineSourceIsRefused(t *testing.T) {
+	four := "HEAD^{/w x y z\nre} " + pa40a + " refs/heads/g1 " + pa40b + "\n"
+	if code := judgeReadable([]byte(four), &bytes.Buffer{}); code != 1 {
+		t.Errorf("a fragment of four words: exit %d, want 1", code)
 	}
 	short := "HEAD^{/a\nb} " + pa40a + " refs/heads/g1 " + pa40b + "\n"
 	if code := judgeReadable([]byte(short), &bytes.Buffer{}); code != 1 {
 		t.Errorf("a fragment with one field: exit %d, want 1", code)
+	}
+}
+
+// A remote ref followed by a tab, a vertical tab or a no-break space was read one
+// field off, with a commit id as the remote ref, so a push to main was not seen
+// as one. The hook must refuse that line as unreadable.
+func TestAWhitespaceShiftedLineIsRefused(t *testing.T) {
+	for _, sep := range []string{"\t", "\v", "\u00a0"} {
+		in := " x " + pa40a + " refs/heads/main" + sep + pa40b + "\n"
+		var errb bytes.Buffer
+		if code := judgeReadable([]byte(in), &errb); code != 1 || !strings.Contains(errb.String(), "could not be read") {
+			t.Errorf("separator %q: exit %d, want 1 with the unreadable message; stderr:\n%s", sep, code, errb.String())
+		}
 	}
 }
 
