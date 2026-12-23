@@ -289,8 +289,8 @@ const (
 // paginated) and returns the logins of all their authors and committers. unlinked
 // is true when some author or committer is null: an e-mail that matches no account
 // cannot be shown to differ from the reviewer.
-func prLogins(get waiver.Getter, api, repo string, number int) (logins []string, shas map[string]bool, unlinked bool, err error) {
-	shas = map[string]bool{}
+// Every commit's lowercase sha is recorded in shas, which the caller owns.
+func prLogins(get waiver.Getter, api, repo string, number int, shas map[string]bool) (logins []string, unlinked bool, err error) {
 	for page := 1; ; page++ {
 		var list []struct {
 			SHA       string                  `json:"sha"`
@@ -298,7 +298,7 @@ func prLogins(get waiver.Getter, api, repo string, number int) (logins []string,
 			Committer *struct{ Login string } `json:"committer"`
 		}
 		if err := get(fmt.Sprintf("%s/repos/%s/pulls/%d/commits?per_page=%d&page=%d", api, repo, number, commitPage, page), &list); err != nil {
-			return nil, nil, false, &UnreadError{"the pull request's commits", err}
+			return nil, false, &UnreadError{"the pull request's commits", err}
 		}
 		for _, c := range list {
 			if c.SHA != "" {
@@ -313,10 +313,10 @@ func prLogins(get waiver.Getter, api, repo string, number int) (logins []string,
 			}
 		}
 		if len(list) < commitPage {
-			return logins, shas, unlinked, nil
+			return logins, unlinked, nil
 		}
 		if page == maxCommitPages {
-			return nil, nil, false, &UnreadError{"the pull request's commits", fmt.Errorf("more than %d commits", commitPage*maxCommitPages)}
+			return nil, false, &UnreadError{"the pull request's commits", fmt.Errorf("more than %d commits", commitPage*maxCommitPages)}
 		}
 	}
 }
@@ -387,11 +387,11 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw, opener
 	// Every account that could have written the change: a match with any of them
 	// is a self-review, and a commit with no account at all cannot be shown to
 	// differ from the reviewer.
-	others, commits, unlinked, err := prLogins(get, api, repo, number)
+	commits := map[string]bool{}
+	others, unlinked, err := prLogins(get, api, repo, number, commits)
 	if err != nil {
-		return Result{}, err // UNREAD commits: no supersede can be judged either
+		return Result{}, err
 	}
-	commits[headSHA] = true
 	others = append(others, commit.Author.Login, commit.Committer.Login, opener)
 	unlinked = unlinked || commit.Author.Login == "" || commit.Committer.Login == ""
 	same := false

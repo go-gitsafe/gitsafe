@@ -341,16 +341,17 @@ func foldTokens(body string) []string {
 // defect(s), changes, reject(ed), or the words "do not merge" in a row. Whole words
 // only: "not blocking", "blocks already" and "no code change" are prose.
 func refusalWord(body string) bool {
-	toks := foldTokens(body)
-	for i, t := range toks {
+	var two, one string // the two tokens before t: no index arithmetic to be off by one
+	for _, t := range foldTokens(body) {
 		switch t {
 		case "block", "defect", "defects", "changes", "reject", "rejected":
 			return true
-		case "do", "don":
-			if i+2 < len(toks) && (toks[i+1] == "not" || toks[i+1] == "t") && toks[i+2] == "merge" {
+		case "merge":
+			if (two == "do" || two == "don") && (one == "not" || one == "t") {
 				return true
 			}
 		}
+		two, one = one, t
 	}
 	return false
 }
