@@ -104,6 +104,12 @@ func TestConditionalOrUnbackedApprovalRefuses(t *testing.T) {
 		"probe no space":           hdr + clean + "Verdict: APPROVE.Not ready.\n",
 		"probe version dot":        hdr + clean + "Verdict: APPROVE. v1.2 not ready.\n",
 		"probe curly dont":         hdr + clean + "Verdict: APPROVE. Fine. We don’t ship this.\n",
+		"cannot merge":             hdr + clean + "Verdict: APPROVE. Fine. Cannot merge.\n",
+		"can not ship":             hdr + clean + "Verdict: APPROVE. Fine. We can not ship it.\n",
+		"not yet":                  hdr + clean + "Verdict: APPROVE. Not yet.\n",
+		"no":                       hdr + clean + "Verdict: APPROVE. No.\n",
+		"never":                    hdr + clean + "Verdict: APPROVE. Fine. Never.\n",
+		"needs another pass":       hdr + clean + "Verdict: APPROVE. Needs another pass.\n",
 		"stray line first":         hdr + clean + "Verdict: LGTM maybe\nVerdict: APPROVE. Fine.\n",
 		"unparsed words differ":    hdr + "Verdict: MERGE\nVerdict: APPROVE. Fine.\nVerdict: MERGE. Fine.\n",
 	} {

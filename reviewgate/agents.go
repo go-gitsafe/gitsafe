@@ -365,12 +365,12 @@ func refusalWord(body string) bool {
 // Whole words, after foldTokens; "don't" folds to "don", "t". This prose scan is
 // best-effort defence in depth: the authority is the clean superseding review.
 var hedgeStrong = map[string]bool{
-	"retract": true, "retracted": true, "retracts": true, "conditional": true, "premature": true,
+	"needs": true, "retract": true, "retracted": true, "retracts": true, "conditional": true, "premature": true,
 	"never": true, "don": true, "without": true, "unless": true, "until": true,
 	"but": true, "however": true, "if": true, "after": true, "before": true,
 	"once": true, "pending": true, "except": true, "wait": true, "hold": true,
 }
-var hedgeNegator = map[string]bool{"not": true, "no": true, "never": true, "t": true}
+var hedgeNegator = map[string]bool{"not": true, "no": true, "never": true, "t": true, "cannot": true}
 
 // actionWord says token is about merging, readiness, landing, shipping,
 // approving or releasing (stems and inflections).
@@ -388,12 +388,13 @@ func actionWord(t string) bool {
 
 // hedgedSentence says one sentence holds a negator and an action word.
 func hedgedSentence(s string) bool {
-	neg, act := false, false
+	neg, act, only := false, false, true // only: nothing but negators and "yet"
 	for _, t := range foldTokens(s) {
 		neg = neg || hedgeNegator[t]
 		act = act || actionWord(t)
+		only = only && (hedgeNegator[t] || t == "yet")
 	}
-	return neg && act
+	return neg && (act || only)
 }
 
 // hedged says the text after an approving word negates or conditions it: a
