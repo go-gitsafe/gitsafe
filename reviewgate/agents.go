@@ -31,6 +31,13 @@ package reviewgate
 // an explicit `Reviewer-agent:` line, equal, from the same account. A `Reviewed-by`
 // line names a model, not an agent, and is never an identity. See supersedable.
 //
+// Second exception (go-gitsafe/gitsafe, apfs#87): a linked comment with a Verdict
+// line that cannot be parsed ("**Verdict: APPROVE.** This commit answers...") is
+// skipped, and named, when its other Verdict lines are approving and agree, none
+// of them nor the unparseable line holds BLOCK, DEFECT or CHANGES, it is bound to
+// the head or an older full SHA, and the same three conditions as above hold
+// (same account, equal explicit Reviewer-agent). See supersedableUnparseable.
+//
 // Third-party text reaches a public stamp, so only what the alphabet admits is
 // ever printed, and the models in code spans.
 
@@ -178,12 +185,18 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		// that stays linked blocks: link only the verdicts of the head).
 		_, verr := verdict(it.Body, headSHA)
 		why, superseded := "", false
-		if verr != nil && !errors.Is(verr, errNoVerdict) && onlyStale(it.Body) {
+		if verr != nil && !errors.Is(verr, errNoVerdict) {
 			here := r.kind == "review" ||
 				(r.kind == "comment" && strings.HasSuffix(it.IssueURL, fmt.Sprintf("/issues/%d", number))) ||
 				(r.kind == "inline" && strings.HasSuffix(it.PullURL, fmt.Sprintf("/pulls/%d", number)))
-			why, superseded = supersedable(it, res.Reviewer, headSHA, sumID)
-			superseded = superseded && here
+			switch {
+			case onlyStale(it.Body):
+				why, superseded = supersedable(it, res.Reviewer, headSHA, sumID)
+				superseded = superseded && here
+			case unparseableApproval(it.Body):
+				why, superseded = supersedableUnparseable(it, res.Reviewer, headSHA, sumID)
+				superseded = superseded && here
+			}
 		}
 		if superseded {
 			// Named in the output, never counted as an agent verdict.
@@ -282,6 +295,70 @@ func supersedable(it item, reviewer, head, citingID string) (why string, ok bool
 	}
 	if it.User.Login == "" || !strings.EqualFold(it.User.Login, reviewer) {
 		return " (bound to an older head, but written by another account than the citing review)", false
+	}
+	return "", true
+}
+
+// staleWord is a blocking or change-requesting word in capitals, anywhere in an
+// unparseable verdict line: such a line is never read as prose that can be skipped.
+var staleWord = regexp.MustCompile(`\b(BLOCK|DEFECT|CHANGES)\b`)
+
+// unparseableApproval says the Verdict lines of body are, besides at least one
+// line that cannot be parsed, only approving lines that agree in word: it holds
+// no BLOCK, DEFECT or CHANGES, neither as a verdict word nor as a capitalised word
+// inside the unparseable line, and no approving word that differs from another.
+// A body with no unparseable line, or no approving line, is not one.
+func unparseableApproval(body string) bool {
+	rests := verdictRests(body)
+	word, unparsed := "", false
+	for _, raw := range rests {
+		w, _ := splitVerdict(raw)
+		switch {
+		case raw == tooBig || w == "CHANGES" || blocking[w]:
+			return false
+		case approving[w]:
+			if word != "" && w != word {
+				return false // parseable verdicts disagree
+			}
+			word = w
+		default:
+			if staleWord.MatchString(raw) {
+				return false
+			}
+			unparsed = true
+		}
+	}
+	return unparsed && word != ""
+}
+
+// supersedableUnparseable says whether a linked comment that holds an unparseable
+// Verdict line (see unparseableApproval) is superseded by the cited review. ALL
+// must hold: it is bound to the head or to an older full SHA, never to an
+// abbreviation of the head alone; both comments carry an explicit
+// `Reviewer-agent:` line and the two are equal; it is written by the same account
+// as the cited review. why is a refusal's suffix naming what is missing.
+func supersedableUnparseable(it item, reviewer, head, citingID string) (why string, ok bool) {
+	bound := false
+	for _, run := range hexRuns.FindAllString(strings.ToLower(it.Body), -1) {
+		switch {
+		case run == head, len(run) == 40:
+			bound = true
+		case len(run) >= 7 && strings.HasPrefix(head, run):
+			return " (its verdict line cannot be parsed, and the comment names only an abbreviation of the head: it cannot be shown bound to the head or an older commit)", false
+		}
+	}
+	if !bound {
+		return " (its verdict line cannot be parsed, and the comment names no full SHA: it cannot be shown bound to the head or an older commit)", false
+	}
+	own := agentIdentity(it.Body)
+	if own == "" || citingID == "" {
+		return " (its verdict line cannot be parsed, and the Reviewer-agent identity is missing on this comment or on the citing review, so it cannot be shown superseded; a `Reviewed-by` line names a model, not an agent)", false
+	}
+	if own != citingID {
+		return " (its verdict line cannot be parsed, and its Reviewer-agent differs from the citing review's: another agent's comment is not superseded)", false
+	}
+	if it.User.Login == "" || !strings.EqualFold(it.User.Login, reviewer) {
+		return " (its verdict line cannot be parsed, and it is written by another account than the citing review)", false
 	}
 	return "", true
 }
