@@ -289,9 +289,11 @@ const (
 // paginated) and returns the logins of all their authors and committers. unlinked
 // is true when some author or committer is null: an e-mail that matches no account
 // cannot be shown to differ from the reviewer.
-func prLogins(get waiver.Getter, api, repo string, number int) (logins []string, unlinked bool, err error) {
+// Every commit's lowercase sha is recorded in shas, which the caller owns.
+func prLogins(get waiver.Getter, api, repo string, number int, shas map[string]bool) (logins []string, unlinked bool, err error) {
 	for page := 1; ; page++ {
 		var list []struct {
+			SHA       string                  `json:"sha"`
 			Author    *struct{ Login string } `json:"author"`
 			Committer *struct{ Login string } `json:"committer"`
 		}
@@ -299,6 +301,9 @@ func prLogins(get waiver.Getter, api, repo string, number int) (logins []string,
 			return nil, false, &UnreadError{"the pull request's commits", err}
 		}
 		for _, c := range list {
+			if c.SHA != "" {
+				shas[strings.ToLower(c.SHA)] = true
+			}
 			for _, a := range []*struct{ Login string }{c.Author, c.Committer} {
 				if a == nil || a.Login == "" {
 					unlinked = true
@@ -382,7 +387,8 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw, opener
 	// Every account that could have written the change: a match with any of them
 	// is a self-review, and a commit with no account at all cannot be shown to
 	// differ from the reviewer.
-	others, unlinked, err := prLogins(get, api, repo, number)
+	commits := map[string]bool{}
+	others, unlinked, err := prLogins(get, api, repo, number, commits)
 	if err != nil {
 		return Result{}, err
 	}
@@ -403,7 +409,7 @@ func Check(get waiver.Getter, api, repo string, number int, headSHA, raw, opener
 		if !same {
 			break
 		}
-		if res, err = upgrade(get, api, repo, number, headSHA, raw, it.Body, res); err != nil {
+		if res, err = upgrade(get, api, repo, number, headSHA, raw, it.Body, commits, res); err != nil {
 			return Result{}, err
 		}
 	case !same:

@@ -19,9 +19,12 @@ const (
 
 // fake is GitHub, for the three kinds of review URL and the head commit.
 type fake struct {
-	commitAuthor string // "" answers author:null
-	commitStatus int
-	items        map[string]map[string]any // path under /repos/o/r/ -> object
+	commitAuthor  string // "" answers author:null
+	commitStatus  int
+	commitsStatus int                       // when set, the pull request's commit list answers it
+	shas          []string                  // commits of the pull request, by sha
+	rawCommits    []byte                    // when set, the pull request's commit list verbatim
+	items         map[string]map[string]any // path under /repos/o/r/ -> object
 }
 
 func (f *fake) serve(t *testing.T) string {
@@ -29,14 +32,26 @@ func (f *fake) serve(t *testing.T) string {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/repos/o/r/")
 		if path == "pulls/7/commits" {
+			if f.commitsStatus != 0 {
+				w.WriteHeader(f.commitsStatus)
+				return
+			}
+			if f.rawCommits != nil {
+				_, _ = w.Write(f.rawCommits)
+				return
+			}
 			var a any
 			if f.commitAuthor != "" {
 				a = map[string]any{"login": f.commitAuthor}
 			}
-			_ = json.NewEncoder(w).Encode([]any{map[string]any{"author": a, "committer": a}})
+			list := []any{map[string]any{"author": a, "committer": a}}
+			for _, s := range f.shas {
+				list = append(list, map[string]any{"sha": s, "author": a, "committer": a})
+			}
+			_ = json.NewEncoder(w).Encode(list)
 			return
 		}
-		if path == "commits/"+head {
+		if strings.HasPrefix(path, "commits/") {
 			if f.commitStatus != 0 {
 				w.WriteHeader(f.commitStatus)
 				return
@@ -84,7 +99,7 @@ func run(t *testing.T, f *fake, url string) (Result, error) {
 }
 
 func newFake(items map[string]map[string]any) *fake {
-	return &fake{commitAuthor: author, items: items}
+	return &fake{commitAuthor: author, items: items, shas: []string{head, old, stale}}
 }
 
 const rv = prURL + "#pullrequestreview-11"
