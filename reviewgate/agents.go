@@ -305,9 +305,11 @@ func supersedable(it item, reviewer, head, citingID string, commits map[string]b
 }
 
 // approvingStart is the ONLY shape of an unparseable Verdict value that may be
-// skipped: an upper-case approving word, then a character that is neither a letter,
-// a digit, `_` nor `-` (so `APPROVE. ...` but not `APPROVED`, `MERGE-NOT`).
-var approvingStart = regexp.MustCompile(`^(APPROVE|MERGE-OK|MERGE|SOUND)([^\pL\pN_-]|$)`)
+// skipped: an upper-case approving word, then `.` or `!` (emphasis is already
+// stripped) or the end of the line, and anything after that. So `APPROVE. The
+// diff is limited...` restates an approval, but `MERGE after the fix`,
+// `APPROVE if CI passes`, `APPROVE, but...`, `APPROVED` and `MERGE-NOT` do not.
+var approvingStart = regexp.MustCompile(`^(APPROVE|MERGE-OK|MERGE|SOUND)([.!]|$)`)
 
 // confusable maps letters that look like a Latin one (Cyrillic, Greek) to it, for
 // the refusal-word scan only.
@@ -359,11 +361,11 @@ func refusalWord(body string) bool {
 // unparseableApproval says the Verdict lines of body are, besides at least one
 // line that cannot be parsed, only approving lines that agree in word; that every
 // unparseable line BEGINS with an approving word (approvingStart: an allow-list,
-// every other value refuses); and that no refusal word appears anywhere in the body
+// every other value refuses) that a clean line of the same body repeats; and that no refusal word appears anywhere in the body
 // (refusalWord). A body with no unparseable line, or no approving line, is not one.
 func unparseableApproval(body string) bool {
 	rests := verdictRests(body)
-	word, unparsed := "", false
+	word, unparsed := "", ""
 	for _, raw := range rests {
 		w, _ := splitVerdict(raw)
 		switch {
@@ -375,13 +377,15 @@ func unparseableApproval(body string) bool {
 			}
 			word = w
 		default:
-			if !approvingStart.MatchString(raw) {
+			m := approvingStart.FindStringSubmatch(raw)
+			if m == nil || (unparsed != "" && unparsed != m[1]) {
 				return false
 			}
-			unparsed = true
+			unparsed = m[1]
 		}
 	}
-	return unparsed && word != "" && !refusalWord(body)
+	// The unparseable line only restates a clean one: same word, same comment.
+	return unparsed != "" && unparsed == word && !refusalWord(body)
 }
 
 // supersedableUnparseable says whether a linked comment that holds an unparseable
@@ -391,17 +395,16 @@ func unparseableApproval(body string) bool {
 // `Reviewer-agent:` line and the two are equal; it is written by the same account
 // as the cited review. why is a refusal's suffix naming what is missing.
 func supersedableUnparseable(it item, reviewer, head, citingID string, commits map[string]bool) (why string, ok bool) {
+	// An abbreviation binds nothing but refuses nothing either: only a full SHA of
+	// the head or of a commit of the pull request binds the comment.
 	bound := false
 	for _, run := range hexRuns.FindAllString(strings.ToLower(it.Body), -1) {
-		switch {
-		case run == head, len(run) == 40 && commits[run]:
+		if run == head || (len(run) == 40 && commits[run]) {
 			bound = true
-		case len(run) >= 7 && strings.HasPrefix(head, run):
-			return " (its verdict line cannot be parsed, and the comment names only an abbreviation of the head: it cannot be shown bound to the head or an older commit)", false
 		}
 	}
 	if !bound {
-		return " (its verdict line cannot be parsed, and the comment names no full SHA that is the head or a commit of this pull request: it cannot be shown bound to the head or an older commit)", false
+		return " (its verdict line cannot be parsed, and the comment names no full SHA that is the head or a commit of this pull request (an abbreviation does not bind it): it cannot be shown bound to the head or an older commit)", false
 	}
 	own := agentIdentity(it.Body)
 	if own == "" || citingID == "" {

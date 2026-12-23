@@ -23,6 +23,7 @@ type fake struct {
 	commitStatus  int
 	commitsStatus int                       // when set, the pull request's commit list answers it
 	shas          []string                  // commits of the pull request, by sha
+	rawCommits    []byte                    // when set, the pull request's commit list verbatim
 	items         map[string]map[string]any // path under /repos/o/r/ -> object
 }
 
@@ -33,6 +34,10 @@ func (f *fake) serve(t *testing.T) string {
 		if path == "pulls/7/commits" {
 			if f.commitsStatus != 0 {
 				w.WriteHeader(f.commitsStatus)
+				return
+			}
+			if f.rawCommits != nil {
+				_, _ = w.Write(f.rawCommits)
 				return
 			}
 			var a any
@@ -46,7 +51,7 @@ func (f *fake) serve(t *testing.T) string {
 			_ = json.NewEncoder(w).Encode(list)
 			return
 		}
-		if path == "commits/"+head {
+		if strings.HasPrefix(path, "commits/") {
 			if f.commitStatus != 0 {
 				w.WriteHeader(f.commitStatus)
 				return
