@@ -92,7 +92,7 @@ func TestTruncatedBlobUnderATaggedTreeRefuses(t *testing.T) {
 }
 
 // git writes six fields for `git push origin "HEAD@{0 seconds ago}:refs/heads/x"`;
-// protect.Parse skips such a line, and the judge must not.
+// the judge reads it with ParseAll.
 func TestALocalRefWithSpacesIsJudged(t *testing.T) {
 	run := repoT(t)
 	sha := commitFile(t, run, "a.txt", "a\n", "fix "+synthID("mpqr"))
