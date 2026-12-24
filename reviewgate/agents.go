@@ -315,6 +315,7 @@ var approvingStart = regexp.MustCompile(`^(APPROVE|MERGE-OK|MERGE|SOUND)([.!]|$)
 // the refusal-word scan only.
 var confusable = map[rune]rune{
 	'а': 'a', 'в': 'b', 'с': 'c', 'е': 'e', 'н': 'h', 'і': 'i', 'к': 'k', 'м': 'm', 'о': 'o', 'р': 'p', 'ѕ': 's', 'т': 't', 'х': 'x', 'ү': 'y',
+	'ı': 'i', // dotless i: Turkish lower case of I, so "WAITING" folds either way
 	'α': 'a', 'β': 'b', 'ε': 'e', 'η': 'n', 'ι': 'i', 'κ': 'k', 'μ': 'u', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x',
 }
 
@@ -367,33 +368,71 @@ func refusalWord(body string) bool {
 var hedgeStrong = map[string]bool{
 	"never": true, "don": true, "without": true, "unless": true, "until": true,
 	"but": true, "however": true, "if": true, "after": true, "before": true,
-	"once": true, "pending": true, "held": true,
+	"once": true, "pending": true,
+	// words that hedge on their own, whatever follows
+	"needs": true, "wait": true, "hold": true, "conditional": true, "except": true, "excepting": true,
+	"premature": true, "prematurely": true,
+	"await": true, "awaits": true, "awaited": true, "awaiting": true,
+	"retract": true, "retracts": true, "retracted": true, "retracting": true,
 }
 
-// hedgeStems are the stems of the hedge words that inflect: a token is a hedge
-// when it is a stem followed by nothing or by one of hedgeSuffixes, so need,
-// needs, needed, needing, and retract, retracted, retraction... are one word each,
-// whatever the case (foldTokens lower-cases). One rule instead of a spelling per
-// form: a new inflection needs no new entry. A suffix list that names only
-// inflections keeps "waiter", "holder" and "neediness" description.
-var hedgeStems = []string{"need", "retract", "wait", "hold", "except", "condition", "premature"}
+// hedgeLemma maps the inflected forms of the verbs that hedge only inside a
+// construction to their lemma. Ordinary review words ("the invariant holds", "no
+// rebase needed", "the test waits for it") hedge nowhere by themselves, so the
+// verb is inflected but the CONSTRUCTION decides (hedgePhrase).
+var hedgeLemma = map[string]string{
+	"need": "need", "needs": "need", "needed": "need", "needing": "need",
+	"require": "require", "requires": "require", "required": "require", "requiring": "require",
+	"wait": "wait", "waits": "wait", "waited": "wait", "waiting": "wait",
+	"hold": "hold", "holds": "hold", "holding": "hold", "held": "hold",
+	"conditionally": "conditionally",
+	"subject":       "subject",
+	"on":            "on", "pre": "pre",
+}
 
-var hedgeSuffixes = []string{"", "s", "es", "d", "ed", "ing", "ion", "ions", "al", "ally", "ly"}
-
-// hedgeInflected says token is a hedge stem in one of its inflections.
-func hedgeInflected(t string) bool {
-	for _, stem := range hedgeStems {
-		rest, ok := strings.CutPrefix(t, stem)
-		if !ok {
-			continue
-		}
-		for _, suf := range hedgeSuffixes {
-			if rest == suf {
-				return true
-			}
-		}
+var (
+	hedgeQuant = map[string]bool{"another": true, "more": true, "further": true, "additional": true, "extra": true, "second": true, "one": true, "a": true}
+	hedgeRound = map[string]bool{
+		"pass": true, "passes": true, "look": true, "looks": true, "review": true, "reviews": true,
+		"round": true, "rounds": true, "iteration": true, "iterations": true,
 	}
-	return false
+)
+
+// hedgePhrase says the tokens at toks[i:] open a hedge construction: need or
+// require + a quantifier + a pass/look/review/round ("Need another pass", "Needed
+// one more review", "Requires a second look"); waiting/waited/wait + for/on; on
+// hold; hold/holding/held + off/back/until/on; conditionally + on/upon; subject
+// to; except + that/for; pre-mature. toks are foldTokens output (lower case).
+func hedgePhrase(toks []string, i int) bool {
+	at := func(j int) string {
+		if j < len(toks) {
+			return toks[j]
+		}
+		return ""
+	}
+	n1, n2, n3 := at(i+1), at(i+2), at(i+3)
+	switch hedgeLemma[toks[i]] {
+	case "need", "require":
+		if !hedgeQuant[n1] {
+			return false
+		}
+		return hedgeRound[n2] || (hedgeQuant[n2] && hedgeRound[n3])
+	case "wait":
+		// "waits for the goroutine" describes code; only a progressive or past
+		// form of a review waiting on something is a hedge.
+		return (toks[i] == "waiting" || toks[i] == "waited") && (n1 == "for" || n1 == "on")
+	case "hold":
+		return (toks[i] != "holds") && (n1 == "off" || n1 == "back" || n1 == "until" || n1 == "on")
+	case "on":
+		return n1 == "hold"
+	case "conditionally":
+		return n1 == "on" || n1 == "upon"
+	case "subject":
+		return n1 == "to"
+	case "pre":
+		return n1 == "mature"
+	}
+	return toks[i] == "except" && (n1 == "that" || n1 == "for")
 }
 
 var hedgeNegator = map[string]bool{"not": true, "no": true, "never": true, "t": true, "cannot": true}
@@ -412,10 +451,16 @@ func actionWord(t string) bool {
 	return false
 }
 
-// hedgedSentence says one sentence holds a negator and an action word.
+// hedgedSentence says one sentence holds a hedge word or construction
+// (hedgeStrong, hedgePhrase), or a negator and an action word. Every hedge rule
+// is scoped to ONE sentence: a construction never spans a sentence end.
 func hedgedSentence(s string) bool {
 	neg, act, only := false, false, true // only: nothing but negators and "yet"
-	for _, t := range foldTokens(s) {
+	toks := foldTokens(s)
+	for i, t := range toks {
+		if hedgeStrong[t] || hedgePhrase(toks, i) {
+			return true
+		}
 		neg = neg || hedgeNegator[t]
 		act = act || actionWord(t)
 		only = only && (hedgeNegator[t] || t == "yet")
@@ -428,11 +473,6 @@ func hedgedSentence(s string) bool {
 // sentence. A sentence ends at `.`, `!` or `?` followed by white space or the end
 // of the text, so "v1.2 not ready" is one sentence.
 func hedged(tail string) bool {
-	for _, t := range foldTokens(tail) {
-		if hedgeStrong[t] || hedgeInflected(t) {
-			return true
-		}
-	}
 	start := 0
 	for i, r := range tail {
 		if r != '.' && r != '!' && r != '?' {

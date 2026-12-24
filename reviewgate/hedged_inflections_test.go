@@ -2,28 +2,38 @@ package reviewgate
 
 import "testing"
 
-// A hedge word is recognised in every English inflection (number, tense, case),
-// not by a fixed list of spellings (gitsafe#248 follow-up).
-func TestHedgedRecognisesInflections(t *testing.T) {
+// A hedge CONSTRUCTION is recognised in every inflection of its verb, in any case
+// (gitsafe#248 follow-up). Every row fails on main except those marked (main).
+func TestHedgedRecognisesConstructions(t *testing.T) {
 	for _, tail := range []string{
 		". Need another pass.",
 		". NEED more passes.",
 		". Needed another pass.",
-		". Needing another pass.",
-		". Needs another pass.",
-		". Retract this.",
+		". Needing one more review.",
+		". Needs another pass.", // (main)
+		". Requires another pass.",
+		". Required a second look.",
+		". Retract this.", // (main)
 		". Retracting this.",
 		". Fine. Waiting for L2.",
-		". Fine. Waits for L2.",
-		". Fine. Waited for L2.",
+		". Fine. Waited on L2.",
+		". Fine. Wait for L2.", // (main)
+		". Awaiting L2.",
+		". Awaits L2.",
+		". Fine. On hold.",
+		". Fine. Hold off.",
 		". Fine. Holding until later.",
-		". Fine. Holds for now.",
 		". Fine. Held back.",
-		". Fine. Conditionally.",
-		". Fine. Conditions apply.",
-		". Fine. Prematurely.",
-		". Fine. With one exception.",
+		". Fine. Conditionally on L2.",
+		". Conditional on L2.", // (main)
+		". Subject to L2.",
 		". Fine. Excepting L2.",
+		". Fine. Except that L2 is open.",
+		". Fine. Except for L2.",
+		". Fine. Prematurely.",
+		". Pre-mature.",
+		". Waıting for L2.", // dotless i
+		". WAITING FOR L2.",
 	} {
 		if !hedged(tail) {
 			t.Errorf("%q: not hedged", tail)
@@ -31,35 +41,66 @@ func TestHedgedRecognisesInflections(t *testing.T) {
 	}
 }
 
-// Words that merely share letters with a hedge stem are not hedges, and a hedge
-// word in a sentence of its own does not leak into the sentences around it: the
-// negator rule stays sentence-scoped.
-func TestHedgedKeepsDescriptionAndSentenceScope(t *testing.T) {
+// Ordinary review vocabulary is not a hedge (the second review of gitsafe#249):
+// every row is accepted on main too, and must stay so.
+func TestHedgedLeavesHonestVocabularyAlone(t *testing.T) {
 	for _, tail := range []string{
-		". Fine.",
+		". The invariant holds.",
+		". The bound holds on 32-bit.",
+		". No rebase needed.",
+		". Nothing else needed.",
+		". The race condition is fixed.",
+		". Error conditions are handled.",
+		". Exception handling is correct.",
+		". No exceptions.",
+		". The test waits for the goroutine.",
+		". Conditionally compiled code is covered.",
+		". retraction-free",
 		". The waiter and the holder agree.",
 		". Neediness is not an issue here.",
 		". Documented as not covered.",
 		". Fine on v1.2, no regressions.",
-		". No. Merge is fine.",
 	} {
-		if tail == ". No. Merge is fine." {
-			if !hedged(tail) { // "No." alone is a hedge: sentence-scoped, own sentence
-				t.Errorf("%q: the lone No. must hedge", tail)
-			}
-			continue
-		}
 		if hedged(tail) {
 			t.Errorf("%q: hedged", tail)
 		}
 	}
-	// A negator in one sentence and an action word in the next do not combine.
+}
+
+// A construction never spans a sentence end, and a negator in one sentence does
+// not combine with an action word in the next.
+func TestHedgedIsSentenceScoped(t *testing.T) {
 	for _, tail := range []string{
+		". Need. Another pass.",
+		". Subject. To L2.",
+		". On. Holds steady.",
 		". Not covered here. Merge is fine.",
 		". Merge is fine. Not covered here.",
 	} {
 		if hedged(tail) {
-			t.Errorf("%q: cross-sentence negator and action word combined", tail)
+			t.Errorf("%q: a rule crossed a sentence", tail)
+		}
+	}
+	if !hedged(". No. Merge is fine.") {
+		t.Errorf("a lone No. is a hedge")
+	}
+}
+
+// End to end: the reported miss is refused, honest vocabulary stays supersedable.
+// The first row fails on main.
+func TestSupersedeEndToEndInflections(t *testing.T) {
+	hdr := head + "\nReviewer-agent: " + agentAP + "\n"
+	const clean = "Verdict: APPROVE\n"
+	if unparseableApproval(hdr + clean + "Verdict: APPROVE. Need another pass.\n") {
+		t.Error("Need another pass: classified as skippable")
+	}
+	for _, line := range []string{
+		"Verdict: APPROVE. The invariant holds.\n",
+		"Verdict: APPROVE. No rebase needed.\n",
+		"Verdict: APPROVE. The race condition is fixed. No exceptions.\n",
+	} {
+		if !unparseableApproval(hdr + clean + line) {
+			t.Errorf("%q: refused", line)
 		}
 	}
 }
