@@ -80,6 +80,8 @@ func TestHedgedLeavesHonestVocabularyAlone(t *testing.T) {
 		". Nothing else needs changing.",
 		". No wait is introduced.",
 		". The worker waits for the goroutine.",
+		". The job waits.",
+		". The job is waiting in a queue.",
 		". Needed for review.",
 		". Needed the review summary.",
 		". Needed for a pass of the linter.",

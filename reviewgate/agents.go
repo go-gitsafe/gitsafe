@@ -454,7 +454,7 @@ func hedgePhrase(toks []string, i int) bool {
 		if i == 0 && toks[i] == "wait" {
 			return true
 		}
-		if toks[i] == "waits" || (n1 != "for" && n1 != "on" && n1 != "until") {
+		if n1 != "for" && n1 != "on" && n1 != "until" {
 			return toks[i] == "waiting" && n1 == ""
 		}
 		return hedgeObject(toks, i+2, true)
