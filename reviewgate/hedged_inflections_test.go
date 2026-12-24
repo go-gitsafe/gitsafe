@@ -48,6 +48,17 @@ func TestHedgedRecognisesConstructions(t *testing.T) {
 		". Merging now would be premature.",
 		". Hold until CI.",
 		". Requires a second pass.",
+		// round 4: refused on main, must stay refused
+		". Needs a rebase.",
+		". Needs review.",
+		". Needs L2.",
+		". Needs CI green.",
+		". Needs tests.",
+		". Needs sign-off.",
+		". Needs to be rebased.",
+		". Fine, wait for the benchmarks.",
+		". Premature, the API is unsettled.",
+		". Premature: API unsettled.",
 	} {
 		if !hedged(tail) {
 			t.Errorf("%q: not hedged", tail)

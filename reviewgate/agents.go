@@ -441,8 +441,10 @@ func hedgePhrase(toks []string, i int) bool {
 	n1, n2, n3 := at(i+1), at(i+2), at(i+3)
 	switch hedgeLemma[toks[i]] {
 	case "need", "require":
-		if toks[i] == "needs" && (n1 == "work" || n1 == "changes" || n1 == "fixes") {
-			return true // "needs work": a review-directed object
+		// "Needs a rebase", "Needs review", "Needs to be rebased" hedge as on main;
+		// only a negator before it ("Nothing else needs changing") clears it.
+		if toks[i] == "needs" && !hedgeNegated(toks, i) {
+			return true
 		}
 		if n1 == "a" || n1 == "one" { // "a second look", "one more review"
 			n1, n2, n3 = n2, n3, at(i+4)
@@ -452,7 +454,10 @@ func hedgePhrase(toks []string, i int) bool {
 		// "waits for the goroutine" and "no wait is introduced" describe code. A
 		// hedge is an imperative at the sentence start, or waiting/waited/wait on
 		// a review noun (or on nothing at all).
-		if i == 0 && toks[i] == "wait" {
+		// The bare verb "wait" hedges as on main ("Fine, wait for the benchmarks"),
+		// unless a negator or determiner stands right before it ("No wait is
+		// introduced", "a wait").
+		if toks[i] == "wait" && (i == 0 || !(hedgeNegator[toks[i-1]] || toks[i-1] == "nothing" || hedgeDet[toks[i-1]])) {
 			return true
 		}
 		if n1 != "for" && n1 != "on" && n1 != "until" {
@@ -462,8 +467,12 @@ func hedgePhrase(toks []string, i int) bool {
 	case "await":
 		return hedgeObject(toks, i+1, true)
 	case "premature":
-		// "returns prematurely" describes code; premature approving or merging
-		// is a hedge, and so is the word alone.
+		// The adjective hedges on its own ("Premature, the API is unsettled");
+		// the adverb "returns prematurely" describes code unless the sentence is
+		// about approving or merging, or is the word alone.
+		if toks[i] == "premature" {
+			return true
+		}
 		for _, t := range toks {
 			if actionWord(t) {
 				return true
@@ -483,6 +492,16 @@ func hedgePhrase(toks []string, i int) bool {
 }
 
 var hedgeNegator = map[string]bool{"not": true, "no": true, "never": true, "t": true, "cannot": true}
+
+// hedgeNegated says a negator (or "nothing") stands before toks[i] in its sentence.
+func hedgeNegated(toks []string, i int) bool {
+	for _, t := range toks[:i] {
+		if hedgeNegator[t] || t == "nothing" {
+			return true
+		}
+	}
+	return false
+}
 
 // actionWord says token is about merging, readiness, landing, shipping,
 // approving or releasing (stems and inflections).
