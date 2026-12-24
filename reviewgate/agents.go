@@ -472,9 +472,7 @@ func hedgePhrase(toks []string, i int) bool {
 		return len(toks) == 1
 	case "hold":
 		return (toks[i] != "holds") && (n1 == "off" || n1 == "back" || n1 == "until")
-	case "on":
-		return n1 == "hold"
-	case "conditionally":
+	case "conditionally": // "on hold" needs no case: hold is a hedgeStrong word
 		return n1 == "on" || n1 == "upon"
 	case "subject":
 		return n1 == "to" && hedgeObject(toks, i+2, false)
