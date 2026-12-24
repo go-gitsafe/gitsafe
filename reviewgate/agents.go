@@ -443,6 +443,9 @@ func hedgePhrase(toks []string, i int) bool {
 	case "need", "require":
 		// "Needs a rebase", "Needs review", "Needs to be rebased" hedge as on main;
 		// only a negator before it ("Nothing else needs changing") clears it.
+		if toks[i] == "needs" && (n1 == "work" || n1 == "changes" || n1 == "fixes") {
+			return true // as on main, whatever stands before it
+		}
 		if toks[i] == "needs" && !hedgeNegated(toks, i) {
 			return true
 		}
@@ -493,10 +496,18 @@ func hedgePhrase(toks []string, i int) bool {
 
 var hedgeNegator = map[string]bool{"not": true, "no": true, "never": true, "t": true, "cannot": true}
 
-// hedgeNegated says a negator (or "nothing") stands before toks[i] in its sentence.
+// hedgeNegated says a negator (or "nothing") stands right before toks[i], or one
+// filler word before it ("Nothing else needs changing", "No one needs to wait").
+// Commas are folded away by the tokenizer, so a negator in an earlier clause
+// ("No blockers, needs a rebase") must not clear the hedge: only adjacency counts.
 func hedgeNegated(toks []string, i int) bool {
-	for _, t := range toks[:i] {
-		if hedgeNegator[t] || t == "nothing" {
+	neg := func(t string) bool { return hedgeNegator[t] || t == "nothing" }
+	if i >= 1 && neg(toks[i-1]) {
+		return true
+	}
+	if i >= 2 && neg(toks[i-2]) {
+		switch toks[i-1] {
+		case "else", "one", "more", "further":
 			return true
 		}
 	}

@@ -60,6 +60,18 @@ func TestHedgedRecognisesConstructions(t *testing.T) {
 		". Premature, the API is unsettled.",
 		". Premature: API unsettled.",
 		". Merging prematurely.", // the adverb hedges beside an action word
+		// A negator in an earlier clause does not clear a later needs (round-4 review).
+		". No blockers, needs a rebase.",
+		". No nits, needs CI green.",
+		". Nothing blocking, needs tests.",
+		". Nothing major, needs review.",
+		". Not a blocker, needs a rebase.",
+		". Not much to add; needs a rebase.",
+		". No regressions; still needs L2.",
+		". Cannot reproduce, needs more info.",
+		". No nits, needs work.",
+		". Not bad, needs changes.",
+		". No blockers, needs fixes.",
 	} {
 		if !hedged(tail) {
 			t.Errorf("%q: not hedged", tail)
