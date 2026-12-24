@@ -71,7 +71,20 @@ func (f repo) judge(t *testing.T) (Verdict, error) {
 		b, _ := json.Marshal(map[string]any{"tree": entries, "truncated": f.truncated})
 		return json.Unmarshal(b, into)
 	}
-	return Judge(get, s.URL, "tok", "o/r", "abc")
+	return judged(t, get, s.URL)
+}
+
+// judged is Judge held to its contract: whatever cannot be read is answered with
+// an error, so a crash fails the assertion here and names the input.
+func judged(t *testing.T, get waiver.Getter, api string) (v Verdict, err error) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("Judge of %q crashed where it must refuse: %v", api, r)
+			err = errors.New("crashed")
+		}
+	}()
+	return Judge(get, api, "tok", "o/r", "abc")
 }
 
 // archive is what GitHub's tarball endpoint sends: a gzipped tar with every file
@@ -211,7 +224,7 @@ func TestAnArchiveThatCannotBeAskedFor(t *testing.T) {
 		"http://\x7f":  "invalid control character",
 		"nowhere://gh": "downloading the archive of abc",
 	} {
-		v, err := Judge(get, api, "tok", "o/r", "abc")
+		v, err := judged(t, get, api)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %+v %v, want an error holding %q", api, v, err, want)
 		}
