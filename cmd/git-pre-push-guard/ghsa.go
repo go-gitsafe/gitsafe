@@ -392,7 +392,7 @@ var askRemote = func(url string) *remoteAnswer {
 // "<local ref> <local sha> <remote ref> <remote sha>". The local ref may hold
 // spaces (git push remote "HEAD@{0 seconds ago}:refs/heads/x" writes six
 // fields), so the line is read from the right, as every judge reads it
-// (protect.ParseAll; protect.Parse would skip such a line). A non-blank line
+// (protect.ParseAll). A non-blank line
 // that cannot be read, or an input too long for the scanner, reports ok=false
 // and the caller refuses; run has already refused it, whatever escape is set,
 // before this judge runs.

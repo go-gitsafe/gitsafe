@@ -118,10 +118,14 @@ type options struct {
 	// review and noReview: the REVIEW GATE, see package reviewgate. One of the
 	// two is required; the *Set flags say a flag was given, so an EMPTY value is
 	// refused rather than read as "not given".
-	review      string
-	reviewSet   bool
-	noReview    string
-	noReviewSet bool
+	// commitMessage replaces the squash commit's message (closecheck.go);
+	// commitMessageSet says the flag was given, an empty message being valid.
+	commitMessage    string
+	commitMessageSet bool
+	review           string
+	reviewSet        bool
+	noReview         string
+	noReviewSet      bool
 }
 
 // RootCmd returns the command, for tests to drive with SetArgs/SetOut/SetErr.
@@ -134,6 +138,7 @@ func RootCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.issuesWaiverSet = cmd.Flags().Changed("issues-waiver")
 			o.noReleaseSet = cmd.Flags().Changed("no-release")
+			o.commitMessageSet = cmd.Flags().Changed("commit-message")
 			o.reviewSet = cmd.Flags().Changed("review")
 			o.noReviewSet = cmd.Flags().Changed("no-review")
 			if code := execute(args, o, cmd.OutOrStdout(), cmd.ErrOrStderr()); code != 0 {
@@ -155,6 +160,10 @@ func RootCmd() *cobra.Command {
 		"judged: the record of the local run that stands in for the waived check (required with --waive)")
 	f.StringVar(&o.issuesWaiver, "issues-waiver", "", "merge although the body mentions an open issue without `Closes`/`Fixes`/`Resolves` or `Refs` in front of it; "+
 		"the reason is posted as a comment on the pull request. There is no default and an empty reason is refused")
+	f.StringVar(&o.commitMessage, "commit-message", "", "the squash commit's message (its title stays the pull request's title and number), sent to GitHub in place of the repository's default, "+
+		"which is built from the commits' messages. The way out of a closing keyword in a COMMIT message that the pull request's text contradicts: "+
+		"the commits are then not what the merge carries, so they are not judged, and this message is. Needs --squash. "+
+		"The closing-keyword check (a keyword its own sentence denies, or an issue one text closes and another says stays open) is refused with exit 1 and cannot be waived: fix the text")
 	f.StringVar(&o.noRelease, "no-release", "", "merge although this pull request changes Go code (a non-test .go file, go.mod, go.sum) in a module that has vX.Y.Z tags, "+
 		"which `ghrelease OWNER/REPO N vX.Y.Z` would merge AND tag; for a series whose later pull request carries the tag. "+
 		"The reason is printed. There is no default and an empty reason is refused")
@@ -166,7 +175,7 @@ func RootCmd() *cobra.Command {
 		"turns the refusal into a WAIVER stamped on the pull request as merged WITHOUT independent review: an ATTESTATION, not proof of identity. "+
 		"If that summary links 2 to 10 per-agent verdict comments of THIS pull request, all by the summary's own account, each readable, named by the API as on this pull request, bound to the full head SHA, with an approving `Verdict:` line "+
 		"and its own `Reviewer-agent: <id> (<model>)` line (id and model in [A-Za-z0-9._:-], at most 64 characters; distinct ids), the output and the stamp say it was reviewed by N independent adversarial AI agents (attested by those comments, not proven by identity) "+
-		"instead of NOT independent. The first 10 linked comments are always read and a DEFECT, BLOCK or other non-approving verdict in any of them refuses, whatever the order or the account; a comment whose Verdict lines are only DEFECT or CHANGES is skipped, and named in the output, only when it is bound to an older full SHA (no abbreviation of the head), on this pull request, by the citing review's account, and it and the citing review carry the same explicit `Reviewer-agent:` line (a BLOCK, alone or beside them, is never skipped); "+
+		"instead of NOT independent. The first 10 linked comments are always read and a DEFECT, BLOCK or other non-approving verdict in any of them refuses, whatever the order or the account; a comment whose Verdict lines are only DEFECT or CHANGES is skipped, and named in the output, only when it is bound to an older full SHA (no abbreviation of the head), on this pull request, by the citing review's account, and it and the citing review carry the same explicit `Reviewer-agent:` line (a BLOCK, alone or beside them, is never skipped); a comment with an unparseable Verdict line is skipped under the same account and Reviewer-agent conditions only when every such line BEGINS with an upper-case APPROVE, MERGE, MERGE-OK or SOUND followed by `.` or `!` or the end of the line, and the same comment also holds a clean Verdict line with that same word, and the text after the `.` or `!` holds no hedge word (never, don't, without, unless, until, but, however, if, after, before, once, pending, except, wait, hold, retract, conditional, premature, needs; or a negator, not/no/never/n't/cannot/can not, in a sentence that is only negators and yet, or that holds merge, ready, land, ship, approve or release). The authority is the superseding clean review by the same Reviewer-agent on the same head; this prose scan is best-effort defence in depth (any other value, such as `block`, `REJECT`, `DO NOT MERGE`, `MERGE after the fix` or `APPROVE if CI passes`, refuses), its other Verdict lines are approving and agree, no refusal word (block, defect, defects, changes, reject, rejected, do not merge; case, look-alike letters and zero-width characters folded) appears anywhere in its body, and it names the head or a 40-hex SHA that is a commit of this pull request (a random SHA or one of another branch does not count, an abbreviation neither binds nor refuses, and the same holds for the DEFECT/CHANGES case, a deliberate tightening: an older head dropped by a force-push now refuses); "+
 		"with more than 10 links nothing is upgraded; any other doubt (including an unreadable comment, which is ignored) keeps the NOT independent wording. "+
 		"The merge is bound to the reviewed head: the request carries its SHA and the merge is refused if the head moved. "+
 		"A review that cannot be read is UNREAD: refused, exit status 5, never a pass")
@@ -188,6 +197,10 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	}
 	if o.issuesWaiverSet && strings.TrimSpace(o.issuesWaiver) == "" {
 		fmt.Fprintf(stderr, "ghmerge: --issues-waiver needs a reason; there is no default and an empty one is refused\n")
+		return 2
+	}
+	if o.commitMessageSet && !*squash {
+		fmt.Fprintf(stderr, "ghmerge: --commit-message replaces the SQUASH commit's message; with --squash=false every commit is carried as it is\n")
 		return 2
 	}
 	if o.noReleaseSet && strings.TrimSpace(o.noRelease) == "" {
@@ -384,13 +397,28 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	// title, the body AND every commit message, and a squash commit carries the
 	// commits' text to the default branch: a close of ANOTHER repository's item
 	// happens there, whatever this tool's issues gate decided about the body.
-	if why, err := crossCloseRefusal(token, repo, number, pr); err != nil {
-		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — cross-repository close gate: %v\n", repo, number, err)
-		return 1
-	} else if why != "" {
+	squashMsg := o.squashMessage(pr, number)
+	texts, err := prTexts(token, repo, number, pr, squashMsg)
+	if err != nil {
+		// An unreadable listing is not "no commit says anything": exit 5, like
+		// every other thing this tool could not read.
+		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — UNREAD: %v\n", repo, number, err)
+		return reviewgate.ExitUnread
+	}
+	// ⛔ ONE LIST for both gates below: the texts GitHub will read for what is
+	// actually sent, the squash message included (judgedTexts).
+	judged := judgedTexts(texts, squashMsg)
+	if why := crossCloseRefusal(repo, judged); why != "" {
 		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %s\n", repo, number, why)
 		return 1
 	}
+	// ⛔ THE CLOSING-KEYWORD CONSISTENCY GATE. See closecheck.go.
+	closes, why := closeCheck(repo, judged, squashMsg, *squash)
+	if why != "" {
+		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %s\n", repo, number, why)
+		return 1
+	}
+	fmt.Fprint(stdout, closesReport(repo, number, closes))
 	issuesWaived := false
 	if why := verdict.Refusal(); why != "" {
 		if !o.issuesWaiverSet {
@@ -446,7 +474,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		}
 	}
 	// The merge carries the reviewed SHA: GitHub itself refuses (409) a head that moved.
-	mergeSHA, err := merge(token, repo, number, *squash, reviewed)
+	mergeSHA, err := merge(token, repo, number, *squash, reviewed, squashMsg)
 	if err != nil {
 		if len(waived) > 0 || o.noReviewSet || unverified != "" {
 			// The stamp above says "Merged"; correct the record if it did not.
@@ -696,8 +724,11 @@ type pr struct {
 	} `json:"user"`
 	// ChangedFiles is how many files the pull request changes, to tell a file
 	// list read in full from one cut short (see release.go).
-	ChangedFiles int   `json:"changed_files"`
-	Mergeable    *bool `json:"mergeable"`
+	ChangedFiles int `json:"changed_files"`
+	// Commits is how many commits the pull request has, to tell a complete
+	// commit listing from a capped one (closecheck.go). 0 when not reported.
+	Commits   int   `json:"commits"`
+	Mergeable *bool `json:"mergeable"`
 	// MergeableState answers a different question from Mergeable, on the same
 	// object this tool already fetches. Mergeable is "does it apply cleanly";
 	// MergeableState is "may it be merged right now". A pull request behind a
@@ -971,23 +1002,29 @@ func getOnce(token, url string, into any) error {
 
 // merge merges and returns the merge commit's SHA, as GitHub answers it ("" if
 // the answer carried none).
-func merge(token, repo string, number int, squash bool, head string) (sha string, err error) {
+func merge(token, repo string, number int, squash bool, head string, msg *squashMessage) (sha string, err error) {
 	err = retrying(func() error {
 		var e error
-		sha, e = mergeOnce(token, repo, number, squash, head)
+		sha, e = mergeOnce(token, repo, number, squash, head, msg)
 		return e
 	})
 	return sha, err
 }
 
 // mergeOnce sends the merge. head is the commit that was judged: it goes in the
-// request as "sha", so GitHub refuses a head that moved since.
-func mergeOnce(token, repo string, number int, squash bool, head string) (string, error) {
+// request as "sha", so GitHub refuses a head that moved since. msg, when not
+// nil, is the squash commit's title and message (see closecheck.go); nil leaves
+// the choice to the repository's setting.
+func mergeOnce(token, repo string, number int, squash bool, head string, msg *squashMessage) (string, error) {
 	method := "merge"
 	if squash {
 		method = "squash"
 	}
-	body, _ := json.Marshal(map[string]string{"merge_method": method, "sha": head})
+	fields := map[string]string{"merge_method": method, "sha": head}
+	if msg != nil {
+		fields["commit_title"], fields["commit_message"] = msg.Title, msg.Body
+	}
+	body, _ := json.Marshal(fields)
 	req, err := http.NewRequest(http.MethodPut,
 		fmt.Sprintf("%s/repos/%s/pulls/%d/merge", apiBase, repo, number), bytes.NewReader(body))
 	if err != nil {

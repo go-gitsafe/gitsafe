@@ -133,6 +133,10 @@ type options struct {
 	// issuesWaiver is passed to ghmerge's issues gate (see package issuegate).
 	issuesWaiver    string
 	issuesWaiverSet bool
+	// commitMessage is passed to ghmerge: the squash commit's message, which
+	// replaces the commits' messages in the closing-keywords check.
+	commitMessage    string
+	commitMessageSet bool
 	// review and noReview: the REVIEW GATE (package reviewgate), passed to ghmerge
 	// and, for a pull request that is already merged, applied here. One of the two
 	// is required unless -dry-run, which merges and tags nothing.
@@ -166,6 +170,7 @@ func RootCmd() *cobra.Command {
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.issuesWaiverSet = cmd.Flags().Changed("issues-waiver")
+			o.commitMessageSet = cmd.Flags().Changed("commit-message")
 			o.reviewSet = cmd.Flags().Changed("review")
 			o.noReviewSet = cmd.Flags().Changed("no-review")
 			o.noSumdbSet = cmd.Flags().Changed("no-sumdb")
@@ -200,6 +205,8 @@ func RootCmd() *cobra.Command {
 		"Without it a waived check that also failed to start on the default branch merges but is not tagged")
 	f.StringVar(&o.issuesWaiver, "issues-waiver", "", "passed to ghmerge: merge although the body mentions an open issue without Closes/Fixes/Resolves or Refs in front of it; "+
 		"the reason is recorded as a comment on the pull request; an empty reason is refused")
+	f.StringVar(&o.commitMessage, "commit-message", "", "passed to ghmerge: the squash commit's message body. The closing-keywords check then judges the pull request's body and THIS text "+
+		"instead of the commits' messages, so a commit that says Closes #N against a body that says Refs #N is settled without a force push")
 	f.StringVar(&o.review, "review", "", "the REVIEW GATE: the URL of a review or comment on THIS pull request (https://github.com/o/r/pull/N#pullrequestreview-ID, "+
 		"#issuecomment-ID or #discussion_rID) that holds the pull request's full 40-character head SHA, read from the API, and a line "+
 		"`Verdict: MERGE|MERGE-OK|SOUND|APPROVE` (DEFECT or BLOCK refuse; prose is never read), by someone other than the head commit's author; the same account with a line "+
@@ -280,6 +287,17 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		// Before any network call, like --waive: an older ghmerge has no such flag.
 		if out, err := ghmergeHelp(); err != nil || !strings.Contains(out, "--issues-waiver") {
 			fmt.Fprintf(stderr, "ghrelease: the ghmerge on PATH has no issues gate (--issues-waiver), so nothing was asked of GitHub.\n"+
+				"ghrelease: install a current one: GOBIN=~/.local/bin go install github.com/go-gitsafe/gitsafe/cmd/ghmerge@latest\n")
+			return 1
+		}
+	}
+	if o.commitMessageSet {
+		if strings.TrimSpace(o.commitMessage) == "" {
+			fmt.Fprintf(stderr, "ghrelease: --commit-message needs a message; an empty one is refused\n")
+			return 2
+		}
+		if out, err := ghmergeHelp(); err != nil || !strings.Contains(out, "--commit-message") {
+			fmt.Fprintf(stderr, "ghrelease: the ghmerge on PATH has no --commit-message, so nothing was asked of GitHub.\n"+
 				"ghrelease: install a current one: GOBIN=~/.local/bin go install github.com/go-gitsafe/gitsafe/cmd/ghmerge@latest\n")
 			return 1
 		}
@@ -500,7 +518,7 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 		issuesOpen = true
 		fmt.Fprintf(stderr, "ghrelease: the pull request is merged; tagging goes ahead, but the run will exit 1 for the issue above\n")
 	} else if errors.Is(err, errReviewUnread) {
-		fmt.Fprintf(stderr, "ghrelease: not tagging, because the merge did not happen (the review was UNREAD)\n")
+		fmt.Fprintf(stderr, "ghrelease: not tagging, because the merge did not happen (something it had to read was UNREAD: the review, or the pull request's body and commits; ghmerge says which above)\n")
 		return reviewgate.ExitUnread
 	} else if err != nil {
 		// ghmerge has already said why on stderr. Saying it twice would bury
@@ -872,6 +890,9 @@ func mergeFlags(o options) []string {
 	}
 	if o.issuesWaiverSet {
 		f = append(f, "--issues-waiver", o.issuesWaiver)
+	}
+	if o.commitMessageSet {
+		f = append(f, "--commit-message", o.commitMessage)
 	}
 	if o.reviewSet {
 		f = append(f, "--review", o.review)

@@ -31,6 +31,17 @@ package reviewgate
 // an explicit `Reviewer-agent:` line, equal, from the same account. A `Reviewed-by`
 // line names a model, not an agent, and is never an identity. See supersedable.
 //
+// Second exception (go-gitsafe/gitsafe, apfs#87): a linked comment with a Verdict
+// line that cannot be parsed ("**Verdict: APPROVE.** This commit answers...") is
+// skipped, and named, only when EVERY one of its unparseable Verdict lines BEGINS
+// with an approving word (APPROVE, MERGE, MERGE-OK, SOUND, upper-case) followed by
+// a non-word character, its parseable lines are approving and agree, no refusal
+// word (block, defect(s), changes, reject(ed), "do not merge", folded for case,
+// confusable letters and zero-width characters) appears ANYWHERE in the body, it
+// names the head or a 40-hex SHA that is a commit of this pull request, and the
+// same two conditions as above hold (same account, equal explicit Reviewer-agent).
+// Any other unparseable value refuses. See supersedableUnparseable.
+//
 // Third-party text reaches a public stamp, so only what the alphabet admits is
 // ever printed, and the models in code spans.
 
@@ -40,6 +51,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -142,7 +154,7 @@ func canonical(repo string, number int, r ref) string {
 // upgrade tries to show that the unverified review `res`, whose summary is
 // body, rests on per-agent verdict comments. It returns (res, nil) unchanged
 // when it cannot, and an error only to REFUSE (a linked comment blocks).
-func upgrade(get func(string, any) error, api, repo string, number int, headSHA, summaryURL, body string, res Result) (Result, error) {
+func upgrade(get func(string, any) error, api, repo string, number int, headSHA, summaryURL, body string, commits map[string]bool, res Result) (Result, error) {
 	links, allHere := LinkedComments(body, repo, number)
 	self, _ := parse(summaryURL, repo, number)
 	var per []ref
@@ -178,12 +190,18 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		// that stays linked blocks: link only the verdicts of the head).
 		_, verr := verdict(it.Body, headSHA)
 		why, superseded := "", false
-		if verr != nil && !errors.Is(verr, errNoVerdict) && onlyStale(it.Body) {
+		if verr != nil && !errors.Is(verr, errNoVerdict) {
 			here := r.kind == "review" ||
 				(r.kind == "comment" && strings.HasSuffix(it.IssueURL, fmt.Sprintf("/issues/%d", number))) ||
 				(r.kind == "inline" && strings.HasSuffix(it.PullURL, fmt.Sprintf("/pulls/%d", number)))
-			why, superseded = supersedable(it, res.Reviewer, headSHA, sumID)
-			superseded = superseded && here
+			switch {
+			case onlyStale(it.Body):
+				why, superseded = supersedable(it, res.Reviewer, headSHA, sumID, commits)
+				superseded = superseded && here
+			case unparseableApproval(it.Body):
+				why, superseded = supersedableUnparseable(it, res.Reviewer, headSHA, sumID, commits)
+				superseded = superseded && here
+			}
 		}
 		if superseded {
 			// Named in the output, never counted as an agent verdict.
@@ -260,14 +278,14 @@ func agentIdentity(body string) string {
 // it names at least one full 40-hex SHA and none of its hex runs is the head or
 // an abbreviation of it; both comments carry an explicit `Reviewer-agent:` line
 // and the two are equal. why is a refusal's suffix naming what is missing.
-func supersedable(it item, reviewer, head, citingID string) (why string, ok bool) {
+func supersedable(it item, reviewer, head, citingID string, commits map[string]bool) (why string, ok bool) {
 	full := false
 	for _, run := range hexRuns.FindAllString(strings.ToLower(it.Body), -1) {
 		switch {
 		case run == head, len(run) >= 7 && strings.HasPrefix(head, run):
 			return "", false // bound to (or naming) the current head: it applies
-		case len(run) == 40:
-			full = true
+		case len(run) == 40 && commits[run]:
+			full = true // a commit of this pull request, not any 40-hex run
 		}
 	}
 	if !full {
@@ -282,6 +300,190 @@ func supersedable(it item, reviewer, head, citingID string) (why string, ok bool
 	}
 	if it.User.Login == "" || !strings.EqualFold(it.User.Login, reviewer) {
 		return " (bound to an older head, but written by another account than the citing review)", false
+	}
+	return "", true
+}
+
+// approvingStart is the ONLY shape of an unparseable Verdict value that may be
+// skipped: an upper-case approving word, then `.` or `!` (emphasis is already
+// stripped) or the end of the line, and anything after that. So `APPROVE. The
+// diff is limited...` restates an approval, but `MERGE after the fix`,
+// `APPROVE if CI passes`, `APPROVE, but...`, `APPROVED` and `MERGE-NOT` do not.
+var approvingStart = regexp.MustCompile(`^(APPROVE|MERGE-OK|MERGE|SOUND)([.!]|$)`)
+
+// confusable maps letters that look like a Latin one (Cyrillic, Greek) to it, for
+// the refusal-word scan only.
+var confusable = map[rune]rune{
+	'а': 'a', 'в': 'b', 'с': 'c', 'е': 'e', 'н': 'h', 'і': 'i', 'к': 'k', 'м': 'm', 'о': 'o', 'р': 'p', 'ѕ': 's', 'т': 't', 'х': 'x', 'ү': 'y',
+	'α': 'a', 'β': 'b', 'ε': 'e', 'η': 'n', 'ι': 'i', 'κ': 'k', 'μ': 'u', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x',
+}
+
+// foldTokens lower-cases body, drops zero-width and other format characters and
+// combining marks, maps confusable and full-width letters to Latin, and splits on
+// everything that is not a letter or a digit.
+func foldTokens(body string) []string {
+	var b strings.Builder
+	for _, r := range body {
+		switch {
+		case unicode.Is(unicode.Cf, r), unicode.Is(unicode.Mn, r):
+			continue
+		case r >= 0xFF21 && r <= 0xFF3A, r >= 0xFF41 && r <= 0xFF5A:
+			r = r&0x1F | 0x60 // full-width letter -> ASCII lower
+		}
+		r = unicode.ToLower(r)
+		if m, ok := confusable[r]; ok {
+			r = m
+		}
+		b.WriteRune(r)
+	}
+	return strings.FieldsFunc(b.String(), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+}
+
+// refusalWord says body holds, as a whole word after foldTokens, one of block,
+// defect(s), changes, reject(ed), or the words "do not merge" in a row. Whole words
+// only: "not blocking", "blocks already" and "no code change" are prose.
+func refusalWord(body string) bool {
+	var two, one string // the two tokens before t: no index arithmetic to be off by one
+	for _, t := range foldTokens(body) {
+		switch t {
+		case "block", "defect", "defects", "changes", "reject", "rejected":
+			return true
+		case "merge":
+			if (two == "do" || two == "don") && (one == "not" || one == "t") {
+				return true
+			}
+		}
+		two, one = one, t
+	}
+	return false
+}
+
+// hedgeStrong are the words that negate or condition an approval wherever they
+// stand after the approving word. A negator (not, no, never, "n't" = "t") is a
+// hedge only when it shares a SENTENCE with an action word (hedgedSentence):
+// "documented as not covered" is description, "not ready to merge" is not.
+// Whole words, after foldTokens; "don't" folds to "don", "t". This prose scan is
+// best-effort defence in depth: the authority is the clean superseding review.
+var hedgeStrong = map[string]bool{
+	"needs": true, "retract": true, "retracted": true, "retracts": true, "conditional": true, "premature": true,
+	"never": true, "don": true, "without": true, "unless": true, "until": true,
+	"but": true, "however": true, "if": true, "after": true, "before": true,
+	"once": true, "pending": true, "except": true, "wait": true, "hold": true,
+}
+var hedgeNegator = map[string]bool{"not": true, "no": true, "never": true, "t": true, "cannot": true}
+
+// actionWord says token is about merging, readiness, landing, shipping,
+// approving or releasing (stems and inflections).
+func actionWord(t string) bool {
+	if t == "ready" || t == "readiness" {
+		return true
+	}
+	for _, p := range []string{"merg", "land", "ship", "approv", "releas"} {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// hedgedSentence says one sentence holds a negator and an action word.
+func hedgedSentence(s string) bool {
+	neg, act, only := false, false, true // only: nothing but negators and "yet"
+	for _, t := range foldTokens(s) {
+		neg = neg || hedgeNegator[t]
+		act = act || actionWord(t)
+		only = only && (hedgeNegator[t] || t == "yet")
+	}
+	return neg && (act || only)
+}
+
+// hedged says the text after an approving word negates or conditions it: a
+// hedgeStrong word anywhere in tail, or a negator beside an action word in one
+// sentence. A sentence ends at `.`, `!` or `?` followed by white space or the end
+// of the text, so "v1.2 not ready" is one sentence.
+func hedged(tail string) bool {
+	for _, t := range foldTokens(tail) {
+		if hedgeStrong[t] {
+			return true
+		}
+	}
+	start := 0
+	for i, r := range tail {
+		if r != '.' && r != '!' && r != '?' {
+			continue
+		}
+		end := i + 1
+		if end < len(tail) && tail[end] != ' ' && tail[end] != '\t' {
+			continue
+		}
+		if hedgedSentence(tail[start:i]) {
+			return true
+		}
+		start = end
+	}
+	return hedgedSentence(tail[start:])
+}
+
+// unparseableApproval says the Verdict lines of body are, besides at least one
+// line that cannot be parsed, only approving lines that agree in word; that every
+// unparseable line BEGINS with an approving word (approvingStart: an allow-list,
+// every other value refuses) that a clean line of the same body repeats; and that no refusal word appears anywhere in the body
+// (refusalWord). A body with no unparseable line, or no approving line, is not one.
+func unparseableApproval(body string) bool {
+	rests := verdictRests(body)
+	word, unparsed := "", ""
+	for _, raw := range rests {
+		w, _ := splitVerdict(raw)
+		switch {
+		case raw == tooBig || w == "CHANGES" || blocking[w]:
+			return false
+		case approving[w]:
+			if word != "" && w != word {
+				return false // parseable verdicts disagree
+			}
+			word = w
+		default:
+			var aw string // the approving word the line begins with, "" if none
+			if loc := approvingStart.FindStringSubmatchIndex(raw); loc != nil && !hedged(raw[loc[1]:]) {
+				aw = raw[loc[2]:loc[3]]
+			}
+			if aw == "" || (unparsed != "" && unparsed != aw) {
+				return false
+			}
+			unparsed = aw
+		}
+	}
+	// The unparseable line only restates a clean one: same word, same comment.
+	return unparsed != "" && unparsed == word && !refusalWord(body)
+}
+
+// supersedableUnparseable says whether a linked comment that holds an unparseable
+// Verdict line (see unparseableApproval) is superseded by the cited review. ALL
+// must hold: it is bound to the head or to an older full SHA, never to an
+// abbreviation of the head alone; both comments carry an explicit
+// `Reviewer-agent:` line and the two are equal; it is written by the same account
+// as the cited review. why is a refusal's suffix naming what is missing.
+func supersedableUnparseable(it item, reviewer, head, citingID string, commits map[string]bool) (why string, ok bool) {
+	// An abbreviation binds nothing but refuses nothing either: only a full SHA of
+	// the head or of a commit of the pull request binds the comment.
+	bound := false
+	for _, run := range hexRuns.FindAllString(strings.ToLower(it.Body), -1) {
+		if run == head || (len(run) == 40 && commits[run]) {
+			bound = true
+		}
+	}
+	if !bound {
+		return " (its verdict line cannot be parsed, and the comment names no full SHA that is the head or a commit of this pull request (an abbreviation does not bind it): it cannot be shown bound to the head or an older commit)", false
+	}
+	own := agentIdentity(it.Body)
+	if own == "" || citingID == "" {
+		return " (its verdict line cannot be parsed, and the Reviewer-agent identity is missing on this comment or on the citing review, so it cannot be shown superseded; a `Reviewed-by` line names a model, not an agent)", false
+	}
+	if own != citingID {
+		return " (its verdict line cannot be parsed, and its Reviewer-agent differs from the citing review's: another agent's comment is not superseded)", false
+	}
+	if it.User.Login == "" || !strings.EqualFold(it.User.Login, reviewer) {
+		return " (its verdict line cannot be parsed, and it is written by another account than the citing review)", false
 	}
 	return "", true
 }

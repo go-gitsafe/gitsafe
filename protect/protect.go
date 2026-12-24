@@ -28,6 +28,37 @@ func isZeroID(id string) bool {
 	return strings.Trim(id, "0") == ""
 }
 
+// isObjectID reports whether id is an object name as git writes it to a
+// pre-push hook: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
+func isObjectID(id string) bool {
+	if len(id) != 40 && len(id) != 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// isRefName reports whether ref could be a ref name git writes to a pre-push
+// hook: not empty, and without the bytes git-check-ref-format forbids anywhere
+// in a name, the ASCII control characters (below 0x20 and 0x7f) and the space.
+// Bytes above 0x7f are allowed: a branch may be named in UTF-8.
+func isRefName(ref string) bool {
+	if ref == "" {
+		return false
+	}
+	for i := 0; i < len(ref); i++ {
+		if c := ref[i]; c <= ' ' || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // Update is one line of what git feeds a pre-push hook on stdin.
 type Update struct {
 	LocalRef  string
@@ -67,8 +98,14 @@ func Parse(r io.Reader) []Update {
 // the local ref may (git push origin "HEAD@{0 seconds ago}:refs/heads/x" writes
 // six fields), and a parser that counted fields from the left skipped that push
 // without a word. The fields are split on a single space, as git writes them:
-// splitting on any Unicode space would shift them. A judge that must not let an
-// unread line through refuses when ok is false.
+// splitting on any Unicode space would shift them. Both object names must be
+// what git writes (40 or 64 lowercase hex digits): a line whose remote ref ends
+// in a tab or another space-like byte would otherwise be read one field off,
+// with a commit id as the remote ref, and hand words of its own to git as a
+// commit. The remote ref must hold no control character or space, which git
+// never writes in a ref name: "refs/heads/main\t<id>" is not a branch other than
+// main. A judge that must not let an unread line through refuses when ok is
+// false.
 func ParseAll(r io.Reader) (ups []Update, ok bool) {
 	ok = true
 	s := bufio.NewScanner(r)
@@ -80,7 +117,7 @@ func ParseAll(r io.Reader) (ups []Update, ok bool) {
 		}
 		f := strings.Split(line, " ")
 		n := len(f)
-		if n < 4 || f[n-1] == "" || f[n-2] == "" || f[n-3] == "" {
+		if n < 4 || !isRefName(f[n-2]) || !isObjectID(f[n-1]) || !isObjectID(f[n-3]) {
 			ok = false
 			continue
 		}
