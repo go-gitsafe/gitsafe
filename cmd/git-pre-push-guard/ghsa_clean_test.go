@@ -13,6 +13,20 @@ import (
 // realRemoteTips is the production lookup, which TestMain replaces by a stub.
 var realRemoteTips = remoteTips
 
+// tipsOf calls realRemoteTips and turns a crash into a failed assertion: a
+// remote that gives no answer (absent, rewritten, too many refs) must yield no
+// tips, and code that reads the tips of that missing answer is a wrong result,
+// not luck.
+func tipsOf(t *testing.T, url string) (got []string) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("remoteTips(%s) crashed instead of answering: %v", url, r)
+		}
+	}()
+	return realRemoteTips(url)
+}
+
 func remoteJudge(t *testing.T, remote string, refs []byte) (int, string) {
 	t.Helper()
 	f := draftAPI()
@@ -103,11 +117,11 @@ func TestRemoteTipsAreReadFromTheRemote(t *testing.T) {
 	bare := filepath.Join(t.TempDir(), "r.git")
 	run("clone", "--bare", ".", bare)
 	run("update-ref", "refs/heads/other", sha)
-	got := realRemoteTips(bare)
+	got := tipsOf(t, bare)
 	if len(got) != 1 || got[0] != sha {
 		t.Errorf("tips: %v", got)
 	}
-	if got := realRemoteTips(filepath.Join(t.TempDir(), "absent")); got != nil {
+	if got := tipsOf(t, filepath.Join(t.TempDir(), "absent")); got != nil {
 		t.Errorf("unreadable remote: %v", got)
 	}
 	// more refs than the bound: none are used, the whole history is scanned
@@ -116,11 +130,11 @@ func TestRemoteTipsAreReadFromTheRemote(t *testing.T) {
 	old := maxRemoteTips
 	t.Cleanup(func() { maxRemoteTips = old })
 	maxRemoteTips = 1
-	if got := realRemoteTips(bare); got != nil {
+	if got := tipsOf(t, bare); got != nil {
 		t.Errorf("above the bound: %v", got)
 	}
 	maxRemoteTips = 2
-	if got := realRemoteTips(bare); len(got) != 2 {
+	if got := tipsOf(t, bare); len(got) != 2 {
 		t.Errorf("at the bound: %v", got)
 	}
 }
@@ -134,11 +148,11 @@ func TestTipsOfARewrittenURLAreNotUsed(t *testing.T) {
 	run("clone", "--bare", ".", bare)
 	mirror := filepath.Join(t.TempDir(), "m.git")
 	run("clone", "--bare", ".", mirror)
-	if got := realRemoteTips(bare); len(got) != 1 || got[0] != sha {
+	if got := tipsOf(t, bare); len(got) != 1 || got[0] != sha {
 		t.Fatalf("control, no rewrite: %v", got)
 	}
 	run("config", "url."+mirror+".insteadOf", bare)
-	if got := realRemoteTips(bare); got != nil {
+	if got := tipsOf(t, bare); got != nil {
 		t.Errorf("tips of a rewritten URL: %v", got)
 	}
 }
