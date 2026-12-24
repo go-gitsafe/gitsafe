@@ -59,6 +59,7 @@ func TestHedgedRecognisesConstructions(t *testing.T) {
 		". Fine, wait for the benchmarks.",
 		". Premature, the API is unsettled.",
 		". Premature: API unsettled.",
+		". Merging prematurely.", // the adverb hedges beside an action word
 	} {
 		if !hedged(tail) {
 			t.Errorf("%q: not hedged", tail)
