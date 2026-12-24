@@ -202,7 +202,7 @@ func TestUnreadIsAnError(t *testing.T) {
 		{"the archive is refused", repo{files: ok, status: 403}, "403"},
 		{"not gzip", repo{files: ok, raw: []byte("<html>")}, "reading the archive"},
 		{"cut short", repo{files: ok, raw: whole[:len(whole)/2]}, "archive"},
-		{"left out of the archive", repo{files: ok, archive: map[string]string{"go.mod": goMod}}, "does not hold 1 .go file"},
+		{"left out of the archive", repo{files: ok, archive: map[string]string{"go.mod": goMod}}, "does not hold 1 source file"},
 		{"rewritten in the archive", repo{files: ok, archive: map[string]string{"a.go": "package other\n"}}, "is not the file in the tree"},
 	}
 	for _, c := range cases {

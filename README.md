@@ -179,16 +179,24 @@ unacquired job.
 depend on the module (package `darwingate`, read from GitHub at the commit being
 judged, for a repository with a `go.mod` at its root).
 
-A module is **darwin-specific** when some `.go` file of it (`vendor/`,
-`testdata/`, nested modules and `.`/`_` prefixed names excluded)
+A module is **darwin-specific** when some source file of it (`.go`, assembly,
+C, C++, Fortran, SWIG, `.syso`, headers; `vendor/`, `testdata/`, nested modules
+and `.`/`_` prefixed names excluded)
 
 - is matched for `GOOS` `darwin` or `ios` but not for at least one other `GOOS`,
-  as `go/build`'s `Context.MatchFile` answers it (file name suffixes and
-  `//go:build`; so `_unix.go`, `//go:build unix` and `!windows` count: they have
-  hidden code that behaves differently on darwin), or
-- has a `#cgo darwin` or `#cgo ios` directive in its `import "C"` preamble.
+  as `go/build`'s `Context.MatchFile` answers it under any subset of the file's
+  custom build tags (file name suffixes, `//go:build` and `// +build`; so
+  `_unix.go`, `//go:build unix` and `!windows` count: they have hidden code that
+  behaves differently on darwin), or has more than 10 custom tags, whose subsets
+  are not all tried, or
+- is Objective-C (`.m`, `.mm`), or
+- is not Go and names `__APPLE__`, `TARGET_OS_`, `GOOS_darwin` or `GOOS_ios`
+  (`.syso` content is not read), or
+- has, in its `import "C"` preamble, a `#cgo darwin` or `#cgo ios` directive or
+  one of those names.
 
-A symlink named `.go` counts too.
+A symlink with a source extension counts too. A `runtime.GOOS` check in a
+portable file is outside the rule.
 
 - **Darwin-specific:** a macOS job (a job with a `macos...` runner label) must
   have completed with success on the head. A missing, never-started or

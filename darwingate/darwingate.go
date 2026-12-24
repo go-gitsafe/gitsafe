@@ -5,14 +5,22 @@
 //
 // A module (a go.mod at the root of the repository) is darwin-specific when
 //
-//   - some .go file is built for GOOS darwin or ios but NOT for at least one
-//     other GOOS, at the same GOARCH and cgo setting; or
-//   - some cgo preamble holds a `#cgo darwin` or `#cgo ios` directive.
+//   - some source file (.go, assembly, C, C++, Fortran, SWIG, .syso, headers)
+//     is built for GOOS darwin or ios but NOT for at least one other GOOS, at the
+//     same GOARCH and cgo setting, under some subset of its custom build tags; or
+//   - some cgo preamble holds a `#cgo darwin` or `#cgo ios` directive; or
+//   - some C, C++, assembly or other non-Go source, or cgo preamble, names
+//     __APPLE__, TARGET_OS_, GOOS_darwin or GOOS_ios; or
+//   - there is Objective-C (.m, .mm); or
+//   - some file has more than maxCustomTags custom build tags: its subsets are
+//     not all tried, so it is not known to be portable.
 //
 // This counts `_unix.go`, `//go:build unix` and `!windows` on purpose: files
 // built that way have hidden darwin-differing system calls before. vendor/,
 // testdata/, nested modules, and the files and directories the go command
-// ignores (a leading "." or "_") are not the module's code.
+// ignores (a leading "." or "_") are not the module's code. A runtime.GOOS test
+// inside a portable file is outside the rule: it is compiled and vetted on every
+// system.
 //
 // A darwin-specific module needs a successful macOS job before it is merged.
 // Any other module does not, and a macOS job no runner acquired does not hold
@@ -69,8 +77,10 @@ import (
 
 // Help is the rule as ghmerge and ghrelease print it in --help.
 const Help = "A macOS job must have succeeded on the head only when the module has darwin-specific code: " +
-	"a .go file built for darwin or ios but not for some other GOOS (_darwin.go, _unix.go, //go:build unix, !windows), " +
-	"or a #cgo darwin/ios directive. vendor/, testdata/ and nested modules do not count. " +
+	"a source file (Go, assembly, C, C++, .syso...) built for darwin or ios but not for some other GOOS " +
+	"(_darwin.go, _unix.go, //go:build unix, !windows) under some set of its build tags, " +
+	"Objective-C, __APPLE__ or TARGET_OS_ in C or a cgo preamble, or a #cgo darwin/ios directive. " +
+	"vendor/, testdata/ and nested modules do not count, nor do runtime.GOOS tests. " +
 	"Otherwise a macOS job no runner acquired does not block."
 
 // Verdict is what the module at one commit is.
@@ -84,7 +94,7 @@ type Verdict struct {
 // Bounds on what is read from a repository: it is untrusted input.
 var (
 	maxArchive  int64 = 1 << 30  // decompressed bytes of the whole archive
-	maxSource   int64 = 16 << 20 // one .go file
+	maxSource   int64 = 16 << 20 // one source file
 	httpTimeout       = 5 * time.Minute
 )
 
@@ -132,7 +142,7 @@ func Judge(get waiver.Getter, api, bearer, repo, sha string) (Verdict, error) {
 			continue
 		}
 		if e.Mode == "120000" {
-			// A link's content is its target, not Go: it cannot be judged.
+			// A link's content is its target, not source: it cannot be judged.
 			return Verdict{Module: true, Darwin: e.Path + " is a symbolic link, which cannot be judged"}, nil
 		}
 		want[e.Path] = e.SHA
@@ -144,9 +154,14 @@ func Judge(get waiver.Getter, api, bearer, repo, sha string) (Verdict, error) {
 	return Verdict{Module: true, Darwin: why}, nil
 }
 
-// ours reports whether p is a .go file of the root module.
+// sourceExt are the extensions of the files the go command builds (go/build),
+// and .mm, which cgo programs carry beside .m.
+var sourceExt = []string{".go", ".s", ".S", ".sx", ".c", ".cc", ".cpp", ".cxx", ".m", ".mm",
+	".h", ".hh", ".hpp", ".hxx", ".f", ".F", ".for", ".f90", ".syso", ".swig", ".swigcxx"}
+
+// ours reports whether p is a source file of the root module.
 func ours(p string, nested []string) bool {
-	if !strings.HasSuffix(p, ".go") {
+	if !slices.Contains(sourceExt, path.Ext(p)) {
 		return false
 	}
 	for _, n := range nested {
@@ -222,7 +237,7 @@ func scan(api, bearer, repo, sha string, want map[string]string) (string, error)
 		return first + " " + found[first], nil
 	}
 	if len(left) > 0 {
-		return "", fmt.Errorf("the archive of %s does not hold %d .go file(s) the tree lists, such as %s (export-ignore, or cut short)",
+		return "", fmt.Errorf("the archive of %s does not hold %d source file(s) the tree lists, such as %s (export-ignore, or cut short)",
 			sha, len(left), slices.Sorted(maps.Keys(left))[0])
 	}
 	return "", nil
@@ -236,24 +251,48 @@ func blobSHA(b []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-var otherGOOS = []string{"aix", "android", "dragonfly", "freebsd", "illumos", "js", "linux", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows"}
+var otherGOOS = []string{"aix", "android", "dragonfly", "freebsd", "hurd", "illumos", "js", "linux", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos"}
 
-// File says why the Go source src, named name, is darwin-specific, or "". A file
+// maxCustomTags bounds the custom build tags of one file whose subsets are all
+// tried (1024 of them). A file naming more is darwin-specific: not tried is not
+// portable.
+const maxCustomTags = 10
+
+// File says why the source src, named name, is darwin-specific, or "". A file
 // whose constraints cannot be read is darwin-specific: unread is not portable.
 func File(name string, src []byte) string {
-	if why := cgoDarwin(src); why != "" {
-		return why
+	switch path.Ext(name) {
+	case ".go":
+		if why := cgoDarwin(src); why != "" {
+			return why
+		}
+	case ".m", ".mm":
+		// By its extension: go/build does not even list .mm.
+		return "is Objective-C, which is darwin by nature"
+	case ".syso":
+		// An object file: only its name says where it is linked.
+	default:
+		if why := darwinToken(src); why != "" {
+			return why
+		}
 	}
 	releases := make([]string, 0, 99)
 	for i := 1; i <= 99; i++ {
 		releases = append(releases, "go1."+strconv.Itoa(i))
 	}
-	tagSets := [][]string{nil}
-	if custom := customTags(src); len(custom) > 0 {
-		tagSets = append(tagSets, custom)
+	custom := customTags(src)
+	if len(custom) > maxCustomTags {
+		return fmt.Sprintf("has %d custom build tags, more than the %d whose subsets are all tried", len(custom), maxCustomTags)
 	}
 	base := path.Base(name)
-	for _, tags := range tagSets {
+	// Every subset: one tag on and another off can be what leaves only darwin.
+	for set := range 1 << len(custom) {
+		var tags []string
+		for i, tag := range custom {
+			if set&(1<<i) != 0 {
+				tags = append(tags, tag)
+			}
+		}
 		for _, arch := range []string{"amd64", "arm64"} {
 			for _, cgo := range []bool{true, false} {
 				match := func(goos string) (bool, error) {
@@ -287,15 +326,20 @@ func File(name string, src []byte) string {
 var notCustom = append([]string{"darwin", "ios", "unix", "cgo", "gc", "gccgo", "ignore",
 	"386", "amd64", "arm", "arm64", "loong64", "mips", "mipsle", "mips64", "mips64le", "ppc64", "ppc64le", "riscv64", "s390x", "wasm"}, otherGOOS...)
 
-// customTags names the tags of src's //go:build line that only a -tags flag sets.
+// customTags names, once each, the tags of src's //go:build and // +build lines
+// that only a -tags flag sets.
 func customTags(src []byte) []string {
+	// Constraints stand before the package clause. The parser finds it: a line of
+	// a comment may start with "package " too. A file that does not parse as Go
+	// is read whole.
+	fset := token.NewFileSet()
+	if f, err := parser.ParseFile(fset, "", src, parser.PackageClauseOnly); err == nil {
+		src = src[:fset.Position(f.Package).Offset]
+	}
 	var tags []string
 	for _, line := range strings.Split(string(src), "\n") {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "package ") {
-			break
-		}
-		if !constraint.IsGoBuild(line) {
+		if !constraint.IsGoBuild(line) && !constraint.IsPlusBuild(line) {
 			continue
 		}
 		// A line that does not parse is MatchFile's to report.
@@ -307,7 +351,21 @@ func customTags(src []byte) []string {
 			})
 		}
 	}
-	return tags
+	slices.Sort(tags)
+	return slices.Compact(tags)
+}
+
+// darwinTokens are how C, C++ and Go assembly ask whether they are built for an
+// Apple system.
+var darwinTokens = []string{"__APPLE__", "TARGET_OS_", "GOOS_darwin", "GOOS_ios"}
+
+func darwinToken(src []byte) string {
+	for _, t := range darwinTokens {
+		if bytes.Contains(src, []byte(t)) {
+			return "tests `" + t + "`"
+		}
+	}
+	return ""
 }
 
 func walk(x constraint.Expr, tag func(string)) {
@@ -325,8 +383,9 @@ func walk(x constraint.Expr, tag func(string)) {
 	}
 }
 
-// cgoDarwin reads the #cgo lines of the preamble of `import "C"`, and nothing
-// else of the file: "darwin" in a string or an ordinary comment says nothing.
+// cgoDarwin reads the preamble of `import "C"` (its #cgo lines, and the C tokens
+// that ask for an Apple system) and nothing else of the file: "darwin" in a
+// string or an ordinary comment says nothing.
 func cgoDarwin(src []byte) string {
 	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.ImportsOnly|parser.ParseComments)
 	if err != nil {
@@ -350,6 +409,12 @@ func cgoDarwin(src []byte) string {
 		}
 		if doc == nil {
 			continue
+		}
+		// The comments as written: Text drops some lines that look like directives.
+		for _, c := range doc.List {
+			if why := darwinToken([]byte(c.Text)); why != "" {
+				return why
+			}
 		}
 		for _, line := range strings.Split(doc.Text(), "\n") {
 			fields := strings.Fields(line)
