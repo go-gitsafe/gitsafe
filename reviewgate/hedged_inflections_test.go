@@ -59,6 +59,9 @@ func TestHedgedLeavesHonestVocabularyAlone(t *testing.T) {
 		". The waiter and the holder agree.",
 		". Neediness is not an issue here.",
 		". Documented as not covered.",
+		". Needed for review.",
+		". Needed the review summary.",
+		". Needed for a pass of the linter.",
 		". Fine on v1.2, no regressions.",
 	} {
 		if hedged(tail) {
