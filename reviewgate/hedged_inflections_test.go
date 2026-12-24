@@ -35,6 +35,9 @@ func TestHedgedRecognisesConstructions(t *testing.T) {
 		". Waıting for L2.", // dotless i
 		". WAITING FOR L2.",
 		". Needs work.",
+		". Awaiting.",
+		". Fine. Waiting on.",
+		". Waiting on the.",
 		". Needs more review.",
 		". Wait.",
 		". Waiting.",
@@ -81,6 +84,7 @@ func TestHedgedLeavesHonestVocabularyAlone(t *testing.T) {
 		". No wait is introduced.",
 		". The worker waits for the goroutine.",
 		". The job waits.",
+		". It is subject to.",
 		". The job is waiting in a queue.",
 		". Needed for review.",
 		". Needed the review summary.",
