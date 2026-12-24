@@ -416,13 +416,14 @@ var (
 // hedgeObject says the object that starts at toks[j] (after one determiner) is a
 // review noun; end says an empty object (end of the sentence) counts.
 func hedgeObject(toks []string, j int, end bool) bool {
-	if j < len(toks) && hedgeDet[toks[j]] {
-		j++
+	rest := append(toks[min(j, len(toks)):len(toks):len(toks)], "", "") // "" marks the end
+	if hedgeDet[rest[0]] {
+		rest = rest[1:]
 	}
-	if j >= len(toks) {
+	if rest[0] == "" {
 		return end
 	}
-	return hedgeReviewNoun[toks[j]]
+	return hedgeReviewNoun[rest[0]]
 }
 
 // hedgePhrase says the tokens at toks[i:] open a hedge construction: need or
