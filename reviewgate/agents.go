@@ -365,11 +365,37 @@ func refusalWord(body string) bool {
 // Whole words, after foldTokens; "don't" folds to "don", "t". This prose scan is
 // best-effort defence in depth: the authority is the clean superseding review.
 var hedgeStrong = map[string]bool{
-	"needs": true, "retract": true, "retracted": true, "retracts": true, "conditional": true, "premature": true,
 	"never": true, "don": true, "without": true, "unless": true, "until": true,
 	"but": true, "however": true, "if": true, "after": true, "before": true,
-	"once": true, "pending": true, "except": true, "wait": true, "hold": true,
+	"once": true, "pending": true, "held": true,
 }
+
+// hedgeStems are the stems of the hedge words that inflect: a token is a hedge
+// when it is a stem followed by nothing or by one of hedgeSuffixes, so need,
+// needs, needed, needing, and retract, retracted, retraction... are one word each,
+// whatever the case (foldTokens lower-cases). One rule instead of a spelling per
+// form: a new inflection needs no new entry. A suffix list that names only
+// inflections keeps "waiter", "holder" and "neediness" description.
+var hedgeStems = []string{"need", "retract", "wait", "hold", "except", "condition", "premature"}
+
+var hedgeSuffixes = []string{"", "s", "es", "d", "ed", "ing", "ion", "ions", "al", "ally", "ly"}
+
+// hedgeInflected says token is a hedge stem in one of its inflections.
+func hedgeInflected(t string) bool {
+	for _, stem := range hedgeStems {
+		rest, ok := strings.CutPrefix(t, stem)
+		if !ok {
+			continue
+		}
+		for _, suf := range hedgeSuffixes {
+			if rest == suf {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 var hedgeNegator = map[string]bool{"not": true, "no": true, "never": true, "t": true, "cannot": true}
 
 // actionWord says token is about merging, readiness, landing, shipping,
@@ -403,7 +429,7 @@ func hedgedSentence(s string) bool {
 // of the text, so "v1.2 not ready" is one sentence.
 func hedged(tail string) bool {
 	for _, t := range foldTokens(tail) {
-		if hedgeStrong[t] {
+		if hedgeStrong[t] || hedgeInflected(t) {
 			return true
 		}
 	}
