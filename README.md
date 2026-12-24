@@ -173,6 +173,39 @@ steps), not the annotation text, which is for people and can be reworded; it was
 checked against GitHub's published schema, and not yet against a live
 unacquired job.
 
+### macOS is required when the module has darwin-specific code
+
+`ghmerge`, and `ghrelease` on the default branch, make the macOS requirement
+depend on the module (package `darwingate`, read from GitHub at the commit being
+judged, for a repository with a `go.mod` at its root).
+
+A module is **darwin-specific** when some `.go` file of it (`vendor/`,
+`testdata/`, nested modules and `.`/`_` prefixed names excluded)
+
+- is matched for `GOOS` `darwin` or `ios` but not for at least one other `GOOS`,
+  as `go/build`'s `Context.MatchFile` answers it (file name suffixes and
+  `//go:build`; so `_unix.go`, `//go:build unix` and `!windows` count: they have
+  hidden code that behaves differently on darwin), or
+- has a `#cgo darwin` or `#cgo ios` directive in its `import "C"` preamble.
+
+A symlink named `.go` counts too.
+
+- **Darwin-specific:** a macOS job (a job with a `macos...` runner label) must
+  have completed with success on the head. A missing, never-started or
+  cancelled one refuses, unless `--waive`/`--evidence` above accepts it. A
+  repository with no macOS job at all has nothing to waive: add a lane.
+- **Not darwin-specific:** no macOS requirement. A macOS job that no runner
+  acquired (no step run) does not block, provided something else succeeded. A
+  macOS job that ran and failed still blocks.
+
+A tree or an archive that cannot be read whole is UNREAD (`ghmerge` exit 5), or
+"required" (`ghrelease`'s wait on the default branch): never "portable".
+
+Sources: [go/build](https://pkg.go.dev/go/build) (`MatchFile`, build
+constraints, the `unix` tag),
+[go/build/constraint](https://pkg.go.dev/go/build/constraint),
+[cmd/cgo](https://pkg.go.dev/cmd/cgo) (`#cgo` directives).
+
 ### The issues gate: no pull request lands over a silently open issue
 
 A pull request that says "see #12" leaves #12 open when it lands, and nobody is

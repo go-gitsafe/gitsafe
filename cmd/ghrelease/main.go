@@ -69,6 +69,7 @@ import (
 	"time"
 
 	"github.com/go-gitsafe/gitsafe/cliflags"
+	"github.com/go-gitsafe/gitsafe/darwingate"
 	"github.com/go-gitsafe/gitsafe/ghauth"
 	"github.com/go-gitsafe/gitsafe/ghbudget"
 	"github.com/go-gitsafe/gitsafe/relver"
@@ -165,6 +166,8 @@ func RootCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "ghrelease [flags] [owner/repo] <pr-number> <tag>",
 		Short: "Merge a pull request, tag its merge commit and publish the release",
+		Long: "Merge a pull request, tag its merge commit and publish the release.\n\n" +
+			darwingate.Help,
 		// A positional that is not a verb is the repository, the number or the
 		// tag; it must reach RunE rather than be refused as an unknown command.
 		Args: cobra.ArbitraryArgs,
