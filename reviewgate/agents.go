@@ -370,9 +370,7 @@ var hedgeStrong = map[string]bool{
 	"but": true, "however": true, "if": true, "after": true, "before": true,
 	"once": true, "pending": true,
 	// words that hedge on their own, whatever follows
-	"needs": true, "wait": true, "hold": true, "conditional": true, "except": true, "excepting": true,
-	"premature": true, "prematurely": true,
-	"await": true, "awaits": true, "awaited": true, "awaiting": true,
+	"hold": true, "conditional": true, "except": true, "excepting": true,
 	"retract": true, "retracts": true, "retracted": true, "retracting": true,
 }
 
@@ -385,18 +383,47 @@ var hedgeLemma = map[string]string{
 	"require": "require", "requires": "require", "required": "require", "requiring": "require",
 	"wait": "wait", "waits": "wait", "waited": "wait", "waiting": "wait",
 	"hold": "hold", "holds": "hold", "holding": "hold", "held": "hold",
+	"await": "await", "awaits": "await", "awaited": "await", "awaiting": "await",
+	"premature": "premature", "prematurely": "premature",
 	"conditionally": "conditionally",
 	"subject":       "subject",
 	"on":            "on", "pre": "pre",
 }
 
 var (
-	hedgeQuant = map[string]bool{"another": true, "more": true, "further": true, "additional": true, "extra": true, "second": true, "one": true, "a": true}
+	// hedgeQuant are the quantifiers that make "need/require X pass" a request for
+	// ANOTHER pass; "requires one pass over the input" describes code.
+	hedgeQuant = map[string]bool{"another": true, "more": true, "further": true, "additional": true, "extra": true, "second": true}
 	hedgeRound = map[string]bool{
 		"pass": true, "passes": true, "look": true, "looks": true, "review": true, "reviews": true,
 		"round": true, "rounds": true, "iteration": true, "iterations": true,
+		"work": true, "changes": true, "fixes": true,
+	}
+	// hedgeDet are determiners skipped between a hedge verb and its object.
+	hedgeDet = map[string]bool{"the": true, "a": true, "an": true, "our": true, "their": true, "my": true, "your": true, "its": true, "this": true, "that": true}
+	// hedgeReviewNoun are the objects that point at the REVIEW or the MERGE, not at
+	// program behaviour: "waiting on L2", "subject to approval", "awaits the author".
+	hedgeReviewNoun = map[string]bool{
+		"review": true, "reviews": true, "reviewer": true, "reviewers": true, "l2": true, "ci": true,
+		"author": true, "maintainer": true, "maintainers": true, "owner": true,
+		"confirmation": true, "approval": true, "signoff": true, "decision": true, "verdict": true,
+		"fix": true, "fixes": true, "feedback": true, "response": true, "answer": true,
+		"checks": true, "verification": true, "pass": true, "passes": true, "look": true, "round": true,
+		"merge": true, "release": true, "rebase": true,
 	}
 )
+
+// hedgeObject says the object that starts at toks[j] (after one determiner) is a
+// review noun; end says an empty object (end of the sentence) counts.
+func hedgeObject(toks []string, j int, end bool) bool {
+	if j < len(toks) && hedgeDet[toks[j]] {
+		j++
+	}
+	if j >= len(toks) {
+		return end
+	}
+	return hedgeReviewNoun[toks[j]]
+}
 
 // hedgePhrase says the tokens at toks[i:] open a hedge construction: need or
 // require + a quantifier + a pass/look/review/round ("Need another pass", "Needed
@@ -413,22 +440,43 @@ func hedgePhrase(toks []string, i int) bool {
 	n1, n2, n3 := at(i+1), at(i+2), at(i+3)
 	switch hedgeLemma[toks[i]] {
 	case "need", "require":
-		if !hedgeQuant[n1] {
-			return false
+		if toks[i] == "needs" && (n1 == "work" || n1 == "changes" || n1 == "fixes") {
+			return true // "needs work": a review-directed object
 		}
-		return hedgeRound[n2] || (hedgeQuant[n2] && hedgeRound[n3])
+		if n1 == "a" || n1 == "one" { // "a second look", "one more review"
+			n1, n2, n3 = n2, n3, at(i+4)
+		}
+		return hedgeQuant[n1] && (hedgeRound[n2] || (hedgeQuant[n2] && hedgeRound[n3]))
 	case "wait":
-		// "waits for the goroutine" describes code; only a progressive or past
-		// form of a review waiting on something is a hedge.
-		return (toks[i] == "waiting" || toks[i] == "waited") && (n1 == "for" || n1 == "on")
+		// "waits for the goroutine" and "no wait is introduced" describe code. A
+		// hedge is an imperative at the sentence start, or waiting/waited/wait on
+		// a review noun (or on nothing at all).
+		if i == 0 && toks[i] == "wait" {
+			return true
+		}
+		if toks[i] == "waits" || (n1 != "for" && n1 != "on" && n1 != "until") {
+			return toks[i] == "waiting" && n1 == ""
+		}
+		return hedgeObject(toks, i+2, true)
+	case "await":
+		return hedgeObject(toks, i+1, true)
+	case "premature":
+		// "returns prematurely" describes code; premature approving or merging
+		// is a hedge, and so is the word alone.
+		for _, t := range toks {
+			if actionWord(t) {
+				return true
+			}
+		}
+		return len(toks) == 1
 	case "hold":
-		return (toks[i] != "holds") && (n1 == "off" || n1 == "back" || n1 == "until" || n1 == "on")
+		return (toks[i] != "holds") && (n1 == "off" || n1 == "back" || n1 == "until")
 	case "on":
 		return n1 == "hold"
 	case "conditionally":
 		return n1 == "on" || n1 == "upon"
 	case "subject":
-		return n1 == "to"
+		return n1 == "to" && hedgeObject(toks, i+2, false)
 	case "pre":
 		return n1 == "mature"
 	}
