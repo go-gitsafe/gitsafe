@@ -202,6 +202,43 @@ func TestUnreadIsAnError(t *testing.T) {
 	}
 }
 
+// The archive's address may be impossible to ask, or nobody may answer it.
+func TestAnArchiveThatCannotBeAskedFor(t *testing.T) {
+	get := func(_ string, into any) error {
+		return json.Unmarshal([]byte(`{"tree":[{"path":"go.mod","type":"blob"}]}`), into)
+	}
+	for api, want := range map[string]string{
+		"http://\x7f":  "invalid control character",
+		"nowhere://gh": "downloading the archive of abc",
+	} {
+		v, err := Judge(get, api, "tok", "o/r", "abc")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %+v %v, want an error holding %q", api, v, err, want)
+		}
+	}
+}
+
+// A file the archive stops in the middle of is reported as unreadable, not as a
+// file that differs from the tree.
+func TestAFileCutShortInTheArchive(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "o-r-abc/a.go", Typeflag: tar.TypeReg, Mode: 0o644, Size: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(tw, "package m\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	v, err := repo{files: map[string]string{"go.mod": goMod, "a.go": pkg("")}, raw: buf.Bytes()}.judge(t)
+	if err == nil || !strings.Contains(err.Error(), "reading a.go from the archive") {
+		t.Fatalf("%+v %v", v, err)
+	}
+}
+
 func TestBounds(t *testing.T) {
 	files := map[string]string{"go.mod": goMod, "a.go": pkg("")}
 	src, arch := maxSource, maxArchive

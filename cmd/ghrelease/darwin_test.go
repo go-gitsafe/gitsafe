@@ -121,3 +121,26 @@ func TestMainMacJobIsStillRequired(t *testing.T) {
 		})
 	}
 }
+
+func TestAnUnreadJobListingIsAskedAgain(t *testing.T) {
+	oh := httpDo
+	t.Cleanup(func() { httpDo = oh })
+	refused := true
+	httpDo = func(*http.Request) (*http.Response, error) {
+		if refused {
+			return nil, errors.New("connection refused")
+		}
+		rec := httptest.NewRecorder()
+		fmt.Fprintf(rec, `{"jobs":[%s]}`, macNever)
+		return rec.Result(), nil
+	}
+	var x macExcuse
+	r := workflowRun{ID: 7, Name: "ci", RunAttempt: 1}
+	if m := x.read("t", "o/r", r); len(m.excusable) != 0 {
+		t.Fatalf("an unread listing excused %v", m.excusable)
+	}
+	refused = false
+	if m := x.read("t", "o/r", r); len(m.excusable) != 1 {
+		t.Fatalf("the unread answer was remembered: %+v", m)
+	}
+}
