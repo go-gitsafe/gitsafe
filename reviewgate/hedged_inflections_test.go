@@ -72,6 +72,8 @@ func TestHedgedRecognisesConstructions(t *testing.T) {
 		". No nits, needs work.",
 		". Not bad, needs changes.",
 		". No blockers, needs fixes.",
+		". Nothing else needs work.", // needs work/changes/fixes refuse whatever stands before
+		". No one needs changes.",
 	} {
 		if !hedged(tail) {
 			t.Errorf("%q: not hedged", tail)
@@ -105,6 +107,7 @@ func TestHedgedLeavesHonestVocabularyAlone(t *testing.T) {
 		". The call returns prematurely.",
 		". The size is subject to the 4 GiB bound.",
 		". Nothing else needs changing.",
+		". Nothing needs changing.", // a negator right before needs clears it
 		". No wait is introduced.",
 		". The worker waits for the goroutine.",
 		". The job waits.",
