@@ -167,6 +167,7 @@ func waitMainCI(token, repo, sha, branch string, wait time.Duration, noMainCI bo
 	grace := min(mainGrace, wait)
 	interval := pollFirst
 	rerunAt := map[int64]int{} // run id -> the attempt that was re-run (the one-rerun budget is its size)
+	var mac macExcuse
 	fmt.Fprintf(stdout, "waiting up to %s for CI on the default branch at %s\n", wait, short(sha))
 	for {
 		if why := b.low(); why != "" {
@@ -187,6 +188,13 @@ func waitMainCI(token, repo, sha, branch string, wait time.Duration, noMainCI bo
 		// A run we asked GitHub to re-run may still be listed at its old attempt
 		// for a moment: that answer is the verdict we are replacing, not a new one.
 		failed, pending = stillOldAttempt(failed, pending, rerunAt)
+		// A macOS job nobody ran is not required of a module with no
+		// darwin-specific code (darwin.go).
+		var notMac []workflowRun
+		var notMacJobs []string
+		if len(failed) > 0 {
+			failed, notMac, notMacJobs = mac.apply(token, repo, sha, runs, failed, stderr)
+		}
 		if len(failed) > 0 && mw == nil {
 			// A real failure (or jobs we cannot read) is `!only`: refused below as ever, no rerun.
 			nas, only, why := notAcquiredFailures(token, repo, failed)
@@ -255,6 +263,10 @@ func waitMainCI(token, repo, sha, branch string, wait time.Duration, noMainCI bo
 		case len(runs) > 0 && len(pending) == 0:
 			if len(soft) > 0 {
 				fmt.Fprintf(stdout, "%d run(s) ended skipped or neutral, which are not failures:\n%s", len(soft), runList(soft, true))
+			}
+			if len(notMac) > 0 {
+				fmt.Fprintf(stdout, "%d run(s) failed ONLY through macOS job(s) no runner acquired, not required of a module with no darwin-specific code:\n%s",
+					len(notMac), bullets(notMacJobs))
 			}
 			if len(waivedRuns) > 0 {
 				fmt.Fprintf(stdout, "%d run(s) failed ONLY through the waived job(s) %s, which never started:\n%s",

@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"github.com/go-gitsafe/gitsafe/cliflags"
+	"github.com/go-gitsafe/gitsafe/darwingate"
 	"github.com/go-gitsafe/gitsafe/ghauth"
 	"github.com/go-gitsafe/gitsafe/issuegate"
 	"github.com/go-gitsafe/gitsafe/reviewgate"
@@ -134,7 +135,9 @@ func RootCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "ghmerge [flags] [owner/repo] <number>",
 		Short: "Merge a pull request once it is mergeable, with the token kept out of argv",
-		Args:  cobra.ArbitraryArgs,
+		Long: "Merge a pull request once it is mergeable, with the token kept out of argv.\n\n" +
+			darwingate.Help,
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.issuesWaiverSet = cmd.Flags().Changed("issues-waiver")
 			o.noReleaseSet = cmd.Flags().Changed("no-release")
@@ -355,11 +358,22 @@ func execute(args []string, o options, stdout, stderr io.Writer) int {
 	// the ordinary gate below, run over what is left; (d), the evidence, is
 	// checked after it and before anything is written.
 	waived := o.waive
+	all := runs
 	if len(waived) > 0 {
 		if runs, err = waivable(token, repo, runs, waived); err != nil {
 			fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %v\n", repo, number, err)
 			return 1
 		}
+	}
+	// The macOS rule (package darwingate): required for a darwin-specific
+	// module, not held against any other one.
+	runs, notMac, macWhy, macCode := macGate(token, repo, pr.Head.SHA, all, runs, waived)
+	if macWhy != "" {
+		fmt.Fprintf(stderr, "ghmerge: refusing to merge %s#%d — %s\n", repo, number, macWhy)
+		return macCode
+	}
+	for _, n := range notMac {
+		fmt.Fprintf(stdout, "%s#%d: %s was never started, and the module has no darwin-specific code: not required\n", repo, number, n)
 	}
 	var excused map[int64]bool
 	if anyRed(runs) {
