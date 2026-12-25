@@ -326,7 +326,7 @@ var asmHeaders = []string{"asm_amd64.h", "asm_ppc64x.h", "asm_riscv64.h", "funcd
 // what is included.
 func resolve(from, name string, tree map[string]treeEntry, nested []string) (target, why string) {
 	const outside = "which is not a file of the module"
-	if path.IsAbs(name) {
+	if len(name) > maxIncludeName || path.IsAbs(name) {
 		return "", outside
 	}
 	// One part at a time: "link/.." is not where it looks to be.
@@ -523,6 +523,9 @@ func customTags(src []byte) []string {
 // maxIncludeDepth bounds how many includes deep a file is read: a deeper one is
 // not read, so the module is not known to be portable.
 const maxIncludeDepth = 16
+
+// maxIncludeName bounds the name of one include, which is walked part by part.
+const maxIncludeName = 4096
 
 // darwinTokens are how C, C++ and Go assembly ask whether they are built for an
 // Apple system.

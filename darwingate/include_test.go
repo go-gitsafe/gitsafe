@@ -113,6 +113,23 @@ func TestIncludesAreBoundedInDepth(t *testing.T) {
 	}
 }
 
+// A name longer than any path is not walked part by part.
+func TestIncludeNamesAreBounded(t *testing.T) {
+	const tail = "x.inc"
+	long := strings.Repeat("./", (maxIncludeName-len(tail))/2) + "/" + tail
+	if len(long) != maxIncludeName {
+		t.Fatal(len(long))
+	}
+	files := map[string]string{"x.c": "#include \"" + long + "\"\n", tail: ""}
+	if got := judgeOne(t, files); got != "" {
+		t.Errorf("at the bound: %q", got)
+	}
+	files = map[string]string{"x.c": "#include \"." + long + "\"\n", tail: ""}
+	if got := judgeOne(t, files); !strings.HasSuffix(got, "which is not a file of the module") {
+		t.Errorf("past the bound: %.80q", got)
+	}
+}
+
 // An included file is read with the same checks as a source.
 func TestAnIncludedFileMustBeRead(t *testing.T) {
 	files := map[string]string{"go.mod": goMod, "x.c": "#include \"x.inc\"\n", "x.inc": "int x;\n"}
