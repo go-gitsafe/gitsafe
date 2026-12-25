@@ -52,8 +52,11 @@ const removalTrailerKey = "Refusal-Removed"
 //
 // Who is an agent: ghbudget.SessionEnv, CLAUDE_CODE_SESSION_ID, which the harness
 // sets for every command an agent runs and which a hook inherits; a user typing
-// in a terminal has none, and keeps the decision. There is no escape, no waiver
-// and no trailer that lifts this: the way out is in the message printed below.
+// in a terminal has none, and keeps the decision. No variable, flag or trailer
+// lifts this. An agent's push goes through only by the reviewed route
+// (refusalremoved_reviewed.go): every commit that carries the trailer has two
+// distinct reviews, on the open pull request of the pushed branch, that name its
+// full SHA and quote the trailer. Anything that cannot be read refuses.
 //
 // A history git cannot read (a broken ref, an object missing from what this
 // judge must walk) is refused, naming what could not be read: a push this judge
@@ -138,10 +141,18 @@ func judgeRefusalRemoved(args []string, refs []byte, stderr io.Writer) int {
 	// One tip not held may contain them.
 	settled := answer.allHeld()
 	var found []removalAnswer
+	var pushes []reviewedPush
 	for _, w := range work {
 		found = append(found, w.found...)
+		if len(w.found) > 0 {
+			pushes = append(pushes, reviewedPush{remoteRef: w.u.RemoteRef, found: w.found})
+		}
 	}
 	if len(found) == 0 {
+		return 0
+	}
+	unreviewed := reviewedRemovals(url, pushes, stderr)
+	if unreviewed == nil {
 		return 0
 	}
 	fmt.Fprintf(stderr, "\ngit: refusing to push — it would publish %d %s trailer(s) that mutsweep would honour:\n\n", len(found), removalTrailerKey)
@@ -154,6 +165,16 @@ func judgeRefusalRemoved(args []string, refs []byte, stderr io.Writer) int {
 	fmt.Fprintf(stderr, "    - add the new refusal beside the old one, so the case is still refused.\n")
 	fmt.Fprintf(stderr, "  If mutsweep misreads a refusal that is kept, that is a defect in\n")
 	fmt.Fprintf(stderr, "  go-fleettools/mutate (see mutate#90): report it there.\n")
+	fmt.Fprintf(stderr, "\n  The one other route is review. It was not met:\n      %v\n", unreviewed)
+	fmt.Fprintf(stderr, "  It needs exactly one open pull request of this repository whose head is the\n")
+	fmt.Fprintf(stderr, "  pushed branch, and on it comments or reviews by %d DISTINCT reviewer ids,\n", minReviewers)
+	fmt.Fprintf(stderr, "  posted after the commit date by an owner, member or collaborator, each with:\n")
+	fmt.Fprintf(stderr, "      Reviewer-agent: <id> (<model>)\n")
+	fmt.Fprintf(stderr, "      the full 40-character SHA of the commit\n")
+	fmt.Fprintf(stderr, "      Verdict: MERGE | MERGE-OK | SOUND | APPROVE\n")
+	fmt.Fprintf(stderr, "      Reviewed-by: <N> agent(s), <model(s)>\n")
+	fmt.Fprintf(stderr, "      every %s value of the commit, quoted verbatim\n", removalTrailerKey)
+	fmt.Fprintf(stderr, "  and no objection posted since the commit date.\n\n")
 	if settled {
 		fmt.Fprintf(stderr, "  The remote does not hold these commits, so their messages can still be reworded:\n")
 		fmt.Fprintf(stderr, "      git commit --amend   (the last commit), or git rebase -i <base> (older ones)\n\n")
