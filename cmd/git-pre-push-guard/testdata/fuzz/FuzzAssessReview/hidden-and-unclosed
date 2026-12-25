@@ -1,0 +1,2 @@
+go test fuzz v1
+string("Reviewer-agent: a (m)\nReviewed-by: 2 agents, m\nVerdict: SOUND at 382815b8d309149b7523255d87f0d37b3d0da640\n<!-- g.go:F: why")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("Reviewer-agent: alice (claude-opus-5-5)\nReviewed-by: 1 agent, claude-opus-5-5\n382815b8d309149b7523255d87f0d37b3d0da640\n```\nRefusal-Removed: g.go:F: why\n```\nVerdict: MERGE-OK\n")
