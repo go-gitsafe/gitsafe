@@ -130,6 +130,34 @@ func TestIncludeNamesAreBounded(t *testing.T) {
 	}
 }
 
+// The archive is downloaded once per inclusion level, and no more.
+func TestOneDownloadPerInclusionLevel(t *testing.T) {
+	for want, files := range map[int]map[string]string{
+		1: {"x.c": "int x;\n"},
+		2: {"x.c": "#include \"y.inc\"\n", "y.inc": "int y;\n"},
+	} {
+		files["go.mod"] = goMod
+		n := 0
+		if v, err := (repo{files: files, downloads: &n}).judge(t); err != nil || v.Darwin != "" {
+			t.Fatalf("%d: %q, %v", want, v.Darwin, err)
+		}
+		if n != want {
+			t.Errorf("%d downloads, want %d", n, want)
+		}
+	}
+}
+
+// A name that leaves the module is refused there and then, even if the tree were
+// to list what it points at: git cannot hold such a path, a listing can claim to.
+func TestAnIncludeCannotLeaveTheModule(t *testing.T) {
+	for _, name := range []string{"..", "../x.inc", "d/../../x.inc"} {
+		tree := map[string]treeEntry{"..": {Type: "blob"}, "../x.inc": {Type: "blob"}}
+		if target, why := resolve("x.c", name, tree, nil); target != "" || why != "which is not a file of the module" {
+			t.Errorf("%q: %q, %q", name, target, why)
+		}
+	}
+}
+
 // An included file is read with the same checks as a source.
 func TestAnIncludedFileMustBeRead(t *testing.T) {
 	files := map[string]string{"go.mod": goMod, "x.c": "#include \"x.inc\"\n", "x.inc": "int x;\n"}

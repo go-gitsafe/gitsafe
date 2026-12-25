@@ -30,11 +30,21 @@ type repo struct {
 	truncated bool
 	treeErr   error
 	status    int
+	downloads *int // nil: not counted
 }
 
 func (f repo) judge(t *testing.T) (Verdict, error) {
 	t.Helper()
+	if f.downloads == nil {
+		f.downloads = new(int)
+	}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// One download per inclusion level: a Judge that asks for more never stops.
+		if *f.downloads++; *f.downloads > maxIncludeDepth+1 {
+			t.Errorf("download %d of the archive", *f.downloads)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		if r.URL.Path != "/repos/o/r/tarball/abc" || r.Header.Get("Authorization") != "Bearer tok" {
 			t.Errorf("asked %s with %q", r.URL.Path, r.Header.Get("Authorization"))
 		}
