@@ -35,6 +35,11 @@ type rvFake struct {
 
 func (f *rvFake) get(path string) (int, http.Header, []byte, error) {
 	f.asked = append(f.asked, path)
+	// A reader that does not stop by itself is stopped here, so that the test
+	// fails on an assertion rather than by running out of time.
+	if len(f.asked) > 3*maxReviewPages {
+		return 500, http.Header{}, []byte(`{"message":"asked too often"}`), nil
+	}
 	a, ok := f.answers[path]
 	if !ok {
 		return 404, http.Header{}, []byte(`{"message":"Not Found"}`), nil
@@ -186,11 +191,13 @@ func TestEachMissingConditionRefuses(t *testing.T) {
 			f.answers[rvCom] = rvAnswer{body: rvJSON(t, rvComment(1, rvBody("alice", sha)))}
 			f.answers[rvRev] = rvAnswer{body: rvJSON(t, rvItem{ID: 2, Body: rvBody("bob", sha), State: "DISMISSED", Association: "OWNER", SubmittedAt: rvLater()})}
 		}, "1 qualifying reviewer(s)"},
-		{"no pull request", answer(rvPulls, rvAnswer{body: "[]"}), "0 open pull requests"},
+		// Two before none: without the count check, the first of two is taken.
 		{"two pull requests", answer(rvPulls, rvAnswer{body: `[{"number":7,"head":{"ref":"topic","repo":{"full_name":"o/r"}}},{"number":8,"head":{"ref":"topic","repo":{"full_name":"o/r"}}}]`}), "2 open pull requests"},
+		{"no pull request", answer(rvPulls, rvAnswer{body: "[]"}), "0 open pull requests"},
 		{"a pull request from a fork", answer(rvPulls, rvAnswer{body: `[{"number":7,"head":{"ref":"topic","repo":{"full_name":"x/r"}}}]`}), "0 open pull requests"},
 		{"a 401", answer(rvPulls, rvAnswer{status: 401, body: `{"message":"Bad credentials"}`}), "401"},
 		{"a 403 on the comments", answer(rvCom, rvAnswer{status: 403, body: `{"message":"API rate limit exceeded"}`}), "403"},
+		{"a failure names the pull request read", answer(rvCom, rvAnswer{status: 403, body: `{}`}), "pull request https://github.com/o/r/pull/7: GET "},
 		{"a 404 on the reviews", answer(rvRev, rvAnswer{status: 404, body: `{}`}), "404"},
 		{"a network error", answer(rvCom, rvAnswer{err: errors.New("request failed")}), "request failed"},
 		{"an answer that is not JSON", answer(rvCom, rvAnswer{body: "<html>"}), "not a list"},
@@ -235,11 +242,23 @@ func TestOnlyAGitHubBranchCanBeReviewed(t *testing.T) {
 	}
 }
 
-func TestAnUnreadableCommitDateRefuses(t *testing.T) {
+func TestReviewNeedsACommitDate(t *testing.T) {
 	rvSetup(t)
 	err := reviewedRemovals(rvURL, []reviewedPush{{remoteRef: "refs/heads/topic", found: []removalAnswer{{commit: rvBadSHA, line: rvValue}}}}, &strings.Builder{})
-	if err == nil || !strings.Contains(err.Error(), "committer date") {
+	if err == nil || !strings.Contains(err.Error(), "git could not read the committer date") {
 		t.Fatal(err)
+	}
+}
+
+// git prints nothing for a date it cannot parse: that is not the year 1970.
+func TestReviewRefusesAMalformedCommitDate(t *testing.T) {
+	work, _ := rrRepo(t)
+	tree := rrGit(t, work, "rev-parse", "HEAD^{tree}")
+	rrWrite(t, work, "raw-commit", "tree "+tree+"\nauthor a <a@example.invalid> 1 +0000\ncommitter a <a@example.invalid> never\n\nm\n")
+	sha := rrGit(t, work, "hash-object", "-t", "commit", "-w", "--literally", "raw-commit")
+	when, err := committerDate(sha)
+	if err == nil || !strings.Contains(err.Error(), "is not a number") {
+		t.Fatal(when, err)
 	}
 }
 

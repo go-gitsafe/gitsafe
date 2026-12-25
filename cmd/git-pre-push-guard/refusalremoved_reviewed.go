@@ -216,12 +216,13 @@ type reviewedPull struct {
 }
 
 // readPull finds the one open pull request of owner/repo whose head is branch of
-// that same repository, and reads all its comments and reviews.
-func readPull(r ghReader, owner, repo, branch string) (*reviewedPull, error) {
+// that same repository, and reads all its comments and reviews. With an error,
+// the url is set when the pull request was found.
+func readPull(r ghReader, owner, repo, branch string) (reviewedPull, error) {
 	base := "/repos/" + owner + "/" + repo
 	pulls, err := listAll[apiPull](r, base+"/pulls?state=open&per_page=100&head="+url.QueryEscape(owner+":"+branch))
 	if err != nil {
-		return nil, err
+		return reviewedPull{}, err
 	}
 	var numbers []int
 	for _, p := range pulls {
@@ -230,10 +231,10 @@ func readPull(r ghReader, owner, repo, branch string) (*reviewedPull, error) {
 		}
 	}
 	if len(numbers) != 1 {
-		return nil, fmt.Errorf("%d open pull requests of %s/%s have the branch %q as their head; exactly one is needed", len(numbers), owner, repo, branch)
+		return reviewedPull{}, fmt.Errorf("%d open pull requests of %s/%s have the branch %q as their head; exactly one is needed", len(numbers), owner, repo, branch)
 	}
 	n := strconv.Itoa(numbers[0])
-	out := &reviewedPull{url: "https://github.com/" + owner + "/" + repo + "/pull/" + n}
+	out := reviewedPull{url: "https://github.com/" + owner + "/" + repo + "/pull/" + n}
 	comments, err := listAll[apiComment](r, base+"/issues/"+n+"/comments?per_page=100")
 	if err != nil {
 		return out, err
@@ -290,7 +291,7 @@ func reviewedRemovals(remoteURL string, pushes []reviewedPush, stderr io.Writer)
 		}
 		pull, err := readPull(reviewSource, owner, repo, branch)
 		if err != nil {
-			if pull != nil {
+			if pull.url != "" {
 				return fmt.Errorf("pull request %s: %w", pull.url, err)
 			}
 			return err
