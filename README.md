@@ -190,13 +190,29 @@ and `.`/`_` prefixed names excluded)
   behaves differently on darwin), or has more than 10 custom tags, whose subsets
   are not all tried, or
 - is Objective-C (`.m`, `.mm`), or
-- is not Go and names `__APPLE__`, `TARGET_OS_`, `GOOS_darwin` or `GOOS_ios`
-  (`.syso` content is not read), or
+- is not Go and names `__APPLE__`, `__APPLE_CC__`, `__MACH__`,
+  `__ENVIRONMENT_`, `TARGET_OS_`, `GOOS_darwin` or `GOOS_ios` (lines continued
+  by a backslash are joined first; `.syso` content is not read), or
 - has, in its `import "C"` preamble, a `#cgo darwin` or `#cgo ios` directive or
   one of those names.
 
 A symlink with a source extension counts too. A `runtime.GOOS` check in a
 portable file is outside the rule.
+
+**Includes are followed.** Every quoted include (`#include "x"`, `#import "x"`,
+`#include_next "x"`) of such a source or preamble is looked for beside the
+including file, read whatever its extension or directory (`testdata/` and `_`
+ones too), checked and searched for the same names (Objective-C by its
+extension), and its own includes followed, 16 deep at most. The module counts as
+darwin-specific, and the reason names the file, when an include is not a file of
+the module (missing, above its root, absolute, or in a nested module), crosses a
+symlink, is computed by a macro, or is deeper than that. A header found only
+through `-I` is therefore "not a file of the module". Exempt when the module has
+no such file: `_cgo_export.h`, and for assembly and headers `textflag.h`,
+`funcdata.h`, `go_asm.h`, `asm_amd64.h`, `asm_ppc64x.h`, `asm_riscv64.h`.
+**Angle-bracket includes** name system headers and are left alone, even when
+`-I` would resolve them inside the module. SWIG's `%include` and names built by
+`##` pasting are not followed either.
 
 - **Darwin-specific:** a macOS job (a job with a `macos...` runner label) must
   have completed with success on the head. A missing, never-started or
