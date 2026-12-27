@@ -84,8 +84,33 @@ func TestTargets(t *testing.T) {
 		{`echo "$(cd js; git show main:a.go > a.go)"`, "/r/js/a.go"},
 		{`diff <(git show main:a.go > a.go) b`, "/r/a.go"},
 		{`git show main:a.go > a.go &`, "/r/a.go"},
-		// read by bash only
 		{`shopt -s x; git show main:a.go > a.go; [[ a =~ (b|c) ]]`, "/r/a.go"},
+		{`false || git show main:a.go > a.go`, "/r/a.go"},
+		{`! git show main:a.go > a.go`, "/r/a.go"},
+		{`f() { git show main:a.go > a.go; }; f`, "/r/a.go"},
+		{`case x in x) git show main:a.go > a.go;; esac`, "/r/a.go"},
+		{`case x in (x) git show main:a.go;; esac > a.go`, "/r/a.go"},
+		{`while true; do git show main:a.go; break; done > a.go`, "/r/a.go"},
+		{`if true; then git show main:a.go; fi > a.go`, "/r/a.go"},
+		{`if true; then if true; then git show main:a.go; fi; fi > a.go`, "/r/a.go"},
+		{`{ cd js; }; git show main:a.go > a.go`, "/r/js/a.go"},
+		{`{ git show main:a.go } > a.go`, "/r/a.go"},
+		{"# it's\ngit show main:a.go > a.go", "/r/a.go"},
+		{"cat <<E\nit's > b\nE\ngit show main:a.go > a.go", "/r/a.go"},
+		{"git show main:a.go |\n  cat > a.go", "/r/a.go"},
+		{"git show main:a.go \\\n  > a.go", "/r/a.go"},
+		{"A=$(x) git show main:a.go > a.go", "/r/a.go"},
+		{"A=$(( 1 > 2 )); git show main:a.go > a.go", "/r/a.go"},
+		{"echo ${a:-${b}}; git show main:a.go > a.go", "/r/a.go"},
+		{"echo `date`; git show main:a.go > a.go", "/r/a.go"},
+		{"echo \"`date`\"; git show main:a.go > a.go", "/r/a.go"},
+		{`git show "main:$(x)" > a.go`, "/r/a.go"},
+		{`git show main:a.go <<< x > a.go`, "/r/a.go"},
+		{`git show main:a.go >> b > a.go`, "/r/a.go"},
+		{`echo "$(git show main:a.go)" > a.go`, "/r/a.go"},
+		{`printf %s "$(git show main:a.go)" > a.go`, "/r/a.go"},
+		{`cat <(git show main:a.go) > a.go`, "/r/a.go"},
+		{`case x in x) git show main:$(x) > a.go;; esac`, "/r/a.go"},
 	} {
 		f, paths := asked(c.cmd)
 		if !f.Found() {
@@ -130,6 +155,21 @@ func TestNotJudged(t *testing.T) {
 		`git show main:a.go > (`,
 		`> a.go; git show main:a.go`,
 		`env A=1 > a.go; git show main:a.go`,
+		`git show main:a.go > ~you/a.go`,
+		`git show main:a.go > $'a.go'`,
+		"git show main:a.go > `x`",
+		"git show main:a.go > \"`x`\"",
+		`git show main:a.go > ${a:-${b}}`,
+		`git show main:a.go > "$1"`,
+		`git show main:a.go >`,
+		`git show main:a.go <> a.go`,
+		`git show main:a.go # > a.go`,
+		`echo 'git show main:a.go > a.go'`,
+		"cat <<'E'\ngit show main:a.go > a.go\nE",
+		`git show main:a.go || cat b > a.go`,
+		`git show main:a.go & cat b > a.go`,
+		`git show main:a.go) > `,
+		`cat $(git show main:a.go) > a.go`,
 	} {
 		if f, paths := asked(cmd); f.Found() || len(paths) != 0 {
 			t.Errorf("%s\n\tasked about %q, refused: %v", cmd, paths, f.Found())
@@ -179,17 +219,24 @@ func TestUnread(t *testing.T) {
 	}
 }
 
-// The parser recurses on what a command opens, so a hostile text is not read.
+// However deep a command nests, it is read in one pass.
+func TestDeepNesting(t *testing.T) {
+	const deep = MaxCommand / 4
+	f, paths := asked(strings.Repeat("$(", deep) + `git show main:a > a` + strings.Repeat(")", deep))
+	if !f.Found() || len(paths) != 1 || paths[0] != "/r/a" {
+		t.Errorf("asked about %q, refused: %v", paths, f.Found())
+	}
+}
+
+// A text over the limit is not read.
 func TestBounds(t *testing.T) {
 	const cmd = `git show main:a > a`
 	for name, c := range map[string]struct {
 		cmd  string
 		want bool
 	}{
-		"at the length":    {cmd + strings.Repeat(" ", MaxCommand-len(cmd)), true},
-		"over the length":  {cmd + strings.Repeat(" ", MaxCommand-len(cmd)+1), false},
-		"at the openers":   {cmd + " #" + strings.Repeat("([{", MaxOpeners/3) + "((", true},
-		"over the openers": {cmd + " #" + strings.Repeat("([{", MaxOpeners/3) + "(((", false},
+		"at the length":   {cmd + strings.Repeat(" ", MaxCommand-len(cmd)), true},
+		"over the length": {cmd + strings.Repeat(" ", MaxCommand-len(cmd)+1), false},
 	} {
 		if got := mayInvolve(c.cmd); got != c.want {
 			t.Errorf("%s: read = %v, want %v", name, got, c.want)

@@ -136,6 +136,8 @@ jobs:
           - { target: FuzzCheck, pkg: ./amendmerged }
           # The overwrite rule walks arbitrary command text.
           - { target: FuzzCheck, pkg: ./overwrite }
+          # The one-pass search for "case" against the search it replaced.
+          - { target: FuzzCaseFinder, pkg: ./shellcmd }
           # The differential oracle: bash, dash and zsh against the rule.
           - { target: FuzzOracle, pkg: ./literaltick }
           # guard-read scans untrusted file content and reads shell text.
