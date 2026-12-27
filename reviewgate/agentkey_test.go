@@ -101,6 +101,17 @@ func TestTheListItemReadingNeverHidesALine(t *testing.T) {
 	}
 }
 
+// A citing summary's strict line is always among its bad lines, so the one-line
+// wording is asserted on the function itself.
+func TestLineCause(t *testing.T) {
+	if got := lineCause([]string{"a"}); got != "it is not written exactly as" {
+		t.Errorf("one line: %q", got)
+	}
+	if got := lineCause([]string{"a", "b"}); got != "want exactly one, written exactly as" {
+		t.Errorf("two lines: %q", got)
+	}
+}
+
 // The refusal says what is wrong: the shape of one line, or the number of lines.
 func TestTheRefusalNamesTheRealCause(t *testing.T) {
 	for lines, cause := range map[string]string{

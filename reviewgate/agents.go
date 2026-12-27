@@ -211,6 +211,14 @@ func badAgentLines(body string) []string {
 	return lines
 }
 
+// lineCause says what is wrong with the lines badAgentLines returned.
+func lineCause(bad []string) string {
+	if len(bad) == 1 {
+		return "it is not written exactly as"
+	}
+	return "want exactly one, written exactly as"
+}
+
 // maxNamedLines bounds the lines a refusal quotes.
 const maxNamedLines = 5
 
@@ -323,7 +331,7 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		if superseded {
 			// The citing summary's identity is what supersedes: its lines too.
 			if bad := badAgentLines(body); len(bad) > 0 {
-				return Result{}, fmt.Errorf("the cited review %s cannot supersede %s: its Reviewer-agent line(s) %s: want exactly one, written exactly as `Reviewer-agent: <id> (<model>)`", summaryURL, canonical(repo, number, r), quoteLines(bad))
+				return Result{}, fmt.Errorf("the cited review %s cannot supersede %s: its Reviewer-agent line(s) %s: %s `Reviewer-agent: <id> (<model>)`", summaryURL, canonical(repo, number, r), quoteLines(bad), lineCause(bad))
 			}
 			// Named in the output, never counted as an agent verdict.
 			supersededURLs = append(supersededURLs, canonical(repo, number, r))
