@@ -91,6 +91,16 @@ func TestAnIndentedLineInAListItemRefuses(t *testing.T) {
 	}
 }
 
+// An indented fence in a list item hides nothing that was visible without the
+// list item reading.
+func TestTheListItemReadingNeverHidesALine(t *testing.T) {
+	const loose = "**Reviewer-agent:** a2 (m)"
+	res, err := linkedRefusal(t, "head "+head+"\n- item\n    ```\n"+loose+"\nVerdict: MERGE-OK\n")
+	if err == nil || res.Agents != 0 || !strings.Contains(err.Error(), fmt.Sprintf("%q", loose)) {
+		t.Errorf("res=%+v err=%v", res, err)
+	}
+}
+
 // The refusal says what is wrong: the shape of one line, or the number of lines.
 func TestTheRefusalNamesTheRealCause(t *testing.T) {
 	for lines, cause := range map[string]string{

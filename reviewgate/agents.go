@@ -51,6 +51,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -189,7 +190,15 @@ func malformedAgentLine(body string) (string, bool) {
 // comment was meant as a per-agent verdict and would be dropped without a word.
 func badAgentLines(body string) []string {
 	var lines []string
+	// The list item reading only ADDS lines: it can never hide one.
+	shown := visibleLines(body)
+	all := slices.Clone(shown)
 	for _, line := range visibleLines(itemLines(body)) {
+		if !slices.Contains(shown, line) {
+			all = append(all, line)
+		}
+	}
+	for _, line := range all {
 		if isAgentLine(line) {
 			lines = append(lines, line)
 		}
@@ -200,14 +209,6 @@ func badAgentLines(body string) []string {
 		}
 	}
 	return lines
-}
-
-// lineCause says what is wrong with the lines badAgentLines returned.
-func lineCause(bad []string) string {
-	if len(bad) == 1 {
-		return "it is not written exactly as"
-	}
-	return "want exactly one, written exactly as"
 }
 
 // maxNamedLines bounds the lines a refusal quotes.
@@ -322,7 +323,7 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		if superseded {
 			// The citing summary's identity is what supersedes: its lines too.
 			if bad := badAgentLines(body); len(bad) > 0 {
-				return Result{}, fmt.Errorf("the cited review %s cannot supersede %s: its Reviewer-agent line(s) %s: %s `Reviewer-agent: <id> (<model>)`", summaryURL, canonical(repo, number, r), quoteLines(bad), lineCause(bad))
+				return Result{}, fmt.Errorf("the cited review %s cannot supersede %s: its Reviewer-agent line(s) %s: want exactly one, written exactly as `Reviewer-agent: <id> (<model>)`", summaryURL, canonical(repo, number, r), quoteLines(bad))
 			}
 			// Named in the output, never counted as an agent verdict.
 			supersededURLs = append(supersededURLs, canonical(repo, number, r))
