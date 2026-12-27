@@ -20,12 +20,25 @@
 //   - a file git does not track;
 //   - a target spelled with a variable other than $HOME and $PWD, or relative to
 //     a directory that `cd` took from one; a glob or a brace pattern is taken
-//     for the name of a file;
-//   - what is inside backticks or inside a ${…};
+//     for the name of a file; a directory changed by `pushd`, `builtin cd` or a
+//     `cd "$(…)"` is not followed;
+//   - what is inside backticks or inside a ${…}, the body of `function f { … }`,
+//     and a command behind the options of `time`;
+//   - a target inside a process substitution (`> >(cat > f)`), or the output of a
+//     here-document whose body runs `git show`;
+//   - a file marked skip-worktree or assume-unchanged, which git does not
+//     compare, and a name whose case differs from the one git tracks;
 //   - a version that goes through a variable (`x=$(git show …); echo "$x" > f`)
 //     or a here-string (`cat <<< "$(git show …)" > f`);
 //   - a script run by another shell (`sh -c '…'`), a `tee` started by another
 //     program (`sudo tee f`), and a text over [MaxCommand] bytes.
+//
+// It can also refuse what loses nothing. The body of an unquoted here-document
+// that holds a `$(` is read as commands, so a line of prose there that spells
+// the command is judged. Inside [[ ]], what follows a && or a || is too.
+//
+// Asking git is not free of effects: `git status` runs the clean filter that the
+// repository of the target configures for it, as any `git status` there does.
 package overwrite
 
 import (
@@ -103,8 +116,16 @@ func unsaved(ctx context.Context, path string) (bool, error) {
 	c.Env = append(os.Environ(), "LC_ALL=C")
 	var stdout, stderr bytes.Buffer
 	c.Stdout, c.Stderr = &stdout, &stderr
+	// a clean filter started by git keeps stderr open after git is killed.
+	c.WaitDelay = time.Second
 	if err := c.Run(); err != nil {
 		said := strings.TrimSpace(stderr.String())
+		// git says the same words outside any repository and in front of one it
+		// cannot read, such as a worktree whose entry was pruned.
+		if strings.Contains(said, "not a git repository: ") ||
+			strings.Contains(said, "not a git repository") && belowDotGit(real) {
+			return false, fmt.Errorf("git status cannot read the repository: %s", said)
+		}
 		if strings.Contains(said, "not a git repository") || strings.Contains(said, "must be run in a work tree") {
 			return false, nil
 		}
@@ -114,4 +135,15 @@ func unsaved(ctx context.Context, path string) (bool, error) {
 	// ? and ! are files git does not track.
 	out := stdout.String()
 	return len(out) > 1 && !strings.ContainsRune(" ?!", rune(out[1])), nil
+}
+
+// belowDotGit reports whether a directory above path holds a .git, whatever its
+// state.
+func belowDotGit(path string) bool {
+	for dir, up := path, filepath.Dir(path); up != dir; dir, up = up, filepath.Dir(up) {
+		if _, err := os.Lstat(filepath.Join(up, ".git")); err == nil {
+			return true
+		}
+	}
+	return false
 }

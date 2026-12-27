@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // asked runs check with a state function that calls every file unsaved, and
@@ -75,6 +76,9 @@ func TestTargets(t *testing.T) {
 		{`git show main:a.go | { cat; } > a.go`, "/r/a.go"},
 		{`git show main:a.go | tee a.go`, "/r/a.go"},
 		{`git show main:a.go | tee -i -- a.go`, "/r/a.go"},
+		{`git show main:a.go | /usr/bin/tee a.go`, "/r/a.go"},
+		{`git show main:a.go | [[ -n x ]] > a.go`, "/r/a.go"},
+		{`git show main:a.go | [[ b > c ]]> a.go`, "/r/a.go"},
 		{`{ echo x; git show main:a.go; } > a.go`, "/r/a.go"},
 		{`(git show main:a.go) > a.go`, "/r/a.go"},
 		// where the statement stands
@@ -135,6 +139,8 @@ func TestNotJudged(t *testing.T) {
 		`git show main:a.go < a.go`,
 		`git show main:a.go | tee -a a.go`,
 		`git show main:a.go | tee --append a.go`,
+		`git show main:a.go | while read -r l; do [[ $l > a.go ]] && echo x; done`,
+		`git show main:a.go | while read -r l; do [[ $l>a.go ]] && echo x; done`,
 		`git show main:a.go | tee`,
 		`git show main:a.go > "$F"`,
 		`git show main:a.go > a$F.go`,
@@ -381,6 +387,63 @@ func TestBrokenRepository(t *testing.T) {
 	write(t, filepath.Join(dir, ".git"), "index", "not an index")
 	if f := Check(`git show HEAD:a.go > a.go`, dir, ""); !strings.Contains(f.Why, "could not be read") {
 		t.Errorf("finding %+v", f)
+	}
+}
+
+// Git says "not a git repository" of these too, and they are not outside one.
+func TestRepositoryGitCannotFind(t *testing.T) {
+	refused := func(t *testing.T, dir string) {
+		t.Helper()
+		if f := Check(`git show main:a.go > a.go`, dir, ""); !strings.Contains(f.Why, "could not be read") {
+			t.Errorf("finding %+v", f)
+		}
+	}
+	t.Run("a worktree whose entry was pruned", func(t *testing.T) {
+		dir, git := repo(t)
+		tree := filepath.Join(t.TempDir(), "tree")
+		git("worktree", "add", "-q", "--detach", tree)
+		write(t, tree, "a.go", "two\n")
+		if err := os.RemoveAll(filepath.Join(dir, ".git", "worktrees")); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, tree)
+	})
+	t.Run("an empty .git above the file", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
+		if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sub := filepath.Join(dir, "sub")
+		if err := os.Mkdir(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		write(t, sub, "a.go", "one\n")
+		refused(t, sub)
+	})
+	t.Run("GIT_DIR names nothing", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("GIT_DIR", filepath.Join(dir, "missing"))
+		write(t, dir, "a.go", "one\n")
+		refused(t, dir)
+	})
+}
+
+// A filter that git started outlives it, and must not hold the answer back.
+func TestSlowFilter(t *testing.T) {
+	dir, git := repo(t)
+	write(t, dir, ".gitattributes", "a.go filter=slow\n")
+	git("config", "filter.slow.clean", "sleep 10; cat")
+	write(t, dir, "a.go", "two\n")
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	_, err := unsaved(ctx, filepath.Join(dir, "a.go"))
+	if err == nil {
+		t.Error("a git that did not finish was answered")
+	}
+	if took := time.Since(began); took > 6*time.Second {
+		t.Errorf("answered after %s", took)
 	}
 }
 

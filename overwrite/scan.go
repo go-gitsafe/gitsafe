@@ -253,6 +253,12 @@ func (s *scanner) redirection(i int) int {
 		s.push(")", false)
 		return i + 2
 	}
+	if len(s.words) > 0 && s.words[0] == "[[" {
+		s.endWord(i)
+		if s.words[len(s.words)-1] != "]]" { // inside [[ ]] it compares
+			return i + 1
+		}
+	}
 	if s.open && s.redir == 0 && strings.Trim(s.src[s.at:i], "0123456789") == "" { // 2>
 		s.touch(s.at, i)
 		s.forget()
@@ -416,10 +422,10 @@ func (s *scanner) endStage(i int, op byte) {
 		s.judge(s.targets)
 	}
 	if len(s.words) > 0 {
-		switch s.words[0] {
-		case "cd":
+		switch first := string(s.words[0]); {
+		case first == "cd":
 			s.cd(s.words[1:])
-		case "tee":
+		case filepath.Base(first) == "tee":
 			if s.in {
 				s.judge(teeFiles(s.words[1:]))
 			}
