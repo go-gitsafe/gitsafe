@@ -16,6 +16,8 @@ package reviewgate
 //     read and a blocking or non-approving verdict (DEFECT, BLOCK, CHANGES...) in
 //     ANY of them refuses, whatever the order or the number of links, and whether
 //     or not that comment would otherwise count (a stale SHA, another account).
+//     So does a linked comment that has `Reviewer-agent:` lines, none of them
+//     well formed (see malformedAgentLine).
 //  2. UPGRADE the wording, only when all of: at least MinAgents and at most
 //     MaxLinked links, none to another pull request or repository; each comment
 //     readable, written by the summary's own account, answered with an issue_url
@@ -121,6 +123,25 @@ func ReviewerAgent(body string) (id, model string, ok bool) {
 	return id, model, true
 }
 
+// malformedAgentLine returns the first visible line of body that starts with
+// `Reviewer-agent:` when none of the lines that do is well formed: the comment
+// was meant as a per-agent verdict and would otherwise be dropped without a word.
+func malformedAgentLine(body string) (string, bool) {
+	bad := ""
+	for _, line := range visibleLines(body) {
+		if !strings.HasPrefix(line, "Reviewer-agent:") {
+			continue
+		}
+		if m := agentLine.FindStringSubmatch(line); m != nil && agentToken.MatchString(m[1]) && agentToken.MatchString(strings.TrimSpace(m[2])) {
+			return "", false
+		}
+		if bad == "" {
+			bad = line
+		}
+	}
+	return bad, bad != ""
+}
+
 // LinkedComments returns the distinct links of body to comments or reviews, in
 // order of appearance, and says whether every one of them is on pull request
 // number of repo (a link to another pull request or repository makes the whole
@@ -214,6 +235,10 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		}
 		if verr != nil && !errors.Is(verr, errNoVerdict) {
 			return Result{}, fmt.Errorf("linked review %s: %w", canonical(repo, number, r), verr)
+		}
+		if line, bad := malformedAgentLine(it.Body); bad {
+			// %q: third-party text goes to a terminal.
+			return Result{}, fmt.Errorf("linked review %s: its line %q is not `Reviewer-agent: <id> (<model>)` with id and model in [A-Za-z0-9._:-], starting with a letter or digit, at most 64 characters", canonical(repo, number, r), clip(line))
 		}
 		if verr != nil {
 			eligible = false

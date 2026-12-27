@@ -224,10 +224,56 @@ func TestHostileAgentLinesNeverUpgradeNorReachTheStamp(t *testing.T) {
 			"issues/comments/101": review(author, agentBody(head, "MERGE-OK", "a1 ("+model+")")),
 			"issues/comments/102": review(author, agentBody(head, "MERGE-OK", "a2 ("+model+")")),
 		})
-		st := StampUnverified("Merged", res)
-		if err != nil || res.Agents != 0 || strings.Contains(st, model) || strings.Contains(res.String(), model) {
-			t.Errorf("model %.30q: res=%+v err=%v", model, res, err)
+		if err == nil || res.Agents != 0 || strings.ContainsAny(err.Error(), "\x1b\r\n\u202e\u200b") || len(err.Error()) > 500 {
+			t.Errorf("model %.30q: res=%+v err=%.600q", model, res, fmt.Sprint(err))
 		}
+	}
+}
+
+// A linked comment with a Reviewer-agent line that is not of the accepted shape
+// refuses, naming the comment and the line (go-blas/blas#36).
+func TestAMalformedReviewerAgentLineRefuses(t *testing.T) {
+	good := review(author, agentBody(head, "MERGE-OK", "a1 (claude-opus-5-5)"))
+	long := strings.Repeat("a", 65)
+	for _, c := range []struct {
+		name, agent string
+		refuse      bool
+	}{
+		{"prose id", "reviewer subagent, go-blas#36 merge-gate review (claude-opus-5-5)", true},
+		{"id with spaces", "security reviewer (claude-opus-5-5)", true},
+		{"id over 64", long + " (claude-opus-5-5)", true},
+		{"model over 64", "a2 (" + long + ")", true},
+		{"missing model", "a2", true},
+		{"empty", "", true},
+		{"verdict-style line", "a2 \u2014 MERGE-OK on " + head, true},
+		{"valid id", "a2 (claude-opus-5-5)", false},
+		{"id of 64", long[1:] + " (claude-opus-5-5)", false},
+		{"a good line beside a verdict-style one", "a2 \u2014 MERGE-OK on " + head + "\nReviewer-agent: a2 (claude-opus-5-5)", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			body := "head " + head + "\nReviewer-agent: " + c.agent + "\nVerdict: MERGE-OK\n"
+			res, err := secRun(t, summary(c1, c2), map[string]map[string]any{
+				"issues/comments/101": good, "issues/comments/102": review(author, body)})
+			if !c.refuse {
+				if err != nil || res.Agents != 2 {
+					t.Fatalf("res=%+v err=%v", res, err)
+				}
+				return
+			}
+			line := clip(strings.TrimRight("Reviewer-agent: "+c.agent, " "))
+			if err == nil || !strings.Contains(err.Error(), c2) || !strings.Contains(err.Error(), fmt.Sprintf("%q", line)) {
+				t.Fatalf("err = %v", err)
+			}
+			t.Log(err)
+		})
+	}
+}
+
+// Without a link to it, or without the line, nothing new refuses.
+func TestAMalformedReviewerAgentLineOutsideALinkKeepsTheWaiver(t *testing.T) {
+	res, err := secRun(t, "Reviewer-agent: the whole team\n"+summary(), nil)
+	if err != nil || !res.Unverified || res.Agents != 0 {
+		t.Fatalf("res=%+v err=%v", res, err)
 	}
 }
 
