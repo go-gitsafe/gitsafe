@@ -79,6 +79,8 @@ func TestTargets(t *testing.T) {
 		{`git show main:a.go | /usr/bin/tee a.go`, "/r/a.go"},
 		{`git show main:a.go | [[ -n x ]] > a.go`, "/r/a.go"},
 		{`git show main:a.go | [[ b > c ]]> a.go`, "/r/a.go"},
+		{`git show main:a.go | [[ -n x ]] 1> a.go`, "/r/a.go"},
+		{`git show main:a.go | [[ -n x ]] 2>&1 > a.go`, "/r/a.go"},
 		{`{ echo x; git show main:a.go; } > a.go`, "/r/a.go"},
 		{`(git show main:a.go) > a.go`, "/r/a.go"},
 		// where the statement stands

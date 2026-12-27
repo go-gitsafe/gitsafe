@@ -3,6 +3,7 @@ package overwrite
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/go-gitsafe/gitsafe/discard"
@@ -253,9 +254,9 @@ func (s *scanner) redirection(i int) int {
 		s.push(")", false)
 		return i + 2
 	}
-	if len(s.words) > 0 && s.words[0] == "[[" {
+	if len(s.words) > 0 && s.words[0] == "[[" && !slices.Contains(s.words, "]]") {
 		s.endWord(i)
-		if s.words[len(s.words)-1] != "]]" { // inside [[ ]] it compares
+		if !slices.Contains(s.words, "]]") { // inside [[ ]] it compares
 			return i + 1
 		}
 	}
