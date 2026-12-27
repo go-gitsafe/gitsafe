@@ -85,7 +85,6 @@ func (c *siblingCache) fetch() bool {
 	}
 	var list []struct {
 		GHSAID      string  `json:"ghsa_id"`
-		State       string  `json:"state"`
 		PublishedAt *string `json:"published_at"`
 	}
 	if json.Unmarshal(body, &list) != nil {

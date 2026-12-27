@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // A repository advisory published in a repository of ANOTHER organisation is
@@ -37,8 +38,15 @@ var (
 // publishedAtSet is the one test of publication, for the repository's own
 // answer, a cited repository's and the organisation listing alike: published_at
 // is set. A withdrawn advisory keeps it (once public, always public); the state
-// alone is no evidence, for any state.
-func publishedAtSet(p *string) bool { return p != nil && *p != "" }
+// alone is no evidence, for any state. "Set" is a date-time, as the schemas
+// type it (RFC 3339): blanks or any other text are no evidence of a date.
+func publishedAtSet(p *string) bool {
+	if p == nil {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339, *p)
+	return err == nil
+}
 
 // namesID is true when a single-advisory answer names the id asked for (GitHub
 // ids are case-insensitive). An answer for another id, or for none, is no

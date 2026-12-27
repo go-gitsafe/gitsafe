@@ -449,3 +449,39 @@ func TestSameRepoCitedTwiceIsAskedOnce(t *testing.T) {
 		t.Fatalf("%d cited lines, want 1: %s", n, out)
 	}
 }
+
+// TestPublishedAtSetReadsOnlyADateTime asserts both sides of each refusal in
+// publishedAtSet: an absent field (nil) and any text that is not an RFC 3339
+// date-time are no evidence; a date-time is.
+func TestPublishedAtSetReadsOnlyADateTime(t *testing.T) {
+	s := func(v string) *string { return &v }
+	for _, c := range []struct {
+		name string
+		p    *string
+		want bool
+	}{
+		{"absent", nil, false},
+		{"empty", s(""), false},
+		{"blank", s("  "), false},
+		{"not a date", s("yes"), false},
+		{"date only", s("2024-01-02"), false},
+		{"date-time", s("2024-01-02T03:04:05Z"), true},
+		{"date-time with offset", s("2024-01-02T03:04:05+01:00"), true},
+	} {
+		got, panicked := publishedAtSetNoPanic(c.p)
+		if panicked != nil {
+			t.Errorf("%s: publishedAtSet panicked (%v), want %v", c.name, panicked, c.want)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("%s: publishedAtSet = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// publishedAtSetNoPanic turns a crash of publishedAtSet into a value, so an
+// absent field that is dereferenced fails an assertion, not the whole suite.
+func publishedAtSetNoPanic(p *string) (got bool, panicked any) {
+	defer func() { panicked = recover() }()
+	return publishedAtSet(p), nil
+}
