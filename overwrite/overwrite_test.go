@@ -288,6 +288,9 @@ func TestState(t *testing.T) {
 		"modified": {func(t *testing.T, dir string, _ func(...string)) {
 			write(t, dir, "a.go", "two\n")
 		}, cmd, true},
+		"modified, the command over the length": {func(t *testing.T, dir string, _ func(...string)) {
+			write(t, dir, "a.go", "two\n")
+		}, cmd + strings.Repeat(" ", MaxCommand), false},
 		"staged": {func(t *testing.T, dir string, git func(...string)) {
 			write(t, dir, "a.go", "two\n")
 			git("add", "a.go")
