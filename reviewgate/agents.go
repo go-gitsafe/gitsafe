@@ -16,8 +16,8 @@ package reviewgate
 //     read and a blocking or non-approving verdict (DEFECT, BLOCK, CHANGES...) in
 //     ANY of them refuses, whatever the order or the number of links, and whether
 //     or not that comment would otherwise count (a stale SHA, another account).
-//     So does a linked comment that has `Reviewer-agent:` lines, none of them
-//     well formed (see malformedAgentLine).
+//     So does a linked comment whose Reviewer-agent lines, loosely recognised,
+//     are not exactly one well-formed line (see badAgentLines).
 //  2. UPGRADE the wording, only when all of: at least MinAgents and at most
 //     MaxLinked links, none to another pull request or repository; each comment
 //     readable, written by the summary's own account, answered with an issue_url
@@ -123,23 +123,69 @@ func ReviewerAgent(body string) (id, model string, ok bool) {
 	return id, model, true
 }
 
-// malformedAgentLine returns the first visible line of body that starts with
-// `Reviewer-agent:` when none of the lines that do is well formed: the comment
-// was meant as a per-agent verdict and would otherwise be dropped without a word.
-func malformedAgentLine(body string) (string, bool) {
-	bad := ""
-	for _, line := range visibleLines(body) {
-		if !strings.HasPrefix(line, "Reviewer-agent:") {
+// agentKey is what the key of a Reviewer-agent line folds to (see isAgentLine).
+const agentKey = "revieweragent"
+
+// isAgentLine says line is MEANT as a Reviewer-agent line: what stands before its
+// first colon folds to agentKey, whatever the Markdown around it, the case, the
+// separator, or the zero-width and look-alike letters inside it (up to three
+// non-ASCII letters may stand for any letter). A backtick there quotes the key,
+// so the line is prose. This only ever refuses: counting stays with agentLine.
+func isAgentLine(line string) bool {
+	key, _, found := strings.Cut(line, ":")
+	if !found || strings.Contains(key, "`") {
+		return false
+	}
+	key = block.ReplaceAllString(strings.TrimLeft(key, "> "), "")
+	got := []rune(strings.Join(foldTokens(key), ""))
+	if len(got) != len(agentKey) {
+		return false
+	}
+	other := 0
+	for i, r := range got {
+		if r == rune(agentKey[i]) {
 			continue
 		}
-		if m := agentLine.FindStringSubmatch(line); m != nil && agentToken.MatchString(m[1]) && agentToken.MatchString(strings.TrimSpace(m[2])) {
-			return "", false
+		if r <= unicode.MaxASCII {
+			return false
 		}
-		if bad == "" {
-			bad = line
+		other++
+	}
+	return other <= 3
+}
+
+// badAgentLines returns the lines of body meant as Reviewer-agent lines when
+// they are not exactly one well-formed line, and nothing otherwise: such a
+// comment was meant as a per-agent verdict and would be dropped without a word.
+func badAgentLines(body string) []string {
+	var lines []string
+	for _, line := range visibleLines(body) {
+		if isAgentLine(line) {
+			lines = append(lines, line)
 		}
 	}
-	return bad, bad != ""
+	if len(lines) == 1 {
+		if m := agentLine.FindStringSubmatch(lines[0]); m != nil && agentToken.MatchString(m[1]) && agentToken.MatchString(strings.TrimSpace(m[2])) {
+			return nil
+		}
+	}
+	return lines
+}
+
+// maxNamedLines bounds the lines a refusal quotes.
+const maxNamedLines = 5
+
+// quoteLines names each line, clipped and quoted: third-party text goes to a
+// terminal.
+func quoteLines(lines []string) string {
+	var q []string
+	for _, line := range lines[:min(len(lines), maxNamedLines)] {
+		q = append(q, fmt.Sprintf("%q", clip(line)))
+	}
+	if n := len(lines) - len(q); n > 0 {
+		q = append(q, fmt.Sprintf("and %d more", n))
+	}
+	return strings.Join(q, ", ")
 }
 
 // LinkedComments returns the distinct links of body to comments or reviews, in
@@ -236,9 +282,8 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 		if verr != nil && !errors.Is(verr, errNoVerdict) {
 			return Result{}, fmt.Errorf("linked review %s: %w", canonical(repo, number, r), verr)
 		}
-		if line, bad := malformedAgentLine(it.Body); bad {
-			// %q: third-party text goes to a terminal.
-			return Result{}, fmt.Errorf("linked review %s: its line %q is not `Reviewer-agent: <id> (<model>)` with id and model in [A-Za-z0-9._:-], starting with a letter or digit, at most 64 characters", canonical(repo, number, r), clip(line))
+		if bad := badAgentLines(it.Body); len(bad) > 0 {
+			return Result{}, fmt.Errorf("linked review %s: its Reviewer-agent line(s) %s: want exactly one, as `Reviewer-agent: <id> (<model>)` with id and model in [A-Za-z0-9._:-], starting with a letter or digit, at most 64 characters", canonical(repo, number, r), quoteLines(bad))
 		}
 		if verr != nil {
 			eligible = false
