@@ -85,7 +85,7 @@ func TestAnIndentedLineInAListItemRefuses(t *testing.T) {
 		"text\n  - item\n      Reviewer-agent: a2 (m)",
 	} {
 		res, err := linkedRefusal(t, "head "+head+"\n"+lines+"\nVerdict: MERGE-OK\n")
-		if err == nil || res.Agents != 0 || !strings.Contains(err.Error(), `"- Reviewer-agent: a2 (m)": it is not written exactly as`) {
+		if err == nil || res.Agents != 0 || !strings.Contains(err.Error(), `"- Reviewer-agent: a2 (m)" is not written exactly as`) {
 			t.Errorf("%q: res=%+v err=%v", lines, res, err)
 		}
 	}
@@ -94,8 +94,8 @@ func TestAnIndentedLineInAListItemRefuses(t *testing.T) {
 // The refusal says what is wrong: the shape of one line, or the number of lines.
 func TestTheRefusalNamesTheRealCause(t *testing.T) {
 	for lines, cause := range map[string]string{
-		"**Reviewer-agent:** a2 (m)":                       ": it is not written exactly as",
-		"Reviewer-agent: a2 (m)\nReviewer-agent: a3 (m)":   ": want exactly one, written exactly as",
+		"**Reviewer-agent:** a2 (m)":                       "line \"**Reviewer-agent:** a2 (m)\" is not written exactly as",
+		"Reviewer-agent: a2 (m)\nReviewer-agent: a3 (m)":   ": want exactly one, as",
 		"Reviewer-agent: a2 (m)\n- Reviewer agent: a2 (m)": `"- Reviewer agent: a2 (m)": want exactly one`,
 	} {
 		_, err := linkedRefusal(t, "head "+head+"\n"+lines+"\nVerdict: MERGE-OK\n")

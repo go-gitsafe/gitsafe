@@ -130,18 +130,24 @@ const agentKey = "revieweragent"
 // mention in a code span, and its letters start with agentKey, whatever the
 // Markdown or HTML around them, the case, what follows, or the zero-width and
 // look-alike letters inside (up to three non-ASCII letters may stand for any
-// letter). This only ever refuses: counting stays with agentLine.
+// letter). A backtick left inside the key is a mention, so the line is prose.
+// This only ever refuses: counting stays with agentLine.
 func isAgentLine(line string) bool {
 	text := block.ReplaceAllString(strings.TrimLeft(line, " \t"), "")
-	if strings.HasPrefix(text, ">") || mention(text) {
-		return false // quoted, as for the Verdict line, or only talked about
+	found := !strings.HasPrefix(text, ">") // quoted, as for the Verdict line
+	if !mention(text) {
+		text = strings.ReplaceAll(text, "`", "") // only decoration here
 	}
-	got := []rune(strings.Join(foldTokens(bare(text)), ""))
-	if len(got) < len(agentKey) {
+	key := cutKey(bare(text))
+	if !found || strings.Contains(key, "`") {
+		return false
+	}
+	got := []rune(strings.Join(foldTokens(key), ""))
+	if len(got) != len(agentKey) {
 		return false
 	}
 	other := 0
-	for i, r := range got[:len(agentKey)] {
+	for i, r := range got {
 		if r == rune(agentKey[i]) {
 			continue
 		}
@@ -307,8 +313,11 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 			return Result{}, fmt.Errorf("linked review %s: its line %q is not `Reviewer-agent: <id> (<model>)` with id and model in [A-Za-z0-9._:-], starting with a letter or digit, at most 64 characters", canonical(repo, number, r), clip(line))
 		}
 		// Stricter: a loosely written key, or several lines.
+		if bad := badAgentLines(it.Body); len(bad) == 1 {
+			return Result{}, fmt.Errorf("linked review %s: its Reviewer-agent line %s is not written exactly as `Reviewer-agent: <id> (<model>)` with id and model in [A-Za-z0-9._:-], starting with a letter or digit, at most 64 characters", canonical(repo, number, r), quoteLines(bad))
+		}
 		if bad := badAgentLines(it.Body); len(bad) > 0 {
-			return Result{}, fmt.Errorf("linked review %s: its Reviewer-agent line(s) %s: %s `Reviewer-agent: <id> (<model>)` with id and model in [A-Za-z0-9._:-], starting with a letter or digit, at most 64 characters", canonical(repo, number, r), quoteLines(bad), lineCause(bad))
+			return Result{}, fmt.Errorf("linked review %s: its Reviewer-agent line(s) %s: want exactly one, as `Reviewer-agent: <id> (<model>)` with id and model in [A-Za-z0-9._:-], starting with a letter or digit, at most 64 characters", canonical(repo, number, r), quoteLines(bad))
 		}
 		if superseded {
 			// The citing summary's identity is what supersedes: its lines too.

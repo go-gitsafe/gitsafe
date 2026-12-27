@@ -4,6 +4,7 @@ import (
 	"html"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -30,6 +31,20 @@ var (
 func mention(text string) bool {
 	m := codeSpanStart.FindStringSubmatch(text)
 	return m != nil && proseStart.MatchString(m[1]) && !valueShape.MatchString(m[1])
+}
+
+// cutKey returns text up to the letter that would end the key, or all of it
+// when it has fewer letters.
+func cutKey(text string) string {
+	n := 0
+	for i, r := range text {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			if n++; n == len(agentKey) {
+				return text[:i+utf8.RuneLen(r)]
+			}
+		}
+	}
+	return text
 }
 
 // bare removes from text what a reader does not see as letters of the line:
