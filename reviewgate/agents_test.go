@@ -289,6 +289,15 @@ func linkedRefusal(t *testing.T, body string) (Result, error) {
 		"issues/comments/102": review(author, body)})
 }
 
+// The one strictly prefixed line that is malformed is quoted alone.
+func TestASingleMalformedAgentLineIsQuoted(t *testing.T) {
+	line := "Reviewer-agent: <id> (<model>)"
+	_, err := linkedRefusal(t, "head "+head+"\n"+line+"\nVerdict: MERGE-OK\n")
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("its line %q is not", line)) {
+		t.Fatal(err)
+	}
+}
+
 // A key that only resembles Reviewer-agent, or a second line, refuses and names
 // every line; it is never counted and never dropped in silence.
 func TestAReviewerAgentLineNotExactlyOnceAndStrictRefuses(t *testing.T) {

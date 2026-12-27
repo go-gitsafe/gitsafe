@@ -17,7 +17,7 @@ package reviewgate
 //     ANY of them refuses, whatever the order or the number of links, and whether
 //     or not that comment would otherwise count (a stale SHA, another account).
 //     So does a linked comment whose Reviewer-agent lines, loosely recognised,
-//     are not exactly one well-formed line (see malformedAgentLine).
+//     are not exactly one well-formed line (see badAgentLines).
 //  2. UPGRADE the wording, only when all of: at least MinAgents and at most
 //     MaxLinked links, none to another pull request or repository; each comment
 //     readable, written by the summary's own account, answered with an issue_url
@@ -154,10 +154,33 @@ func isAgentLine(line string) bool {
 	return other <= 3
 }
 
-// malformedAgentLine names the lines of body meant as Reviewer-agent lines when
-// they are not exactly one well-formed line: such a comment was meant as a
-// per-agent verdict and would otherwise be dropped without a word.
+// malformedAgentLine returns the first visible line of body that starts with
+// `Reviewer-agent:` when none of the lines that do is well formed: the comment
+// was meant as a per-agent verdict and would otherwise be dropped without a word.
+// A comment with several lines is left to badAgentLines, which names them all.
 func malformedAgentLine(body string) (string, bool) {
+	if len(badAgentLines(body)) > 1 {
+		return "", false
+	}
+	bad := ""
+	for _, line := range visibleLines(body) {
+		if !strings.HasPrefix(line, "Reviewer-agent:") {
+			continue
+		}
+		if m := agentLine.FindStringSubmatch(line); m != nil && agentToken.MatchString(m[1]) && agentToken.MatchString(strings.TrimSpace(m[2])) {
+			return "", false
+		}
+		if bad == "" {
+			bad = line
+		}
+	}
+	return bad, bad != ""
+}
+
+// badAgentLines returns the lines of body meant as Reviewer-agent lines when
+// they are not exactly one well-formed line, and nothing otherwise: such a
+// comment was meant as a per-agent verdict and would be dropped without a word.
+func badAgentLines(body string) []string {
 	var lines []string
 	for _, line := range visibleLines(body) {
 		if isAgentLine(line) {
@@ -166,10 +189,10 @@ func malformedAgentLine(body string) (string, bool) {
 	}
 	if len(lines) == 1 {
 		if m := agentLine.FindStringSubmatch(lines[0]); m != nil && agentToken.MatchString(m[1]) && agentToken.MatchString(strings.TrimSpace(m[2])) {
-			return "", false
+			return nil
 		}
 	}
-	return quoteLines(lines), len(lines) > 0
+	return lines
 }
 
 // maxNamedLines bounds the lines a refusal quotes.
@@ -283,7 +306,12 @@ func upgrade(get func(string, any) error, api, repo string, number int, headSHA,
 			return Result{}, fmt.Errorf("linked review %s: %w", canonical(repo, number, r), verr)
 		}
 		if line, bad := malformedAgentLine(it.Body); bad {
-			return Result{}, fmt.Errorf("linked review %s: its Reviewer-agent line(s) %s: want exactly one, as `Reviewer-agent: <id> (<model>)` with id and model in [A-Za-z0-9._:-], starting with a letter or digit, at most 64 characters", canonical(repo, number, r), line)
+			// %q: third-party text goes to a terminal.
+			return Result{}, fmt.Errorf("linked review %s: its line %q is not `Reviewer-agent: <id> (<model>)` with id and model in [A-Za-z0-9._:-], starting with a letter or digit, at most 64 characters", canonical(repo, number, r), clip(line))
+		}
+		// Stricter: a loosely written key, or several lines.
+		if bad := badAgentLines(it.Body); len(bad) > 0 {
+			return Result{}, fmt.Errorf("linked review %s: its Reviewer-agent line(s) %s: want exactly one, as `Reviewer-agent: <id> (<model>)` with id and model in [A-Za-z0-9._:-], starting with a letter or digit, at most 64 characters", canonical(repo, number, r), quoteLines(bad))
 		}
 		if verr != nil {
 			eligible = false
