@@ -41,6 +41,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/ghbyhand"
 	"github.com/go-gitsafe/gitsafe/literaltick"
 	"github.com/go-gitsafe/gitsafe/msgfile"
+	"github.com/go-gitsafe/gitsafe/overwrite"
 	"github.com/go-gitsafe/gitsafe/pipestatus"
 	"github.com/go-gitsafe/gitsafe/readback"
 	"github.com/go-gitsafe/gitsafe/secretarg"
@@ -129,6 +130,12 @@ func run(stdin io.Reader, stdout io.Writer) int {
 			return deny(stdout, fmt.Sprintf(
 				"Refused: %s\n\nIt matched %s\n\n%s",
 				f.Why, f.Match, discard.Advice))
+		}
+		// The same loss spelled with a redirection: git show main:f > f.
+		if f := overwrite.Check(p.ToolInput.Command, p.Cwd, os.Getenv("HOME")); f.Found() {
+			return deny(stdout, fmt.Sprintf(
+				"Refused: %s\n\nIt matched %s\n\n%s",
+				f.Why, f.Match, overwrite.Advice))
 		}
 	}
 	// ⛔ A working tree in a directory this machine empties is the only copy of

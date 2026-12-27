@@ -1911,6 +1911,26 @@ heredoc whose tag is quoted is never expanded, so a commit message or a note tha
 quotes it goes through. `GITSAFE_ALLOW_DISCARD=1` in front of one command is the
 deliberate way past.
 
+### An old revision written over uncommitted work
+
+`git show main:f.go > f.go` discards the same way, and `git checkout -- f.go`
+being refused is what leads there. On 2026-12-27 it replaced the uncommitted
+version of a file with main's. `guard-bash` refuses it when git answers that
+`f.go` holds changes that are not staged, also through a pipe, `tee`, `>|` or a
+`cd` earlier in the command:
+
+```
+git show main:f.go > f.go            # refused while f.go is modified
+git show main:f.go > f.go            # goes through when f.go is clean or staged
+git show main:f.go > ../old/f.go     # goes through: a file git does not track
+```
+
+A state git cannot give is a refusal that says so, not a pass. What the rule
+does not judge: any writer but `git show` and `git cat-file` (`cp` and `mv`
+included), an append with `>>`, an untracked file, a path held in a variable
+other than `$HOME` and `$PWD`, and a command inside `sh -c`. The escape is the
+same, `GITSAFE_ALLOW_DISCARD=1`.
+
 ## A backtick the shell evaluates where prose was meant
 
 `guard-bash` refuses a backtick the shell would run, and the reason is that a
