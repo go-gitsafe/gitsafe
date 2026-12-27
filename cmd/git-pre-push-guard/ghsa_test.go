@@ -29,6 +29,7 @@ func init() {
 type fakeAPI struct {
 	repo, advisory, global int // statuses
 	repoBody, advBody      string
+	globalBody             string // %ID%: the id asked for
 	err                    error
 	calls                  int
 	paths                  []string
@@ -47,7 +48,8 @@ func (f *fakeAPI) get(path string) (int, http.Header, []byte, error) {
 		b := strings.ReplaceAll(f.advBody, "%ID%", id)
 		return f.advisory, nil, []byte(strings.ReplaceAll(b, "%UPID%", strings.ToUpper(id))), nil
 	case strings.HasPrefix(path, "/advisories/"):
-		return f.global, nil, nil, nil
+		id := strings.TrimPrefix(path, "/advisories/")
+		return f.global, nil, []byte(strings.ReplaceAll(f.globalBody, "%ID%", id)), nil
 	default:
 		return f.repo, nil, []byte(f.repoBody), nil
 	}
@@ -131,10 +133,48 @@ func TestAPublishedAdvisoryPasses(t *testing.T) {
 		"repo advisory state": {repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: pubBody},
 		"published_at set":    {repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: `{"ghsa_id":"%ID%","state":"closed","published_at":"2026-01-01T00:00:00Z"}`},
 		"id in other case":    {repo: 200, repoBody: `{"private":false}`, advisory: 200, advBody: `{"ghsa_id":"%UPID%","state":"published","published_at":"2026-01-01T00:00:00Z"}`},
-		"global database":     {repo: 200, repoBody: `{"private":false}`, advisory: 404, global: 200},
+		"global database":     {repo: 200, repoBody: `{"private":false}`, advisory: 404, global: 200, globalBody: globalPubBody},
+		"global, other case":  {repo: 200, repoBody: `{"private":false}`, advisory: 404, global: 200, globalBody: `{"ghsa_id":"` + strings.ToUpper(synthID("mpqr")) + `","type":"reviewed","published_at":"2026-01-01T00:00:00Z","withdrawn_at":null}`},
+		"global, withdrawn":   {repo: 200, repoBody: `{"private":false}`, advisory: 404, global: 200, globalBody: `{"ghsa_id":"%ID%","type":"reviewed","published_at":"2026-01-01T00:00:00Z","withdrawn_at":"2026-02-01T00:00:00Z"}`},
 	} {
 		if code, out := judge(t, f, pubURL, refs); code != 0 {
 			t.Errorf("%s: code %d: %s", name, code, out)
+		}
+	}
+}
+
+// globalPubBody is the global database's answer for a published advisory, with
+// the fields its schema requires (GitHub REST "Global security advisories").
+const globalPubBody = `{"ghsa_id":"%ID%","type":"reviewed","published_at":"2026-01-01T00:00:00Z","withdrawn_at":null}`
+
+// A 200 from the global database is evidence only when its body names the id
+// asked for and carries a published_at; any other 200 is unread and refused,
+// and no sibling listing is consulted (only a clean 404 leaves room for one).
+func TestAGlobalAnswerThatProvesNothingIsRefused(t *testing.T) {
+	refs := pushOne(t, "fix "+synthID("mpqr"), "x")
+	other := synthID("vwxc")
+	for name, body := range map[string]string{
+		"empty body":           ``,
+		"not json":             `not json`,
+		"empty object":         `{}`,
+		"a list":               `[` + globalPubBody + `]`,
+		"another id":           `{"ghsa_id":"` + other + `","published_at":"2026-01-01T00:00:00Z","withdrawn_at":null}`,
+		"empty id":             `{"ghsa_id":"","published_at":"2026-01-01T00:00:00Z","withdrawn_at":null}`,
+		"no published_at":      `{"ghsa_id":"%ID%","withdrawn_at":null}`,
+		"null published_at":    `{"ghsa_id":"%ID%","published_at":null,"withdrawn_at":null}`,
+		"blank published_at":   `{"ghsa_id":"%ID%","published_at":"   ","withdrawn_at":null}`,
+		"not a date":           `{"ghsa_id":"%ID%","published_at":"yes","withdrawn_at":null}`,
+		"published_at numeric": `{"ghsa_id":"%ID%","published_at":1,"withdrawn_at":null}`,
+	} {
+		f := &fakeAPI{repo: 200, repoBody: `{"private":false}`, advisory: 404, global: 200, globalBody: body}
+		code, out := judge(t, f, pubURL, refs)
+		if code != 1 {
+			t.Errorf("%s: passed (code %d): %s", name, code, out)
+		}
+		for _, p := range f.paths {
+			if strings.HasPrefix(p, "/orgs/") {
+				t.Errorf("%s: a 200 from the global database fell through to the organisation listing (%s)", name, p)
+			}
 		}
 	}
 }
@@ -152,6 +192,7 @@ func TestAnAnswerWithoutPublishedAtOrOfAnotherIdIsRefused(t *testing.T) {
 		"state published, no published_at":   `{"ghsa_id":"%ID%","state":"published"}`,
 		"state published, null published_at": `{"ghsa_id":"%ID%","state":"published","published_at":null}`,
 		"state published, empty":             `{"ghsa_id":"%ID%","state":"published","published_at":""}`,
+		"state published, blank":             `{"ghsa_id":"%ID%","state":"published","published_at":" "}`,
 		"another id":                         `{"ghsa_id":"` + other + `","state":"published","published_at":"2026-01-01T00:00:00Z"}`,
 		"no id":                              `{"state":"published","published_at":"2026-01-01T00:00:00Z"}`,
 		"empty id":                           `{"ghsa_id":"","state":"published","published_at":"2026-01-01T00:00:00Z"}`,

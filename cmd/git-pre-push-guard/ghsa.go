@@ -18,7 +18,10 @@ package main
 //     The page does not say whether a draft the caller cannot read is a 403 or
 //     a 404, so BOTH, like any other failure, are read as "not published".
 //   - GitHub REST "Global security advisories": GET /advisories/{ghsa_id}
-//     answers 200 or 404.
+//     answers 200 or 404; the body's `ghsa_id` and `published_at` (date-time)
+//     are required and non-null, `withdrawn_at` is required and nullable.
+//     The page does not say the endpoint serves only published advisories, so
+//     a 200 counts only when its body names the id and carries published_at.
 //
 // Fail-closed, on purpose. The API is called only when an id is present, so a
 // push without one never depends on the network. When one is present, a
@@ -109,8 +112,8 @@ func ghsaCall(path string) (int, http.Header, []byte, error) {
 }
 
 // The texts by which a refusal tells the ways a request ends without an answer
-// apart (the errors are built where they happen; TestRealAPIErrorTexts holds
-// the two spellings together).
+// apart (the errors are built where they happen; TestRealAPIErrorTexts, in
+// ghsa_cited_test.go, holds the real transport and ghsaCall to all three).
 const (
 	errTextDeadline = "deadline exceeded"
 	errTextTimeout  = "request timed out"
@@ -680,7 +683,8 @@ func repoIsPrivate(owner, repo string) (bool, error) {
 }
 
 // advisoryPublished is true only on positive evidence: the repository's own
-// advisory is published, the global database holds the id, or the id is listed
+// advisory is published, the global database answers for the id with a
+// published_at, or the id is listed
 // as published among the advisories of a sibling repository of the same
 // organisation (only after a clean 404 from the global database). Anything
 // else, a 403 and a 404 included, is "not published". sib carries the
@@ -699,9 +703,17 @@ func advisoryPublished(owner, repo, id string, sib *siblingCache) bool {
 			return true
 		}
 	}
-	st, _, _, err := ghsaCall("/advisories/" + id)
+	st, _, body, err := ghsaCall("/advisories/" + id)
 	if err == nil && st == http.StatusOK {
-		return true
+		// A 200 is where the answer starts, not the answer: the body must name
+		// the id asked for and carry the published_at the schema requires. A
+		// withdrawn advisory keeps it (withdrawn_at is set beside it): it was
+		// public. Any other 200 is unread, and no sibling listing overrides it.
+		var g struct {
+			GHSAID      string  `json:"ghsa_id"`
+			PublishedAt *string `json:"published_at"`
+		}
+		return json.Unmarshal(body, &g) == nil && namesID(g.GHSAID, id) && publishedAtSet(g.PublishedAt)
 	}
 	// Only a clean 404 from the global database leaves room for a sibling
 	// repository's published advisory; any other answer stays unread.
