@@ -56,6 +56,7 @@ func Classify(cmd string) []byte {
 	}
 	var stack []frame
 	var pending []heredoc
+	caseInCode := caseFinder()
 	top := func() byte {
 		if len(stack) == 0 {
 			return 'C'
@@ -717,20 +718,43 @@ func heredocBodies(s string, cls []byte, pos int, pending []heredoc) int {
 	return pos
 }
 
-// caseInCode reports whether s[from:to] holds a word `case` that is CODE: one
-// the shell may take for the keyword. A `case` that cls already marks quoted,
-// heredoc or comment is text.
-func caseInCode(s string, cls []byte, from, to int) bool {
-	for pos := from; pos < to; {
-		m := caseWord.FindStringSubmatchIndex(s[pos:to])
+// caseFinder returns a function that reports whether s[from:to] holds a word
+// `case` that is CODE: one the shell may take for the keyword. A `case` that cls
+// already marks quoted, heredoc or comment is text.
+//
+// Classify asks at every ) that ends a $( … ), and those nest: searching from
+// the $( each time read the same text once per level, over ten seconds for a
+// hostile line of 64 KiB. So the function remembers how far it has read and the
+// last `case` it found there, and reads each byte once.
+//
+// It relies on what Classify gives it: to never goes back, the class of a byte
+// before to is final (Classify rewrites one only to return at once), s[from] is
+// a $ and s[to] a ), neither of which can be part of the word, and Classify asks
+// nothing more after a yes.
+func caseFinder() func(s string, cls []byte, from, to int) bool {
+	read, last := 0, -1
+	return func(s string, cls []byte, from, to int) bool {
+		for nextCase(s, cls, &read, to) {
+			last = read - 1
+		}
+		read = max(read, to)
+		return last >= from
+	}
+}
+
+// nextCase looks for a word `case` that is code in s[*read:to]. When it returns
+// true, *read is the offset after the first letter of that word.
+func nextCase(s string, cls []byte, read *int, to int) bool {
+	for *read < to {
+		m := caseWord.FindStringSubmatchIndex(s[*read:to])
 		if m == nil {
 			return false
 		}
-		start := pos + m[3]
+		start := *read + m[3]
+		*read = start + 1
 		if cls[start] == ClassCode {
 			return true
 		}
-		pos = start + 1
 	}
 	return false
 }
