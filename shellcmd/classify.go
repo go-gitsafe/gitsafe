@@ -734,20 +734,29 @@ func heredocBodies(s string, cls []byte, pos int, pending []heredoc) int {
 func caseFinder() func(s string, cls []byte, from, to int) bool {
 	read, last := 0, -1
 	return func(s string, cls []byte, from, to int) bool {
-		for read < to {
-			m := caseWord.FindStringSubmatchIndex(s[read:to])
-			if m == nil {
-				read = to
-				break
-			}
-			start := read + m[3]
-			if cls[start] == ClassCode {
-				last = start
-			}
-			read = start + 1
+		for nextCase(s, cls, &read, to) {
+			last = read - 1
 		}
+		read = max(read, to)
 		return last >= from
 	}
+}
+
+// nextCase looks for a word `case` that is code in s[*read:to]. When it returns
+// true, *read is the offset after the first letter of that word.
+func nextCase(s string, cls []byte, read *int, to int) bool {
+	for *read < to {
+		m := caseWord.FindStringSubmatchIndex(s[*read:to])
+		if m == nil {
+			return false
+		}
+		start := *read + m[3]
+		*read = start + 1
+		if cls[start] == ClassCode {
+			return true
+		}
+	}
+	return false
 }
 
 // benignSpan returns the offset of the quote that closes the '…' or "…" span
