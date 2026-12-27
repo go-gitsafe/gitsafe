@@ -682,6 +682,31 @@ func repoIsPrivate(owner, repo string) (bool, error) {
 	return v.Private != nil && *v.Private, nil
 }
 
+// errGlobalUnproved is a 200 from the global database whose body does not
+// prove publication: it is an error, so it is neither "published" nor the
+// clean 404 that would let a sibling listing answer.
+var errGlobalUnproved = errors.New("global advisory answer names another id or no published_at")
+
+// globalAdvisoryCall asks the global database for id. A 200 is where the
+// answer starts, not the answer: the body must name the id asked for and carry
+// the published_at the schema requires. A withdrawn advisory keeps it
+// (withdrawn_at is set beside it): it was public. Any other 200 comes back as
+// errGlobalUnproved.
+func globalAdvisoryCall(id string) (int, error) {
+	st, _, body, err := ghsaCall("/advisories/" + id)
+	if err != nil || st != http.StatusOK {
+		return st, err
+	}
+	var g struct {
+		GHSAID      string  `json:"ghsa_id"`
+		PublishedAt *string `json:"published_at"`
+	}
+	if json.Unmarshal(body, &g) != nil || !namesID(g.GHSAID, id) || !publishedAtSet(g.PublishedAt) {
+		return st, errGlobalUnproved
+	}
+	return st, nil
+}
+
 // advisoryPublished is true only on positive evidence: the repository's own
 // advisory is published, the global database answers for the id with a
 // published_at, or the id is listed
@@ -703,17 +728,9 @@ func advisoryPublished(owner, repo, id string, sib *siblingCache) bool {
 			return true
 		}
 	}
-	st, _, body, err := ghsaCall("/advisories/" + id)
+	st, err := globalAdvisoryCall(id)
 	if err == nil && st == http.StatusOK {
-		// A 200 is where the answer starts, not the answer: the body must name
-		// the id asked for and carry the published_at the schema requires. A
-		// withdrawn advisory keeps it (withdrawn_at is set beside it): it was
-		// public. Any other 200 is unread, and no sibling listing overrides it.
-		var g struct {
-			GHSAID      string  `json:"ghsa_id"`
-			PublishedAt *string `json:"published_at"`
-		}
-		return json.Unmarshal(body, &g) == nil && namesID(g.GHSAID, id) && publishedAtSet(g.PublishedAt)
+		return true
 	}
 	// Only a clean 404 from the global database leaves room for a sibling
 	// repository's published advisory; any other answer stays unread.
