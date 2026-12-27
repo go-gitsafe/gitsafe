@@ -25,7 +25,8 @@
 //   - what is inside backticks or inside a ${…}, the body of `function f { … }`,
 //     and a command behind the options of `time`;
 //   - a target inside a process substitution (`> >(cat > f)`), or the output of a
-//     here-document whose body runs `git show`;
+//     here-document whose body runs `git show`, or a quoted target after an
+//     unquoted here-document that holds a `$(`;
 //   - a file marked skip-worktree or assume-unchanged, which git does not
 //     compare, and a name whose case differs from the one git tracks;
 //   - a version that goes through a variable (`x=$(git show …); echo "$x" > f`)
@@ -118,14 +119,12 @@ func unsaved(ctx context.Context, path string) (bool, error) {
 	c.Stdout, c.Stderr = &stdout, &stderr
 	// a clean filter started by git keeps stderr open after git is killed.
 	c.WaitDelay = time.Second
-	if err := c.Run(); err != nil {
+	ran := c.Run()
+	if err := unreadable(ran, strings.TrimSpace(stderr.String()), real); err != nil {
+		return false, err
+	}
+	if err := ran; err != nil {
 		said := strings.TrimSpace(stderr.String())
-		// git says the same words outside any repository and in front of one it
-		// cannot read, such as a worktree whose entry was pruned.
-		if strings.Contains(said, "not a git repository: ") ||
-			strings.Contains(said, "not a git repository") && belowDotGit(real) {
-			return false, fmt.Errorf("git status cannot read the repository: %s", said)
-		}
 		if strings.Contains(said, "not a git repository") || strings.Contains(said, "must be run in a work tree") {
 			return false, nil
 		}
@@ -135,6 +134,21 @@ func unsaved(ctx context.Context, path string) (bool, error) {
 	// ? and ! are files git does not track.
 	out := stdout.String()
 	return len(out) > 1 && !strings.ContainsRune(" ?!", rune(out[1])), nil
+}
+
+// unreadable is the error of a git status that ended with ran and said this about
+// the file real, when it is in a repository git cannot read. git says the same
+// words outside any repository and in front of one it cannot read, such as a
+// worktree whose entry was pruned.
+func unreadable(ran error, said, real string) error {
+	if ran == nil {
+		return nil // a clean filter may say anything
+	}
+	if strings.Contains(said, "not a git repository: ") ||
+		strings.Contains(said, "not a git repository") && belowDotGit(real) {
+		return fmt.Errorf("git status cannot read the repository: %s", said)
+	}
+	return nil
 }
 
 // belowDotGit reports whether a directory above path holds a .git, whatever its

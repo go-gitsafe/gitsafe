@@ -449,6 +449,18 @@ func TestSlowFilter(t *testing.T) {
 	}
 }
 
+// What a clean filter says is not what git says: git answered here.
+func TestFilterThatSpeaksLikeGit(t *testing.T) {
+	dir, git := repo(t)
+	write(t, dir, ".gitattributes", "a.go filter=chatty\n")
+	git("config", "filter.chatty.clean", "echo 'fatal: not a git repository: x' >&2; cat")
+	write(t, dir, "a.go", "two\n")
+	got, err := unsaved(context.Background(), filepath.Join(dir, "a.go"))
+	if !got || err != nil {
+		t.Errorf("unsaved = %v, %v; want true, nil", got, err)
+	}
+}
+
 // A path that cannot be followed is said, not guessed.
 func TestLinkLoop(t *testing.T) {
 	dir := t.TempDir()
