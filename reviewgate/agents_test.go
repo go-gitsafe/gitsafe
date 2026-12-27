@@ -29,6 +29,18 @@ func summary(links ...string) string {
 	return "Summary for " + head + "\n- " + strings.Join(links, "\n- ") + "\n\nReviewed-by: 2 agent(s), claude-opus-5-5\nVerdict: MERGE-OK"
 }
 
+// Part of the key is not the key, and more than the key is not either.
+func TestIsAgentLineNeedsTheWholeKey(t *testing.T) {
+	for line, want := range map[string]bool{
+		"Reviewer: a2 (m)": false, "Reviewer-agen: a2 (m)": false, "r: x": false,
+		": x": false, "Reviewer-agent: x": true,
+	} {
+		if got := isAgentLine(line); got != want {
+			t.Errorf("isAgentLine(%q) = %v", line, got)
+		}
+	}
+}
+
 func TestPerAgentVerdicts(t *testing.T) {
 	good1 := review(author, agentBody(head, "MERGE-OK", "a1 (claude-opus-5-5)"))
 	good2 := review(author, agentBody(head, "SOUND", "a2 (claude-opus-5-5)"))
