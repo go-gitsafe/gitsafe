@@ -119,7 +119,9 @@ func unsaved(ctx context.Context, path string) (bool, error) {
 	c.Stdout, c.Stderr = &stdout, &stderr
 	// a clean filter started by git keeps stderr open after git is killed.
 	c.WaitDelay = time.Second
-	ran := c.Run()
+	// the type is written out for mutsweep: it reads no import, and does not follow
+	// a call, here to unreadable, when it knows the type of none of the arguments.
+	var ran error = c.Run()
 	if err := unreadable(ran, strings.TrimSpace(stderr.String()), real); err != nil {
 		return false, err
 	}
