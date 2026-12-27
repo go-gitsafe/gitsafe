@@ -35,6 +35,7 @@ import (
 	"github.com/go-gitsafe/gitsafe/ghbyhand"
 	"github.com/go-gitsafe/gitsafe/literaltick"
 	"github.com/go-gitsafe/gitsafe/msgfile"
+	"github.com/go-gitsafe/gitsafe/overwrite"
 	"github.com/go-gitsafe/gitsafe/pipestatus"
 	"github.com/go-gitsafe/gitsafe/readback"
 	"github.com/go-gitsafe/gitsafe/redact"
@@ -94,7 +95,7 @@ are printed through the redactor, the same way the guards print.`,
 	home, _ := os.UserHomeDir()
 	c.PersistentFlags().StringVar(&dir, "transcripts", filepath.Join(home, ".claude", "projects"),
 		"directory of Claude Code transcripts to read")
-	c.Flags().StringVar(&rule, "rule", "", "only this rule (bypass, secretarg, discard, pipestatus, bgstatus, readback, sigpipe, literaltick, literaltick-legacy, ghbyhand, waiveenv, sshweak, testrun, chainedgate, shellwork, stalebase, amendmerged, volatile, msgfile, and the counting-only eqword and eqword-intended)")
+	c.Flags().StringVar(&rule, "rule", "", "only this rule (bypass, secretarg, discard, overwrite, pipestatus, bgstatus, readback, sigpipe, literaltick, literaltick-legacy, ghbyhand, waiveenv, sshweak, testrun, chainedgate, shellwork, stalebase, amendmerged, volatile, msgfile, and the counting-only eqword and eqword-intended)")
 	c.Flags().BoolVar(&escaped, "escaped", false,
 		"only the commands somebody ran with a GITSAFE_ALLOW_* prefix")
 	c.Flags().IntVar(&examples, "examples", 3, "distinct commands to show per refusal kind")
@@ -231,6 +232,12 @@ func rules(cwd, home, tmpdir string) map[string]func(string) refusal {
 		"discard": func(c string) refusal {
 			f := discard.Check(c)
 			return kind(f, f.Found(), f.Rule)
+		},
+		// It asks git about the files as they are NOW, not as they were when
+		// the command ran: a zero here says little about the past.
+		"overwrite": func(c string) refusal {
+			f := overwrite.Check(c, cwd, home)
+			return kind(f, f.Found(), "an old revision written over uncommitted work")
 		},
 		"pipestatus": func(c string) refusal {
 			f := pipestatus.Check(c)

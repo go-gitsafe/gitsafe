@@ -51,6 +51,7 @@ func TestTargets(t *testing.T) {
 		{`cd; git show main:a.go > a.go`, "/home/me/a.go"},
 		{`cd /x/y && cd .. && git show main:a.go > a.go`, "/x/a.go"},
 		{`(cd js); git show main:a.go > a.go`, "/r/a.go"},
+		{`(cd js; if true; then :); git show main:a.go > a.go`, "/r/a.go"}, // the ) ends the if as well
 		{`cd js | true; git show main:a.go > a.go`, "/r/a.go"},
 		{`cd "$X" && git show main:a.go > /r/a.go`, "/r/a.go"},
 		// how the name is written
@@ -144,6 +145,7 @@ func TestNotJudged(t *testing.T) {
 		`cd $X && cd js && git show main:a.go > a.go`,
 		`GITSAFE_ALLOW_DISCARD=1 git show main:a.go > a.go`,
 		`GITSAFE_ALLOW_DISCARD=1 git show main:a.go | tee a.go`,
+		`a-b=1 git show main:a.go > a.go`, // not a variable: the command is `a-b=1`
 		`go run ./gen > a.go; git show main:b.go`,
 		`git show main:a.go; go run ./gen > a.go`,
 		`git show main:a.go | cat; cat b > a.go`,
