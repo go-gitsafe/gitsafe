@@ -323,6 +323,15 @@ func TestState(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, `git show HEAD:a.go > d`, false},
+		"a directory holding a modified file": {func(t *testing.T, dir string, git func(...string)) {
+			if err := os.Mkdir(filepath.Join(dir, "d"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, dir, "d/f.go", "one\n")
+			git("add", "d")
+			git("commit", "-q", "-m", "two")
+			write(t, dir, "d/f.go", "two\n")
+		}, `git show HEAD:a.go > d`, false},
 		"through a link": {func(t *testing.T, dir string, _ func(...string)) {
 			write(t, dir, "a.go", "two\n")
 			if err := os.Symlink("a.go", filepath.Join(dir, "link")); err != nil {
@@ -381,8 +390,13 @@ func TestLinkLoop(t *testing.T) {
 	if err := os.Symlink("loop", filepath.Join(dir, "loop")); err != nil {
 		t.Skip(err)
 	}
-	if _, err := unsaved(context.Background(), filepath.Join(dir, "loop")); err == nil {
-		t.Error("a link to itself was answered")
+	_, err := unsaved(context.Background(), filepath.Join(dir, "loop"))
+	if err == nil {
+		t.Fatal("a link to itself was answered")
+	}
+	// The message is shown: it must blame the link, not a missing file.
+	if errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a link to itself was called a missing file: %v", err)
 	}
 }
 
