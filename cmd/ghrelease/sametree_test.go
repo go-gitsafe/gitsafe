@@ -461,6 +461,8 @@ func TestEventDependentText(t *testing.T) {
 		{"if: contains(github.*, 'push')", "github."},
 		{"if: github.workflow_ref == 'x'", "github.workflow_ref"},
 		{"if: github.sha == 'x'", "github.sha"},
+		{"if: github.run_attempt == 1", "github.run_attempt"},
+		{"run: echo $GITHUB_RUN_NUMBER", "GITHUB_RUN_NUMBER"},
 		{"with: {token: '${{ github.token }}'}", "github.token"},
 		{"if: github . event_name == 'push'", "github . event_name"},
 		{"if: github['ref'] == 'x'", "github"},
@@ -505,6 +507,32 @@ func TestEventDependentText(t *testing.T) {
 	}
 }
 
+// The merge moves the refs of the repository it lands in, so what a workflow
+// takes from there by name is not what the pull request's run took.
+func TestEventDependentOwnRepository(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		{"- uses: o/r@main", "o/r@main"},
+		{"- uses: o/r/action@main", "o/r/action@main"},
+		{"- uses: 'O/R/action@v1'", "O/R/action@v1"},
+		{"- uses: \"o/\\\n    r/action@main\"", "o/r/action@main"},
+		{"run: go install github.com/o/r/cmd/x@latest", "o/r/cmd/x@latest"},
+
+		{"- uses: o/r2/action@main", ""},
+		{"- uses: xo/r@main", ""},
+		{"- uses: x-o/r@main", ""},
+		{"- uses: o/x@main", ""},
+		{"run: go test github.com/o/r/...", ""},
+		{"# uses: o/r@main", ""},
+	} {
+		if got := string(eventDependent.FindOwn([]byte("on: push\n"+c.line+"\n"), "o/r")); got != c.want {
+			t.Errorf("%q: found %q, want %q", c.line, got, c.want)
+		}
+	}
+	if got := eventDependent.FindOwn([]byte("- uses: o/rxgo@main"), "o/r.go"); got != nil {
+		t.Errorf("found %q: the dot of a repository's name is not any character", got)
+	}
+}
+
 // The workflow this was written for, go-vcs/gitproto's own at v0.17.0, has to be
 // accepted whole: a list that refuses it would leave the release waiting. One
 // line that reads the event is enough to refuse it.
@@ -515,6 +543,9 @@ func TestEventDependentAcceptsARealWorkflow(t *testing.T) {
 	}
 	if got := eventDependent.Find(text); got != nil {
 		t.Errorf("found %q in a workflow that does not read the event", got)
+	}
+	if got := eventDependent.FindOwn(text, "go-vcs/gitproto"); got != nil {
+		t.Errorf("found %q in a workflow that takes nothing from its own repository", got)
 	}
 	if got := string(eventDependent.Find(append(text, "\n# ${{ github.ref }}\n"...))); got != "github.ref" {
 		t.Errorf("found %q, want github.ref", got)
@@ -558,6 +589,7 @@ func TestSameTreeRefusals(t *testing.T) {
 		"the workflow uses a secret":       {stFile: stContents(stWorkflow + "    env: {T: \"${{ secrets.T }}\"}\n")},
 		"the workflow calls another":       {stFile: stContents(stWorkflow + "    uses: ./.github/workflows/x.yml\n")},
 		"the workflow uses a local action": {stFile: stContents(stWorkflow + "      - uses: ./.github/actions/x\n")},
+		"the workflow uses its own action": {stFile: stContents(stWorkflow + "      - uses: o/r/action@main\n")},
 		"the workflow file is empty":       {stFile: stContents("")},
 		"the workflow file is not base64":  {stFile: `{"encoding":"none","content":""}`},
 		"unread: pull requests":            {stPulls: stForbid},

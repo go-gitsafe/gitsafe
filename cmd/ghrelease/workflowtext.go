@@ -34,7 +34,7 @@ var sameInBoth = map[string]bool{
 	"repository": true, "repository_id": true, "repository_owner": true,
 	"repository_owner_id": true, "repositoryurl": true,
 	"server_url": true, "api_url": true, "graphql_url": true, "retention_days": true,
-	"run_id": true, "run_number": true, "run_attempt": true,
+	"run_id": true,
 }
 
 var (
@@ -44,7 +44,8 @@ var (
 
 	githubWord = regexp.MustCompile(`(?i)github(?:_(\w*)|\s*\.\s*(\w*)|(/))?`)
 	usesKey    = regexp.MustCompile(`(?i)["']?\buses["']?[ \t]*:[ \t]*(\S*)`)
-	// pinnedAction is an action of a repository, at a ref: the same code in both.
+	// pinnedAction is an action of a repository, at a ref. The merge does not
+	// change what it runs, unless the repository is the released one (FindOwn).
 	pinnedAction = regexp.MustCompile(`^["']?[A-Za-z0-9][\w-]*/[\w.-]+(?:/[\w.-]+)*@[\w./-]+["']?,?\}?$`)
 
 	refusedText = []*regexp.Regexp{
@@ -68,6 +69,21 @@ func (workflowText) Find(text []byte) []byte {
 	// A quoted text goes on after a backslash at the end of a line. Elsewhere
 	// that backslash means nothing, so both readings are searched.
 	return findIn(continued.ReplaceAll(text, nil))
+}
+
+// FindOwn returns the first mention in text of something of repo at a ref, as in
+// `uses: o/r/action@main` or `go install github.com/o/r@main`, or nil. The merge
+// itself moves such a ref: the pull request's run took the code from before it.
+func (workflowText) FindOwn(text []byte, repo string) []byte {
+	own := regexp.MustCompile(`(?i)(?:^|[^\w.-])(` + regexp.QuoteMeta(repo) + `(?:/[\w./-]*)?@[\w./-]*)`)
+	text = lineBreak.ReplaceAll(text, []byte("\n"))
+	text = commentLine.ReplaceAll(text, nil)
+	for _, reading := range [][]byte{text, continued.ReplaceAll(text, nil)} { // as in Find
+		if m := own.FindSubmatch(reading); m != nil {
+			return m[1]
+		}
+	}
+	return nil
 }
 
 func findIn(text []byte) []byte {

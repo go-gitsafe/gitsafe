@@ -247,6 +247,9 @@ func (s *sameTree) prJobs(run workflowRun) (prJobs, error) {
 	if m := eventDependent.Find(text); m != nil {
 		return prJobs{}, noStandIn(fmt.Sprintf("%s contains %q, so it may not do the same thing on a pull request and on main", path, m))
 	}
+	if m := eventDependent.FindOwn(text, s.repo); m != nil {
+		return prJobs{}, noStandIn(fmt.Sprintf("%s takes %q from the released repository, and the merge may have changed it", path, m))
+	}
 	jobs, err := waiver.RunJobs(get, apiBase, s.repo, last.ID)
 	if err != nil {
 		return prJobs{}, err
