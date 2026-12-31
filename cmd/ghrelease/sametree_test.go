@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 )
 
 const (
@@ -412,6 +415,42 @@ func TestSameTreeChecksTheBaseTheJobTested(t *testing.T) {
 	}
 }
 
+// GitHub not answering says nothing about the job: the error is handed on as it
+// is, nothing more is read, and the next poll asks for the log again.
+func TestSameTreeAsksAgainForALogItDidNotGet(t *testing.T) {
+	defer func() {
+		if p := recover(); p != nil {
+			t.Errorf("no answer was read as one: %v", p)
+		}
+	}()
+	down := errors.New("the network is down")
+	var asked []string
+	old := httpDo
+	t.Cleanup(func() { httpDo = old })
+	httpDo = func(req *http.Request) (*http.Response, error) {
+		asked = append(asked, req.URL.Path)
+		return nil, down
+	}
+	st := &sameTree{token: "t", repo: "o/r", head: stHead, parent: stParent}
+	for n := 1; n <= 2; n++ {
+		if err := st.tested(1); !errors.Is(err, down) {
+			t.Errorf("poll %d: %v, want %v", n, err, down)
+		}
+		if len(asked) != n || asked[n-1] != stLog {
+			t.Errorf("poll %d: asked for %q", n, asked)
+		}
+	}
+}
+
+// A log cut short may hide a second checkout: the one already read is not enough.
+func TestCheckoutsOfALogCutShort(t *testing.T) {
+	cut := errors.New("connection reset")
+	bases, err := checkouts(io.MultiReader(strings.NewReader(stCheckout(stHead, stParent)), iotest.ErrReader(cut)), stHead)
+	if !errors.Is(err, cut) || bases != nil {
+		t.Errorf("bases %q, error %v, want none and %v", bases, err, cut)
+	}
+}
+
 // What a workflow may contain is a list of what is known to be the same on a
 // pull request and on main; the fragment returned is the one that is not.
 func TestEventDependentText(t *testing.T) {
@@ -449,6 +488,7 @@ func TestEventDependentText(t *testing.T) {
 		{"with:\n    repository: o/x", "repository:"},
 		{"name: &k uses\n*k : ./x", "*k :"},
 		{"name: x\\\n- uses: ./x", "uses: ./x"},
+		{"name: x\\\nuses: ./x", "uses: ./x"}, // joined, it reads xuses:
 		{"run: |\n  cat <<E\n  # $GITHUB_REF\n  E", "GITHUB_REF"},
 
 		{"- uses: actions/checkout@v7", ""},
