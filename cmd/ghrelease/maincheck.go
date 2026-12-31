@@ -69,6 +69,8 @@ type workflowRun struct {
 	HeadSHA    string `json:"head_sha"`
 	HTMLURL    string `json:"html_url"`
 	RunAttempt int    `json:"run_attempt"`
+	Path       string `json:"path"`
+	Event      string `json:"event"`
 }
 
 // stillOldAttempt moves the runs that are listed at the attempt we re-run (or
@@ -167,6 +169,7 @@ func waitMainCI(token, repo, sha, branch string, wait time.Duration, noMainCI bo
 	grace := min(mainGrace, wait)
 	interval := pollFirst
 	rerunAt := map[int64]int{} // run id -> the attempt that was re-run (the one-rerun budget is its size)
+	st := &sameTree{token: token, repo: repo, sha: sha, branch: branch, b: b, stderr: stderr}
 	fmt.Fprintf(stdout, "waiting up to %s for CI on the default branch at %s\n", wait, short(sha))
 	for {
 		if why := b.low(); why != "" {
@@ -187,6 +190,20 @@ func waitMainCI(token, repo, sha, branch string, wait time.Duration, noMainCI bo
 		// A run we asked GitHub to re-run may still be listed at its old attempt
 		// for a moment: that answer is the verdict we are replacing, not a new one.
 		failed, pending = stillOldAttempt(failed, pending, rerunAt)
+		// A job no runner took may have its answer on the pull request already
+		// (sametree.go). Judged again at every poll: a job that got its runner
+		// meanwhile answers for itself.
+		var lent []lentJob
+		if mw == nil {
+			if rest, l := st.split(failed); len(rest) == 0 {
+				failed, lent = nil, l
+			}
+			if len(failed) == 0 && now().Sub(start) >= queueGrace {
+				var l []lentJob
+				pending, l = st.split(pending)
+				lent = append(lent, l...)
+			}
+		}
 		if len(failed) > 0 && mw == nil {
 			// A real failure (or jobs we cannot read) is `!only`: refused below as ever, no rerun.
 			nas, only, why := notAcquiredFailures(token, repo, failed)
@@ -260,6 +277,10 @@ func waitMainCI(token, repo, sha, branch string, wait time.Duration, noMainCI bo
 				fmt.Fprintf(stdout, "%d run(s) failed ONLY through the waived job(s) %s, which never started:\n%s",
 					len(waivedRuns), waivedNames, runList(waivedRuns, true))
 				fmt.Fprintf(stdout, "CI on main is green at %s apart from the waived job(s) %s (%d run(s))\n", short(sha), waivedNames, len(runs))
+				return 0
+			}
+			if len(lent) > 0 {
+				fmt.Fprintf(stdout, "%severy other job of the %d run(s) on main is green\n", st.report(lent), len(runs))
 				return 0
 			}
 			fmt.Fprintf(stdout, "CI on main is green at %s (%d run(s))\n", short(sha), len(runs))

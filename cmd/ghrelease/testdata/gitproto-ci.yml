@@ -1,0 +1,185 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOWORK: "off"
+  CGO_ENABLED: "0"
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: true
+      - run: git --version
+      - run: go vet ./...
+      - name: gofmt
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l $(git ls-files '*.go'))
+          if [ -n "$unformatted" ]; then
+            echo "::error::these files are not gofmt-clean:"; echo "$unformatted"; exit 1
+          fi
+      - run: go test -count=1 ./...
+
+  # 32-bit int: sizes, offsets and limits must not overflow (the tests run on
+  # linux/386 under the amd64 runner's kernel).
+  i386:
+    name: test (linux/386)
+    runs-on: ubuntu-latest
+    env:
+      GOARCH: "386"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod, check-latest: true, cache: true }
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+
+  # Files that no runner above compiles: repo/nohops_other.go, repo/owner_other.go
+  # (//go:build !unix && !windows) and gitproc_other.go. plan9 is the target that
+  # selects them; vet type-checks them and the tests. The tests tagged unix run
+  # on ubuntu and macos only: they need fork, process groups, mkfifo and mode-000
+  # files, which Windows and plan9 do not have, so there is nothing to run
+  # there. O_NONBLOCK comes from internal/nonblock (zero where undefined), so
+  # wasip1 compiles too; aix and solaris are `unix` targets without
+  # syscall.Mkfifo, which the tests take from x/sys/unix.
+  cross:
+    name: vet (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: plan9, goarch: amd64 }
+          - { goos: wasip1, goarch: wasm }
+          - { goos: aix, goarch: ppc64 }
+          - { goos: solaris, goarch: amd64 }
+    env:
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod, check-latest: true, cache: true }
+      - run: go vet ./...
+      - run: go build ./...
+
+  wasip1-fifo:
+    name: wasip1 FIFO refusal (wazero)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod, check-latest: true, cache: true }
+      - run: GOBIN="$RUNNER_TEMP/bin" go install github.com/tetratelabs/wazero/cmd/wazero@v1.12.0
+      - name: run the FIFO tests under wazero against a host-made FIFO
+        run: |
+          mkdir "$RUNNER_TEMP/fifo"
+          mkfifo "$RUNNER_TEMP/fifo/f"
+          # Build the checker for the host before GOOS=wasip1 is exported.
+          go build -o "$RUNNER_TEMP/lanecheck" ./internal/ci/lanecheck
+          export PATH="$RUNNER_TEMP/bin:$PATH:$(go env GOROOT)/lib/wasm"
+          export GOOS=wasip1 GOARCH=wasm GOWASIRUNTIME=wazero
+          export GITPROTO_WASI_FIFO="$RUNNER_TEMP/fifo/f"
+          # lanecheck anchors each -run, requires every expected test and
+          # subtest to report "pass" (a skip, a miss or a failure is red and
+          # named) and fails when go test does; no pipe masks its status.
+          "$RUNNER_TEMP/lanecheck" -exec go_wasip1_wasm_exec -- \
+            ./internal/nonblock=TestNotRegularHostFIFO \
+            .=TestOpenRegularHostFIFO,TestOpenRegularStatFailureNeverOpens,TestOpenRegularStatFailureNeverOpens/missing,TestOpenRegularStatFailureNeverOpens/file_as_parent \
+            ./repo=TestOpenDirPathHostFIFO \
+            ./odb=TestReadConfigStatFailureNeverOpens,TestReadConfigStatFailureNeverOpens/missing,TestReadConfigStatFailureNeverOpens/file_as_parent
+
+  race:
+    name: race detector
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod, check-latest: true, cache: true }
+      - run: go test -race -count=1 ./...
+
+  # Bomb tests assert a refusal under a hard memory limit.
+  bomb:
+    name: bomb tests under GOMEMLIMIT
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod, check-latest: true, cache: true }
+      # GOMEMLIMIT is a soft target for the collector; ulimit -v is the hard
+      # wall: an allocation past 3 GiB of address space fails the test run
+      # instead of growing until the runner dies. Everything is compiled
+      # first, outside the limit. Bomb*, plus the receivepack allocation and
+      # charge-before-work tests (round 4: the lane ran 'Bomb' only, which
+      # matches none of them).
+      - run: |
+          go test -count=1 -run '^$' ./...
+          ulimit -v 3145728
+          GOMEMLIMIT=64MiB go test -count=1 -run 'Bomb|TestParseCharge|TestParseAllocation|TestFoldCollisionAllocation|TestFoldCollisionIsCharged|TestFoldCollisionCharges|TestDefaultMemoryIsFinite' ./...
+
+  # Each fuzz target for 20 s; the committed corpus under testdata/fuzz is
+  # always replayed by the test job.
+  #
+  # The fuzz engine runs on Go 1.27, not on the go.mod floor: before go1.27.0,
+  # internal/fuzz reported "context deadline exceeded" as a failure when
+  # -fuzztime expired in the window where the parent context is done and the
+  # worker context is not yet (go.dev/issue/75804; fixed in
+  # src/internal/fuzz/fuzz.go of go1.27.0, absent from go1.26.11). It failed
+  # this job twice with no crasher (#34 FuzzReader, #35 FuzzDecodeCommit).
+  # The test job still runs the go.mod toolchain and replays the corpus.
+  fuzz:
+    name: fuzz smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version: '1.27.x', check-latest: true, cache: true }
+      - run: go test -run '^$' -fuzz '^FuzzReader$' -fuzztime 20s ./pktline
+      - run: go test -run '^$' -fuzz '^FuzzParseRequest$' -fuzztime 20s .
+      - run: go test -run '^$' -fuzz '^FuzzParseFetch$' -fuzztime 20s .
+      - run: go test -run '^$' -fuzz '^FuzzParseLsRefs$' -fuzztime 20s .
+      - run: go test -run '^$' -fuzz '^FuzzServe$' -fuzztime 20s .
+      - run: go test -run '^$' -fuzz '^FuzzIndex$' -fuzztime 20s ./packfile
+      - run: go test -run '^$' -fuzz '^FuzzIndexBody$' -fuzztime 20s ./packfile
+      - run: go test -run '^$' -fuzz '^FuzzIndexStructured$' -fuzztime 20s ./packfile
+      - run: go test -run '^$' -fuzz '^FuzzIndexAgentd$' -fuzztime 20s ./packfile
+      - run: go test -run '^$' -fuzz '^FuzzApplyDelta$' -fuzztime 20s ./packfile
+      - run: go test -run '^$' -fuzz '^FuzzParseObject$' -fuzztime 20s ./packfile
+      - run: go test -run '^$' -fuzz '^FuzzReachable$' -fuzztime 20s -fuzzminimizetime 1x ./packfile
+      - run: go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 20s ./receivepack
+      - run: go test -run '^$' -fuzz '^FuzzDecodeCommit$' -fuzztime 20s ./objects
+      - run: go test -run '^$' -fuzz '^FuzzDecodeTag$' -fuzztime 20s ./objects
+      - run: go test -run '^$' -fuzz '^FuzzDecodeTree$' -fuzztime 20s ./objects
+      - run: go test -run '^$' -fuzz '^FuzzComputeHash$' -fuzztime 20s ./objects
+
+  # The toolchain is the one go.mod names, so a floor too low to carry the
+  # standard library's fixes is a finding here: govulncheck exits 3 on any.
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod, check-latest: true, cache: true }
+      - run: env "$(go -C "${{ github.workspace }}/tools/govulncheck" tool -n golang.org/x/vuln/cmd/govulncheck)" ./...

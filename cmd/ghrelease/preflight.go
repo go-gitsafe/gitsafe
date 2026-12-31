@@ -32,6 +32,10 @@ package main
 // and is an upper bound: the watch usually ends early. -wait-main 0 costs 0
 // polls.
 //
+// Not counted: what sametree.go reads when a job of main has no runner, about ten
+// requests, plus one job listing per poll and unfinished run once queueGrace has
+// passed. The watch's own guard on the remaining budget stops a run they exhaust.
+//
 // fleet: the quota is per user and ~25 sessions plus Renovate spend from it.
 // Counting only this run's own calls passed at ~1070 remaining, and the rest of
 // the fleet then needed only ~70 calls during a 30-minute watch to recreate the

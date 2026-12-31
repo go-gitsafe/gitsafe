@@ -47,6 +47,8 @@ type waiveMain struct {
 	prReads  int
 	// mergeErr is what the stubbed ghmerge returns.
 	mergeErr error
+	// extra answers a request before the routes below; false leaves it to them.
+	extra func(http.ResponseWriter, *http.Request) bool
 }
 
 const newHelp = "Usage: ghmerge [flags]\n      --waive stringArray   waive this check\n      --no-review string\n"
@@ -71,6 +73,9 @@ func (g *waiveMain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer g.mu.Unlock()
 	g.requests++
 	w.Header().Set("X-RateLimit-Remaining", "4000")
+	if g.extra != nil && g.extra(w, r) {
+		return
+	}
 	switch r.Method + " " + r.URL.Path {
 	case "GET /repos/o/r/git/matching-refs/tags/v":
 		fmt.Fprint(w, `[]`)
