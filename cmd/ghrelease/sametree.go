@@ -11,15 +11,17 @@ package main
 // (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows),
 // not on the head. The two hold the same files when the head already contains
 // the base: `behind_by` is 0 between the merge's parent and the head
-// (https://docs.github.com/en/rest/commits/commits, compare). Any older base is
-// an ancestor of that parent, so it adds nothing to the head either.
+// (https://docs.github.com/en/rest/commits/commits, compare). The run may be
+// older than that, and the pull request retargeted since: the log of each job
+// says which base it really tested (sametreelog.go).
 //
-// Same files is not the same run: a workflow can ask which event started it. A
-// workflow that names the event, the ref, a secret, or code we do not read here
-// is refused. What this cannot see is a script or a third-party action that
-// reads the event by itself.
+// Same files is not the same run: a workflow can ask which event started it.
+// Only a workflow made of what is the same in both is accepted
+// (workflowtext.go). What this cannot see is a script or a third-party action
+// that reads the event by itself.
 //
-// Job statuses, and `filter` defaulting to the latest attempt:
+// Job statuses, and `filter` defaulting to the latest attempt, which would hide
+// a failure behind a re-run that found no runner:
 // https://docs.github.com/en/rest/actions/workflow-jobs
 
 import (
@@ -29,28 +31,20 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-gitsafe/gitsafe/waiver"
 )
 
-// queueGrace is how long a queued job of main is left to get its own runner
-// before the pull request's answer is used instead.
+// queueGrace is how long a queued job of main is left to get its own runner,
+// from its creation, before the pull request's answer is used instead.
 var queueGrace = 10 * time.Minute
 
 // workflowFile is a workflow kept in the repository, the only kind whose text
 // can be read.
 var workflowFile = regexp.MustCompile(`^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$`)
-
-// eventDependent matches the text of a workflow that may behave differently on
-// a pull request and on main. It is wide on purpose: a false match only costs
-// the wait there was before.
-var eventDependent = regexp.MustCompile(`(?i)github\s*\.\s*(event|ref|head_ref|base_ref)` +
-	`|GITHUB_(EVENT|REF|HEAD_REF|BASE_REF)` +
-	`|github\s*\[|toJSON\(\s*github\s*\)` +
-	`|secrets` +
-	`|/\.github/workflows/|uses:\s*["']?\./`)
 
 // noStandIn is a definitive reason: reading again would not change it. Any
 // other error is an answer we did not get, asked again at the next poll.
@@ -74,9 +68,12 @@ type sameTree struct {
 	never  error // the definitive refusal, once known
 	number int
 	tree   string
+	head   string        // of the pull request
+	parent string        // of the merge commit
 	runs   []workflowRun // of the pull request's head
 
 	jobs map[string]prJobs // by workflow path
+	logs map[int64]error   // by job of the pull request: what its log proved
 	said map[string]bool   // reasons already printed
 }
 
@@ -109,6 +106,15 @@ func (s *sameTree) cover(run workflowRun) (lent []lentJob, ok bool) {
 	if len(need) == 0 {
 		return nil, false
 	}
+	for _, j := range mine {
+		if j.Status == "queued" && !queuedLongEnough(j) {
+			return nil, false // it may still get its runner
+		}
+	}
+	if err := s.neverRanBefore(run, need); err != nil {
+		s.say(run, err)
+		return nil, false
+	}
 	theirs, err := s.prJobs(run)
 	if err != nil {
 		s.say(run, err)
@@ -116,8 +122,10 @@ func (s *sameTree) cover(run workflowRun) (lent []lentJob, ok bool) {
 	}
 	green := map[string]int{}
 	seen := map[string]int{}
+	id := map[string]int64{}
 	for _, j := range theirs.jobs {
 		seen[j.Name]++
+		id[j.Name] = j.ID
 		if j.Status == "completed" && j.Conclusion == "success" {
 			green[j.Name]++
 		}
@@ -133,9 +141,42 @@ func (s *sameTree) cover(run workflowRun) (lent []lentJob, ok bool) {
 				name, count[name], seen[name], green[name])))
 			return nil, false
 		}
+		if err := s.tested(id[name]); err != nil {
+			s.say(run, err)
+			return nil, false
+		}
 		lent = append(lent, lentJob{name: name, url: theirs.url})
 	}
 	return lent, true
+}
+
+// queuedLongEnough reports whether j has been in the queue for queueGrace. A
+// creation time we cannot read is not a long one.
+func queuedLongEnough(j waiver.Job) bool {
+	at, err := time.Parse(time.RFC3339, j.CreatedAt)
+	return err == nil && now().Sub(at) >= queueGrace
+}
+
+// neverRanBefore checks the jobs of need over every attempt of main's run: one
+// that ran in any of them has main's own answer.
+func (s *sameTree) neverRanBefore(run workflowRun, need []string) error {
+	all, err := waiver.AllRunJobs(getJSON(s.token), apiBase, s.repo, run.ID)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, j := range all {
+		if slices.Contains(need, j.Name) && !neverRan(j) {
+			return noStandIn(fmt.Sprintf("job %q got a runner on main", j.Name))
+		}
+		seen[j.Name] = true
+	}
+	for _, name := range need {
+		if !seen[name] {
+			return noStandIn(fmt.Sprintf("every attempt of main's run was asked for and job %q is in none", name))
+		}
+	}
+	return nil
 }
 
 // neverRan reports whether j did not run on main: GitHub gave up finding it a
@@ -286,7 +327,7 @@ func (s *sameTree) read() error {
 		return err
 	}
 	if cmp.BehindBy == nil || *cmp.BehindBy != 0 {
-		return noStandIn(fmt.Sprintf("#%d was not up to date with main when it was merged", p.Number))
+		return noStandIn(fmt.Sprintf("#%d was not up to date with main when it was merged, or it was merged as several commits", p.Number))
 	}
 	runs, total, err := listRuns(s.token, s.repo, p.Head.SHA, "", s.b)
 	if err != nil {
@@ -295,6 +336,7 @@ func (s *sameTree) read() error {
 	if total != len(runs) {
 		return noStandIn(fmt.Sprintf("#%d has %d workflow runs and %d were read", p.Number, total, len(runs)))
 	}
+	s.head, s.parent = p.Head.SHA, merge.Parents[0].SHA
 	s.number, s.tree, s.runs = p.Number, tree, runs
 	return nil
 }

@@ -151,6 +151,19 @@ func TestFetchJobAndRunJobs(t *testing.T) {
 	}
 }
 
+func TestAllRunJobs(t *testing.T) {
+	g := getter(map[string]any{
+		"/actions/runs/7/jobs?per_page=100&filter=all": map[string]any{"total_count": 2, "jobs": []any{map[string]any{"id": 5}, map[string]any{"id": 6}}},
+		"/actions/runs/8/jobs?per_page=100&filter=all": map[string]any{"total_count": 3, "jobs": []any{map[string]any{"id": 5}}},
+	}, nil)
+	if jobs, err := AllRunJobs(g, "https://api", "o/r", 7); err != nil || len(jobs) != 2 {
+		t.Errorf("AllRunJobs = %v, %v", jobs, err)
+	}
+	if _, err := AllRunJobs(g, "https://api", "o/r", 8); err == nil || !strings.Contains(err.Error(), "only 1 were read") {
+		t.Errorf("a truncated list was accepted: %v", err)
+	}
+}
+
 func TestNamesAndStamp(t *testing.T) {
 	if err := Names([]string{"a", "b"}); err != nil {
 		t.Error(err)

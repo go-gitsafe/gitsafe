@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -27,6 +28,9 @@ const (
 	stFile     = "/repos/o/r/contents/" + stPath
 	stPRRuns   = "/repos/o/r/actions/runs?" + stHead // the listing of the PR head
 	stPRJobs   = "/repos/o/r/actions/runs/9/jobs"
+	stLog      = "/repos/o/r/actions/jobs/1/logs"
+	stCompare2 = "/repos/o/r/compare/" + stOther + "..." + stHead
+	stAttempts = stMainJobs + "?all" // main's jobs over every attempt
 	stForbid   = "403"
 	stWorkflow = "on: [push, pull_request]\njobs:\n  test:\n    runs-on: ${{ matrix.os }}\n"
 )
@@ -58,7 +62,14 @@ func stPull(number int, merge, head, base, mergedAt string) string {
 }
 
 // A job still in the queue: no runner, no step, no conclusion.
-const stQueued = `{"id":1,"name":"test (macos)","status":"queued","conclusion":null,"runner_id":null,"runner_name":null,"steps":[]}`
+// It was created when the test clock starts.
+const stQueued = `{"id":1,"name":"test (macos)","status":"queued","conclusion":null,"created_at":"2026-11-04T12:00:00Z","runner_id":null,"runner_name":null,"steps":[]}`
+
+// stCheckout is the line actions/checkout leaves in the log of a pull request's
+// job, as GitHub serves it.
+func stCheckout(head, base string) string {
+	return "2026-12-31T14:48:42.3954190Z HEAD is now at be70aa6 Merge " + head + " into " + base + "\n"
+}
 
 func stGreen(name string) string {
 	return naJob(name, "success", `"GitHub Actions 1"`, `[{"name":"s","status":"completed","conclusion":"success","started_at":"2026-12-31T10:00:00Z"}]`)
@@ -81,6 +92,10 @@ func stMain(state string, change map[string]string) *waiveMain {
 		stFile:    stContents(stWorkflow),
 		stPRRuns:  stRuns(stRun(9, stPath, "pull_request", "completed", "success", stHead)),
 		stPRJobs:  naJobs(stGreen("test (ubuntu)"), stGreen("test (macos)")),
+
+		stLog:      "2026-12-31T14:48:40.0000000Z Syncing repository\n" + stCheckout(stHead, stParent) + "2026-12-31T14:50:00.0000000Z ok\n",
+		stCompare2: `{"status":"ahead","ahead_by":4,"behind_by":0}`,
+		stAttempts: "", // the same jobs as the latest attempt, unless changed
 	}
 	changed := map[string]string{}
 	for k, v := range change {
@@ -107,7 +122,13 @@ func stMain(state string, change map[string]string) *waiveMain {
 				waiting.Store(true)
 			}
 		}
+		if key == stMainJobs && r.URL.Query().Get("filter") == "all" {
+			key = stAttempts
+		}
 		body, ok := routes[key]
+		if key == stAttempts {
+			body = g.jobs
+		}
 		if v, is := changed[key]; is && waiting.Load() {
 			body = v
 		}
@@ -148,6 +169,9 @@ func stCover(t *testing.T, g *waiveMain, run workflowRun, times int) (reads [][]
 		if p == "/repos/o/r/actions/runs" {
 			p += "?" + req.URL.Query().Get("head_sha")
 		}
+		if f := req.URL.Query().Get("filter"); f != "" {
+			p += "?" + f
+		}
 		paths = append(paths, p)
 		req.URL.Scheme, req.URL.Host = target.Scheme, target.Host
 		return http.DefaultClient.Do(req)
@@ -170,7 +194,7 @@ func stCover(t *testing.T, g *waiveMain, run workflowRun, times int) (reads [][]
 const stMainJobs = "/repos/o/r/actions/runs/7/jobs"
 
 // stReads is everything the rule reads, in order, when nothing stops it.
-var stReads = []string{stMainJobs, stPulls, stMerge, stHeadC, stCompare, stPRRuns, stFile, stPRJobs}
+var stReads = []string{stMainJobs, stAttempts, stPulls, stMerge, stHeadC, stCompare, stPRRuns, stFile, stPRJobs, stLog}
 
 // Each check stops the rule where it stands: the reason printed is its own, and
 // nothing after it is read. An answer GitHub did not give is asked again at the
@@ -200,6 +224,19 @@ func TestSameTreeStopsAtTheFirstReason(t *testing.T) {
 		{"main's run was dispatched", dispatched, nil, stPRRuns, `started by "workflow_dispatch"`, true},
 		{"a workflow with no file", dynamic, nil, stPRRuns, "is not a file of the repository", true},
 		{"no run on the PR", push, map[string]string{stPRRuns: stRuns()}, stPRRuns, "has no run of " + stPath, true},
+
+		{"unread: attempts", push, map[string]string{stAttempts: stForbid}, stAttempts, "403", false},
+		{"attempts without the job", push, map[string]string{stAttempts: naJobs(greenJob)}, stAttempts, `every attempt of main's run was asked for and job "test (macos)" is in none`, false},
+		{"it failed in an earlier attempt", push, map[string]string{stAttempts: naJobs(greenJob, stFailed, naJob1)}, stAttempts, `job "test (macos)" got a runner on main`, false},
+		{"it passed in an earlier attempt", push, map[string]string{stAttempts: naJobs(stGreen("test (macos)"), naJob1)}, stAttempts, `job "test (macos)" got a runner on main`, false},
+		{"merged as several commits", push, map[string]string{stCompare: `{"behind_by":2}`}, stCompare, "or it was merged as several commits", true},
+
+		{"unread: log", push, map[string]string{stLog: stForbid}, stLog, "403", true},
+		{"a log without a checkout", push, map[string]string{stLog: "2026-12-31T14:48:40.0000000Z ok\n"}, stLog, "does not say which commit it checked out", true},
+		{"a checkout of another commit", push, map[string]string{stLog: "2026-12-31T14:48:40.0000000Z HEAD is now at be70aa6 a subject\n"}, stLog, "not the merge of " + stHead[:7], true},
+		{"a checkout of another head", push, map[string]string{stLog: stCheckout(stOther, stParent)}, stLog, "not the merge of " + stHead[:7], true},
+		{"a second checkout", push, map[string]string{stLog: stCheckout(stHead, stParent) + "2026-12-31T14:48:49.0000000Z HEAD is now at 1234567 a subject\n"}, stLog, "not the merge of " + stHead[:7], true},
+		{"a line too long to read", push, map[string]string{stLog: strings.Repeat("x", 2<<20) + "\n" + stCheckout(stHead, stParent)}, stLog, "cannot be read whole", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			reads, said, st, ok := stCover(t, stMain("failure", c.change), c.run, 1)
@@ -250,14 +287,16 @@ func TestSameTreeReadsTheEvidenceOnce(t *testing.T) {
 		said   int
 	}{
 		"covered": {nil, stReads, true, 0},
-		"refused": {map[string]string{stPulls: `[]`}, stReads[:2], false, 1},
+		"refused": {map[string]string{stPulls: `[]`}, stReads[:3], false, 1},
+
+		"refused by the log": {map[string]string{stLog: "no checkout\n"}, stReads, false, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reads, said, _, ok := stCover(t, stMain("failure", c.change), push, 2)
 			if t.Failed() {
 				return
 			}
-			if ok != c.ok || !slices.Equal(reads[0], c.first) || !slices.Equal(reads[1], stReads[:1]) {
+			if ok != c.ok || !slices.Equal(reads[0], c.first) || !slices.Equal(reads[1], stReads[:2]) {
 				t.Errorf("covered %v, read\n%q then\n%q", ok, reads[0], reads[1])
 			}
 			if n := strings.Count(said, "does not stand in"); n != c.said {
@@ -294,6 +333,151 @@ func TestSameTreeWaitsBeforeLendingToAQueuedJob(t *testing.T) {
 	g := stMain("queued", nil)
 	if code, _, errs := waiveScenario(t, g, "-wait-main", "5m"); code != 1 || g.tagged() {
 		t.Errorf("exit %d, tagged %v before the queue grace:\n%s", code, g.tagged(), errs)
+	}
+}
+
+// The time is the job's own: one that entered the queue late, because it needed
+// another job or was re-run, gets as long as the first.
+func TestSameTreeCountsTheQueueFromTheJob(t *testing.T) {
+	const created = `"created_at":"2026-11-04T12:00:00Z"`
+	for name, c := range map[string]struct {
+		created, wait string
+		code          int
+	}{
+		"late, not yet":    {`"created_at":"2026-11-04T12:05:00Z"`, "13m", 1},
+		"late, then lent":  {`"created_at":"2026-11-04T12:05:00Z"`, "25m", 0},
+		"no creation time": {`"created_at":null`, "25m", 1},
+		"unreadable time":  {`"created_at":"yesterday"`, "25m", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := stMain("queued", map[string]string{"main jobs": naJobs(greenJob, strings.Replace(stQueued, created, c.created, 1))})
+			if code, _, errs := waiveScenario(t, g, "-wait-main", c.wait); code != c.code || g.tagged() != (c.code == 0) {
+				t.Errorf("exit %d, tagged %v:\n%s", code, g.tagged(), errs)
+			}
+		})
+	}
+}
+
+// stFailed is the job as it stands in an attempt where it ran and failed.
+var stFailed = naJob("test (macos)", "failure", `"GitHub Actions 9"`, `[{"name":"s","status":"completed","conclusion":"failure","started_at":"2026-12-31T10:00:00Z"}]`)
+
+// A re-run that finds no runner does not erase the attempt before it: a job that
+// failed on main stays failed. One that never started in any attempt is lent.
+func TestSameTreeReadsEveryAttempt(t *testing.T) {
+	for name, c := range map[string]struct {
+		state, attempts string
+		code            int
+	}{
+		"failed, then not acquired":    {"failure", naJobs(greenJob, stFailed, naJob1), 1},
+		"failed, then queued":          {"queued", naJobs(greenJob, stFailed, stQueued), 1},
+		"not acquired twice":           {"failure", naJobs(greenJob, naJob1, naJob1), 0},
+		"not acquired, then queued":    {"queued", naJobs(greenJob, naJob1, stQueued), 0},
+		"another job failed, then not": {"failure", naJobs(naJob("test (ubuntu)", "failure", `"r"`, `[]`), greenJob, naJob1), 0},
+		"more attempts than were read": {"failure", `{"total_count":101,"jobs":[` + naJob1 + `]}`, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := stMain(c.state, map[string]string{stAttempts: c.attempts})
+			if code, out, errs := waiveScenario(t, g); code != c.code || g.tagged() != (c.code == 0) {
+				t.Errorf("exit %d, tagged %v:\n%s\n%s", code, g.tagged(), out, errs)
+			}
+		})
+	}
+}
+
+// The pull request may have been retargeted: its run then tested the head merged
+// into another base. A base the head already holds changes nothing; any other
+// one does, whatever the head and main say today.
+func TestSameTreeChecksTheBaseTheJobTested(t *testing.T) {
+	log := stCheckout(stHead, stOther)
+	for _, c := range []struct {
+		name, compare, reason string
+		ok                    bool
+	}{
+		{"an older main", `{"behind_by":0}`, "", true},
+		{"another branch", `{"behind_by":3}`, "merged into " + short(stOther) + ", which the head does not hold", false},
+		{"no answer", `{}`, "merged into " + short(stOther) + ", which the head does not hold", false},
+		{"unread", stForbid, "403", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			push := workflowRun{ID: 7, Name: "ci", Path: stPath, Event: "push"}
+			g := stMain("failure", map[string]string{stLog: log, stCompare2: c.compare})
+			reads, said, _, ok := stCover(t, g, push, 1)
+			if want := append(slices.Clone(stReads), stCompare2); ok != c.ok || !slices.Equal(reads[0], want) {
+				t.Errorf("covered %v after reading\n%q, want\n%q", ok, reads[0], want)
+			}
+			if c.reason == "" && said != "" || !strings.Contains(said, c.reason) {
+				t.Errorf("the reason is not %q:\n%s", c.reason, said)
+			}
+		})
+	}
+}
+
+// What a workflow may contain is a list of what is known to be the same on a
+// pull request and on main; the fragment returned is the one that is not.
+func TestEventDependentText(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		{"if: github.actor == 'x'", "github.actor"},
+		{"run: echo $GITHUB_ACTOR", "GITHUB_ACTOR"},
+		{"if: github.triggering_actor == 'x'", "github.triggering_actor"},
+		{"if: contains(github.*, 'push')", "github."},
+		{"if: github.workflow_ref == 'x'", "github.workflow_ref"},
+		{"if: github.sha == 'x'", "github.sha"},
+		{"with: {token: '${{ github.token }}'}", "github.token"},
+		{"if: github . event_name == 'push'", "github . event_name"},
+		{"if: github['ref'] == 'x'", "github"},
+		{"run: echo ${{ toJSON(github) }}", "github"},
+		{"run: echo $GITHUB_", "GITHUB_"},
+		{"run: |\n  # ${{ github.ref }}", "github.ref"},
+		{"run: echo \"${{ git\\\n  hub.ref }}\"", "github.ref"},
+		{"# a comment \\\n- uses: ./x", "uses: ./x"},
+		{"# a comment\r- uses: ./x", "uses: ./x"},
+		{"env: {T: '${{ secrets.T }}'}", "secrets"},
+		{"if: vars.X == 'x'", "vars"},
+		{`- "\x75ses": ./x`, `\x`},
+		{`- "\u0075ses": ./x`, `\u`},
+		{"- ? uses\n  : ./x", "?"},
+		{`- "uses": ./x`, `"uses": ./x`},
+		{"- uses: ./x", "uses: ./x"},
+		{"- uses : ./x", "uses : ./x"},
+		{"- {uses: ./x}", "uses: ./x}"},
+		{"- uses:\n    ./x", "uses:"},
+		{"- uses: *a", "uses: *a"},
+		{"- uses: docker://alpine:3", "uses: docker://alpine:3"},
+		{"- uses: actions/checkout", "uses: actions/checkout"},
+		{"uses: o/r/.github/workflows/x.yml@v1", "uses: o/r/.github/workflows/x.yml@v1"},
+		{"with: {ref: main}", "ref:"},
+		{"with:\n    repository: o/x", "repository:"},
+		{"name: &k uses\n*k : ./x", "*k :"},
+		{"name: x\\\n- uses: ./x", "uses: ./x"},
+		{"run: |\n  cat <<E\n  # $GITHUB_REF\n  E", "GITHUB_REF"},
+
+		{"- uses: actions/checkout@v7", ""},
+		{"- uses: 'actions/cache/restore@v5' # pinned", ""},
+		{"run: echo ${{ github.workspace }} >> $GITHUB_OUTPUT", ""},
+		{"run: go install github.com/tetratelabs/wazero/cmd/wazero@v1.12.0", ""},
+		{"run: cp .github/x \"$RUNNER_TEMP\"", ""},
+		{"# runs on github.event_name too, uses: ./x", ""},
+		{"name: a refusal, and FuzzParseLsRefs reuses: it", ""},
+	} {
+		if got := string(eventDependent.Find([]byte("on: push\n" + c.line + "\n"))); got != c.want {
+			t.Errorf("%q: found %q, want %q", c.line, got, c.want)
+		}
+	}
+}
+
+// The workflow this was written for, go-vcs/gitproto's own at v0.17.0, has to be
+// accepted whole: a list that refuses it would leave the release waiting. One
+// line that reads the event is enough to refuse it.
+func TestEventDependentAcceptsARealWorkflow(t *testing.T) {
+	text, err := os.ReadFile("testdata/gitproto-ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := eventDependent.Find(text); got != nil {
+		t.Errorf("found %q in a workflow that does not read the event", got)
+	}
+	if got := string(eventDependent.Find(append(text, "\n# ${{ github.ref }}\n"...))); got != "github.ref" {
+		t.Errorf("found %q, want github.ref", got)
 	}
 }
 

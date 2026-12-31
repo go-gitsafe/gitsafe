@@ -59,6 +59,7 @@ type Job struct {
 	Name       string  `json:"name"`
 	Status     string  `json:"status"`
 	Conclusion string  `json:"conclusion"`
+	CreatedAt  string  `json:"created_at"`
 	RunnerID   *int64  `json:"runner_id"`
 	RunnerName *string `json:"runner_name"`
 	Steps      []Step  `json:"steps"`
@@ -117,6 +118,12 @@ func RunJobs(get Getter, api, repo string, run int64) ([]Job, error) {
 		return nil, fmt.Errorf("run %d has %d jobs and only %d were read", run, out.Total, len(out.Jobs))
 	}
 	return out.Jobs, nil
+}
+
+// AllRunJobs reads the jobs of every attempt of one workflow run. RunJobs reads
+// the latest attempt only, where a re-run hides what the job did before it.
+func AllRunJobs(get Getter, api, repo string, run int64) ([]Job, error) {
+	return RunJobs(func(url string, into any) error { return get(url+"&filter=all", into) }, api, repo, run)
 }
 
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
