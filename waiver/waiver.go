@@ -62,6 +62,8 @@ type Job struct {
 	RunnerID   *int64  `json:"runner_id"`
 	RunnerName *string `json:"runner_name"`
 	Steps      []Step  `json:"steps"`
+	// Labels are the runs-on labels the job asked for (package darwingate).
+	Labels []string `json:"labels"`
 }
 
 // Step is one step of a job.

@@ -173,6 +173,63 @@ steps), not the annotation text, which is for people and can be reworded; it was
 checked against GitHub's published schema, and not yet against a live
 unacquired job.
 
+### macOS is required when the module has darwin-specific code
+
+`ghmerge`, and `ghrelease` on the default branch, make the macOS requirement
+depend on the module (package `darwingate`, read from GitHub at the commit being
+judged, for a repository with a `go.mod` at its root).
+
+A module is **darwin-specific** when some source file of it (`.go`, assembly,
+C, C++, Fortran, SWIG, `.syso`, headers; `vendor/`, `testdata/`, nested modules
+and `.`/`_` prefixed names excluded)
+
+- is matched for `GOOS` `darwin` or `ios` but not for at least one other `GOOS`,
+  as `go/build`'s `Context.MatchFile` answers it under any subset of the file's
+  custom build tags (file name suffixes, `//go:build` and `// +build`; so
+  `_unix.go`, `//go:build unix` and `!windows` count: they have hidden code that
+  behaves differently on darwin), or has more than 10 custom tags, whose subsets
+  are not all tried, or
+- is Objective-C (`.m`, `.mm`), or
+- is not Go and names `__APPLE__`, `__APPLE_CC__`, `__MACH__`,
+  `__ENVIRONMENT_`, `TARGET_OS_`, `GOOS_darwin` or `GOOS_ios` (lines continued
+  by a backslash are joined first; `.syso` content is not read), or
+- has, in its `import "C"` preamble, a `#cgo darwin` or `#cgo ios` directive or
+  one of those names.
+
+A symlink with a source extension counts too. A `runtime.GOOS` check in a
+portable file is outside the rule.
+
+**Includes are followed.** Every quoted include (`#include "x"`, `#import "x"`,
+`#include_next "x"`) of such a source or preamble is looked for beside the
+including file, read whatever its extension or directory (`testdata/` and `_`
+ones too), checked and searched for the same names (Objective-C by its
+extension), and its own includes followed, 16 deep at most. The module counts as
+darwin-specific, and the reason names the file, when an include is not a file of
+the module (missing, above its root, absolute, or in a nested module), crosses a
+symlink, is computed by a macro, or is deeper than that. A header found only
+through `-I` is therefore "not a file of the module". Exempt when the module has
+no such file: `_cgo_export.h`, and for assembly and headers `textflag.h`,
+`funcdata.h`, `go_asm.h`, `asm_amd64.h`, `asm_ppc64x.h`, `asm_riscv64.h`.
+**Angle-bracket includes** name system headers and are left alone, even when
+`-I` would resolve them inside the module. SWIG's `%include` and names built by
+`##` pasting are not followed either.
+
+- **Darwin-specific:** a macOS job (a job with a `macos...` runner label) must
+  have completed with success on the head. A missing, never-started or
+  cancelled one refuses, unless `--waive`/`--evidence` above accepts it. A
+  repository with no macOS job at all has nothing to waive: add a lane.
+- **Not darwin-specific:** no macOS requirement. A macOS job that no runner
+  acquired (no step run) does not block, provided something else succeeded. A
+  macOS job that ran and failed still blocks.
+
+A tree or an archive that cannot be read whole is UNREAD (`ghmerge` exit 5), or
+"required" (`ghrelease`'s wait on the default branch): never "portable".
+
+Sources: [go/build](https://pkg.go.dev/go/build) (`MatchFile`, build
+constraints, the `unix` tag),
+[go/build/constraint](https://pkg.go.dev/go/build/constraint),
+[cmd/cgo](https://pkg.go.dev/cmd/cgo) (`#cgo` directives).
+
 ### The issues gate: no pull request lands over a silently open issue
 
 A pull request that says "see #12" leaves #12 open when it lands, and nobody is

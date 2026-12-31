@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-gitsafe/gitsafe/darwingate"
 	"github.com/go-gitsafe/gitsafe/sumdb"
 	"golang.org/x/mod/module"
 )
@@ -20,6 +21,8 @@ func TestMain(m *testing.M) {
 	preflightSumdb = func(context.Context, []module.Version) sumdb.Result {
 		return sumdb.Result{Status: sumdb.StatusVerified}
 	}
+	// Nor is one of them about the macOS rule unless it says so (darwin_test.go).
+	judgeDarwin = func(string, string, string) (darwingate.Verdict, error) { return darwingate.Verdict{}, nil }
 	os.Exit(m.Run())
 }
 
