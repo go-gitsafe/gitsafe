@@ -229,7 +229,7 @@ func TestSameTreeStopsAtTheFirstReason(t *testing.T) {
 		{"attempts without the job", push, map[string]string{stAttempts: naJobs(greenJob)}, stAttempts, `every attempt of main's run was asked for and job "test (macos)" is in none`, false},
 		{"it failed in an earlier attempt", push, map[string]string{stAttempts: naJobs(greenJob, stFailed, naJob1)}, stAttempts, `job "test (macos)" got a runner on main`, false},
 		{"it passed in an earlier attempt", push, map[string]string{stAttempts: naJobs(stGreen("test (macos)"), naJob1)}, stAttempts, `job "test (macos)" got a runner on main`, false},
-		{"merged as several commits", push, map[string]string{stCompare: `{"behind_by":2}`}, stCompare, "or it was merged as several commits", true},
+		{"merged as several commits", push, map[string]string{stCompare: `{"behind_by":2}`}, stCompare, "was not up to date with main when it was merged", true},
 
 		{"unread: log", push, map[string]string{stLog: stForbid}, stLog, "403", true},
 		{"a log without a checkout", push, map[string]string{stLog: "2026-12-31T14:48:40.0000000Z ok\n"}, stLog, "does not say which commit it checked out", true},

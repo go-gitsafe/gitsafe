@@ -326,8 +326,10 @@ func (s *sameTree) read() error {
 	if err := get(base+"/compare/"+merge.Parents[0].SHA+"..."+p.Head.SHA, &cmp); err != nil {
 		return err
 	}
+	// A rebase merge of several commits is refused here too: the parent of its
+	// last commit is the one before it, which the head does not hold.
 	if cmp.BehindBy == nil || *cmp.BehindBy != 0 {
-		return noStandIn(fmt.Sprintf("#%d was not up to date with main when it was merged, or it was merged as several commits", p.Number))
+		return noStandIn(fmt.Sprintf("#%d was not up to date with main when it was merged", p.Number))
 	}
 	runs, total, err := listRuns(s.token, s.repo, p.Head.SHA, "", s.b)
 	if err != nil {
