@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -118,6 +122,149 @@ func stMain(state string, change map[string]string) *waiveMain {
 		return true
 	}
 	return g
+}
+
+// stCover asks g's same-tree rule about main's run, times times, and returns
+// the paths each call read, what it printed, and the rule itself. A panic is
+// reported as a failure of the test, so that the other cases still speak.
+func stCover(t *testing.T, g *waiveMain, run workflowRun, times int) (reads [][]string, said string, st *sameTree, ok bool) {
+	t.Helper()
+	defer func() {
+		if p := recover(); p != nil {
+			t.Errorf("the rule panicked: %v", p)
+		}
+	}()
+	srv := httptest.NewServer(g)
+	t.Cleanup(srv.Close)
+	target, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	old := httpDo
+	t.Cleanup(func() { httpDo = old })
+	httpDo = func(req *http.Request) (*http.Response, error) {
+		p := req.URL.Path
+		if p == "/repos/o/r/actions/runs" {
+			p += "?" + req.URL.Query().Get("head_sha")
+		}
+		paths = append(paths, p)
+		req.URL.Scheme, req.URL.Host = target.Scheme, target.Host
+		return http.DefaultClient.Do(req)
+	}
+	b := newBudget(0)
+	// The wait for main's CI has begun: stMain's changes show from here on.
+	if _, _, err := listRuns("t", "o/r", mergeSHA, "", b); err != nil {
+		t.Fatal(err)
+	}
+	var errs bytes.Buffer
+	st = &sameTree{token: "t", repo: "o/r", sha: mergeSHA, branch: "main", b: b, stderr: &errs}
+	for range times {
+		paths = nil
+		_, ok = st.cover(run)
+		reads = append(reads, paths)
+	}
+	return reads, errs.String(), st, ok
+}
+
+const stMainJobs = "/repos/o/r/actions/runs/7/jobs"
+
+// stReads is everything the rule reads, in order, when nothing stops it.
+var stReads = []string{stMainJobs, stPulls, stMerge, stHeadC, stCompare, stPRRuns, stFile, stPRJobs}
+
+// Each check stops the rule where it stands: the reason printed is its own, and
+// nothing after it is read. An answer GitHub did not give is asked again at the
+// next poll; a definitive reason is not.
+func TestSameTreeStopsAtTheFirstReason(t *testing.T) {
+	push := workflowRun{ID: 7, Name: "ci", Path: stPath, Event: "push"}
+	dispatched, dynamic := push, push
+	dispatched.Event = "workflow_dispatch"
+	dynamic.Path = "dynamic/pages/pages-build-deployment"
+	for _, c := range []struct {
+		name   string
+		run    workflowRun
+		change map[string]string
+		last   string // the last path read
+		reason string
+		loaded bool
+	}{
+		{"no parent", push, map[string]string{stMerge: `{"commit":{"tree":{"sha":"` + stTree + `"}},"parents":[]}`}, stHeadC, "no readable parent", true},
+		{"a parent that is not a sha", push, map[string]string{stMerge: stCommit(stTree, "x")}, stHeadC, "no readable parent", true},
+		{"unread: pull requests", push, map[string]string{stPulls: stForbid}, stPulls, "403", false},
+		{"unread: merge commit", push, map[string]string{stMerge: stForbid}, stMerge, "403", false},
+		{"unread: head commit", push, map[string]string{stHeadC: stForbid}, stHeadC, "403", false},
+		{"unread: compare", push, map[string]string{stCompare: stForbid}, stCompare, "403", false},
+		{"unread: PR runs", push, map[string]string{stPRRuns: stForbid}, stPRRuns, "403", false},
+		{"unread: workflow file", push, map[string]string{stFile: stForbid}, stFile, "403", true},
+		{"unread: PR jobs", push, map[string]string{stPRJobs: stForbid}, stPRJobs, "403", true},
+		{"main's run was dispatched", dispatched, nil, stPRRuns, `started by "workflow_dispatch"`, true},
+		{"a workflow with no file", dynamic, nil, stPRRuns, "is not a file of the repository", true},
+		{"no run on the PR", push, map[string]string{stPRRuns: stRuns()}, stPRRuns, "has no run of " + stPath, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			reads, said, st, ok := stCover(t, stMain("failure", c.change), c.run, 1)
+			if t.Failed() {
+				return
+			}
+			want := stReads[:slices.Index(stReads, c.last)+1]
+			if ok || !slices.Equal(reads[0], want) {
+				t.Errorf("covered %v after reading\n%q, want\n%q", ok, reads[0], want)
+			}
+			if strings.Count(said, "does not stand in") != 1 || !strings.Contains(said, c.reason) {
+				t.Errorf("the reason is not %q:\n%s", c.reason, said)
+			}
+			if st.loaded != c.loaded {
+				t.Errorf("loaded = %v, want %v", st.loaded, c.loaded)
+			}
+		})
+	}
+}
+
+// Main's own jobs come first: when they cannot be read the reason is said, and
+// when none of them needs the evidence nothing is read for it nor printed.
+func TestSameTreeReadsMainFirst(t *testing.T) {
+	push := workflowRun{ID: 7, Name: "ci", Path: stPath, Event: "push"}
+
+	unread := stMain("failure", nil)
+	unread.jobsCode = http.StatusForbidden
+	reads, said, _, ok := stCover(t, unread, push, 1)
+	if ok || !slices.Equal(reads[0], stReads[:1]) || !strings.Contains(said, "403") {
+		t.Errorf("main's jobs unread: covered %v, read %q, said %q", ok, reads[0], said)
+	}
+
+	green := stMain("failure", map[string]string{"main jobs": naJobs(greenJob, stGreen("test (macos)"))})
+	reads, said, _, ok = stCover(t, green, push, 1)
+	if ok || !slices.Equal(reads[0], stReads[:1]) || said != "" {
+		t.Errorf("main all green: covered %v, read %q, said %q", ok, reads[0], said)
+	}
+}
+
+// The evidence is read once: a later poll asks only for main's jobs, which are
+// what can still change. So is a definitive refusal, which is also said once.
+func TestSameTreeReadsTheEvidenceOnce(t *testing.T) {
+	push := workflowRun{ID: 7, Name: "ci", Path: stPath, Event: "push"}
+	for name, c := range map[string]struct {
+		change map[string]string
+		first  []string
+		ok     bool
+		said   int
+	}{
+		"covered": {nil, stReads, true, 0},
+		"refused": {map[string]string{stPulls: `[]`}, stReads[:2], false, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reads, said, _, ok := stCover(t, stMain("failure", c.change), push, 2)
+			if t.Failed() {
+				return
+			}
+			if ok != c.ok || !slices.Equal(reads[0], c.first) || !slices.Equal(reads[1], stReads[:1]) {
+				t.Errorf("covered %v, read\n%q then\n%q", ok, reads[0], reads[1])
+			}
+			if n := strings.Count(said, "does not stand in"); n != c.said {
+				t.Errorf("the reason was said %d time(s), want %d:\n%s", n, c.said, said)
+			}
+		})
+	}
 }
 
 // The job no runner took on main passed on the pull request, on the same files:
